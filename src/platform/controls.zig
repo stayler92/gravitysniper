@@ -1,0 +1,274 @@
+//! Rebindable keyboard control table bridging physical Raylib keys to platform-agnostic
+//! Gravity Sniper actions. Supports conflict-swapping rebinds, reset-to-defaults, and
+//! interactive key capture for the Controls screen.
+const std = @import("std");
+const gravity_sniper = @import("gravity_sniper");
+const rl = @import("c.zig").rl;
+const ui_input = @import("../ui/input.zig");
+
+const SimInput = gravity_sniper.components.SimInput;
+
+pub const GameAction = ui_input.GameAction;
+pub const ActionKeyNames = ui_input.ActionKeyNames;
+pub const NavInput = ui_input.NavInput;
+
+pub fn defaultKey(action: GameAction) c_int {
+    return switch (action) {
+        .move_up => rl.KEY_W,
+        .move_down => rl.KEY_S,
+        .aim_ccw => rl.KEY_A,
+        .aim_cw => rl.KEY_D,
+        .power_down => rl.KEY_Q,
+        .power_up => rl.KEY_E,
+        .fire => rl.KEY_SPACE,
+        .abort_shot => rl.KEY_R,
+        .pause => rl.KEY_ESCAPE,
+        .confirm => rl.KEY_ENTER,
+    };
+}
+
+pub const CaptureResult = union(enum) {
+    none,
+    cancel,
+    key: c_int,
+};
+
+pub const KeyBindings = struct {
+    keys: std.EnumArray(GameAction, c_int),
+
+    pub fn defaults() KeyBindings {
+        var bindings: KeyBindings = .{
+            .keys = std.EnumArray(GameAction, c_int).initUndefined(),
+        };
+        bindings.resetDefaults();
+        return bindings;
+    }
+
+    pub fn resetDefaults(self: *KeyBindings) void {
+        for (GameAction.all) |action| {
+            self.keys.set(action, defaultKey(action));
+        }
+    }
+
+    pub fn get(self: *const KeyBindings, action: GameAction) c_int {
+        return self.keys.get(action);
+    }
+
+    pub fn keyName(self: *const KeyBindings, action: GameAction) []const u8 {
+        return formatKeyName(self.get(action));
+    }
+
+    /// Formats all currently bound keys into a platform-agnostic `ActionKeyNames` view for `src/ui/`.
+    pub fn keyNames(self: *const KeyBindings) ActionKeyNames {
+        var names = ActionKeyNames.defaults();
+        for (GameAction.all) |action| {
+            names.set(action, self.keyName(action));
+        }
+        return names;
+    }
+
+    /// Rebinds `action` to `new_key`. Rejects invalid keys (`KEY_NULL`).
+    /// If another action already holds `new_key`, the two actions swap keys cleanly
+    /// so no action is ever left unbound.
+    pub fn rebind(self: *KeyBindings, action: GameAction, new_key: c_int) bool {
+        if (!isBindableKey(new_key)) return false;
+
+        const old_key = self.keys.get(action);
+        if (old_key == new_key) return true;
+
+        for (GameAction.all) |other| {
+            if (other != action and self.keys.get(other) == new_key) {
+                self.keys.set(other, old_key);
+                break;
+            }
+        }
+        self.keys.set(action, new_key);
+        return true;
+    }
+
+    pub fn isDown(self: *const KeyBindings, action: GameAction) bool {
+        return rl.IsKeyDown(self.keys.get(action));
+    }
+
+    pub fn isPressed(self: *const KeyBindings, action: GameAction) bool {
+        return rl.IsKeyPressed(self.keys.get(action));
+    }
+
+    /// Reads current Raylib keyboard state into platform-agnostic `SimInput`.
+    pub fn pollSimInput(self: *const KeyBindings) SimInput {
+        return .{
+            .move_up = self.isDown(.move_up),
+            .move_down = self.isDown(.move_down),
+            .aim_ccw = self.isDown(.aim_ccw),
+            .aim_cw = self.isDown(.aim_cw),
+            .power_down = self.isDown(.power_down),
+            .power_up = self.isDown(.power_up),
+            .fire = self.isPressed(.fire),
+            .abort_shot = self.isPressed(.abort_shot),
+        };
+    }
+
+    /// Polls menu navigation keys (arrow keys + bound movement/aim keys, Tab/Shift+Tab,
+    /// Enter/KP-Enter/Space) with hold-to-repeat, plus mouse movement detection.
+    pub fn pollNavInput(self: *const KeyBindings) NavInput {
+        const shift = rl.IsKeyDown(rl.KEY_LEFT_SHIFT) or rl.IsKeyDown(rl.KEY_RIGHT_SHIFT);
+        const alt = rl.IsKeyDown(rl.KEY_LEFT_ALT) or rl.IsKeyDown(rl.KEY_RIGHT_ALT);
+        const delta = rl.GetMouseDelta();
+        return .{
+            .up = navKey(rl.KEY_UP) or navKey(self.get(.move_up)),
+            .down = navKey(rl.KEY_DOWN) or navKey(self.get(.move_down)),
+            .left = navKey(rl.KEY_LEFT) or navKey(self.get(.aim_ccw)),
+            .right = navKey(rl.KEY_RIGHT) or navKey(self.get(.aim_cw)),
+            .next = navKey(rl.KEY_TAB) and !shift,
+            .prev = navKey(rl.KEY_TAB) and shift,
+            .activate = !alt and (self.isPressed(.confirm) or rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER) or rl.IsKeyPressed(rl.KEY_SPACE)),
+            .pointer_moved = delta.x != 0.0 or delta.y != 0.0,
+        };
+    }
+
+    /// Polls Raylib's key press queue while waiting for the user to bind a new key.
+    /// Pressing Escape cancels capture without modifying bindings.
+    pub fn pollCaptureKey() CaptureResult {
+        const key = rl.GetKeyPressed();
+        if (key == rl.KEY_NULL) return .none;
+        if (key == rl.KEY_ESCAPE) return .cancel;
+        if (isBindableKey(key)) return .{ .key = key };
+        return .none;
+    }
+};
+
+fn navKey(key: c_int) bool {
+    return rl.IsKeyPressed(key) or rl.IsKeyPressedRepeat(key);
+}
+
+pub fn isBindableKey(key: c_int) bool {
+    return key != rl.KEY_NULL and key > 0;
+}
+
+pub fn formatKeyName(key: c_int) []const u8 {
+    return switch (key) {
+        rl.KEY_A => "A",
+        rl.KEY_B => "B",
+        rl.KEY_C => "C",
+        rl.KEY_D => "D",
+        rl.KEY_E => "E",
+        rl.KEY_F => "F",
+        rl.KEY_G => "G",
+        rl.KEY_H => "H",
+        rl.KEY_I => "I",
+        rl.KEY_J => "J",
+        rl.KEY_K => "K",
+        rl.KEY_L => "L",
+        rl.KEY_M => "M",
+        rl.KEY_N => "N",
+        rl.KEY_O => "O",
+        rl.KEY_P => "P",
+        rl.KEY_Q => "Q",
+        rl.KEY_R => "R",
+        rl.KEY_S => "S",
+        rl.KEY_T => "T",
+        rl.KEY_U => "U",
+        rl.KEY_V => "V",
+        rl.KEY_W => "W",
+        rl.KEY_X => "X",
+        rl.KEY_Y => "Y",
+        rl.KEY_Z => "Z",
+        rl.KEY_ZERO => "0",
+        rl.KEY_ONE => "1",
+        rl.KEY_TWO => "2",
+        rl.KEY_THREE => "3",
+        rl.KEY_FOUR => "4",
+        rl.KEY_FIVE => "5",
+        rl.KEY_SIX => "6",
+        rl.KEY_SEVEN => "7",
+        rl.KEY_EIGHT => "8",
+        rl.KEY_NINE => "9",
+        rl.KEY_SPACE => "SPACE",
+        rl.KEY_ENTER, rl.KEY_KP_ENTER => "ENTER",
+        rl.KEY_ESCAPE => "ESC",
+        rl.KEY_TAB => "TAB",
+        rl.KEY_BACKSPACE => "BKSP",
+        rl.KEY_UP => "UP",
+        rl.KEY_DOWN => "DOWN",
+        rl.KEY_LEFT => "LEFT",
+        rl.KEY_RIGHT => "RIGHT",
+        rl.KEY_LEFT_SHIFT => "L-SHIFT",
+        rl.KEY_RIGHT_SHIFT => "R-SHIFT",
+        rl.KEY_LEFT_CONTROL => "L-CTRL",
+        rl.KEY_RIGHT_CONTROL => "R-CTRL",
+        rl.KEY_LEFT_ALT => "L-ALT",
+        rl.KEY_RIGHT_ALT => "R-ALT",
+        rl.KEY_COMMA => ",",
+        rl.KEY_PERIOD => ".",
+        rl.KEY_SLASH => "/",
+        rl.KEY_SEMICOLON => ";",
+        rl.KEY_APOSTROPHE => "'",
+        rl.KEY_LEFT_BRACKET => "[",
+        rl.KEY_RIGHT_BRACKET => "]",
+        rl.KEY_MINUS => "-",
+        rl.KEY_EQUAL => "=",
+        rl.KEY_F1 => "F1",
+        rl.KEY_F2 => "F2",
+        rl.KEY_F3 => "F3",
+        rl.KEY_F4 => "F4",
+        rl.KEY_F5 => "F5",
+        rl.KEY_F6 => "F6",
+        rl.KEY_F7 => "F7",
+        rl.KEY_F8 => "F8",
+        rl.KEY_F9 => "F9",
+        rl.KEY_F10 => "F10",
+        rl.KEY_F11 => "F11",
+        rl.KEY_F12 => "F12",
+        else => "KEY",
+    };
+}
+
+// ====================================================================
+// TESTS
+// ====================================================================
+
+const testing = std.testing;
+
+test "KeyBindings - defaults match W/S vertical, A/D angle, Q/E power, Space fire" {
+    const kb = KeyBindings.defaults();
+    try testing.expectEqual(@as(c_int, rl.KEY_W), kb.get(.move_up));
+    try testing.expectEqual(@as(c_int, rl.KEY_S), kb.get(.move_down));
+    try testing.expectEqual(@as(c_int, rl.KEY_A), kb.get(.aim_ccw));
+    try testing.expectEqual(@as(c_int, rl.KEY_D), kb.get(.aim_cw));
+    try testing.expectEqual(@as(c_int, rl.KEY_Q), kb.get(.power_down));
+    try testing.expectEqual(@as(c_int, rl.KEY_E), kb.get(.power_up));
+    try testing.expectEqual(@as(c_int, rl.KEY_SPACE), kb.get(.fire));
+    try testing.expectEqualStrings("Q", kb.keyName(.power_down));
+    try testing.expectEqualStrings("E", kb.keyName(.power_up));
+    try testing.expectEqualStrings("SPACE", kb.keyName(.fire));
+
+    const names = kb.keyNames();
+    const default_names = ActionKeyNames.defaults();
+    for (GameAction.all) |action| {
+        try testing.expectEqualStrings(default_names.keyName(action), names.keyName(action));
+    }
+}
+
+test "KeyBindings - rebind swaps conflicts cleanly and reset restores defaults" {
+    var kb = KeyBindings.defaults();
+
+    // Invalid key rejected without mutating existing binding.
+    try testing.expect(!kb.rebind(.move_up, rl.KEY_NULL));
+    try testing.expectEqual(@as(c_int, rl.KEY_W), kb.get(.move_up));
+
+    // Rebinding to an unbound key updates directly.
+    try testing.expect(kb.rebind(.move_up, rl.KEY_UP));
+    try testing.expectEqual(@as(c_int, rl.KEY_UP), kb.get(.move_up));
+
+    // Rebinding power_up to a key held by power_down swaps the two keys.
+    try testing.expect(kb.rebind(.power_up, rl.KEY_Q));
+    try testing.expectEqual(@as(c_int, rl.KEY_Q), kb.get(.power_up));
+    try testing.expectEqual(@as(c_int, rl.KEY_E), kb.get(.power_down));
+
+    // Reset restores all defaults.
+    kb.resetDefaults();
+    try testing.expectEqual(@as(c_int, rl.KEY_W), kb.get(.move_up));
+    try testing.expectEqual(@as(c_int, rl.KEY_Q), kb.get(.power_down));
+    try testing.expectEqual(@as(c_int, rl.KEY_E), kb.get(.power_up));
+    try testing.expectEqual(@as(c_int, rl.KEY_SPACE), kb.get(.fire));
+}

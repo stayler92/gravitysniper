@@ -1,0 +1,552 @@
+const std = @import("std");
+const types = @import("types.zig");
+const font_mod = @import("font.zig");
+const batch_mod = @import("batch.zig");
+const backend_mod = @import("backend.zig");
+
+pub const Color = types.Color;
+pub const TextureHandle = types.TextureHandle;
+pub const TargetHandle = types.TargetHandle;
+pub const ShaderHandle = types.ShaderHandle;
+pub const UniformBinding = types.UniformBinding;
+pub const FontAtlas = font_mod.FontAtlas;
+pub const SortedBatch = batch_mod.SortedBatch;
+pub const OrderedBatch = batch_mod.OrderedBatch;
+
+pub const LoadOp = enum {
+    clear,
+    load,
+};
+
+pub const WriteTargetOpts = struct {
+    load: LoadOp = .load,
+    clear_color: Color = Color.black,
+};
+
+pub const ParamKind = enum {
+    write_target,
+    read_target,
+    use_atlas,
+    use_font,
+    use_shader,
+};
+
+fn comptimeTagName(comptime id: anytype) []const u8 {
+    return switch (@typeInfo(@TypeOf(id))) {
+        .enum_literal, .@"enum" => @tagName(id),
+        else => @compileError("zrend: expected an enum literal or schema ID, got " ++ @typeName(@TypeOf(id))),
+    };
+}
+
+/// Declares that a pass writes to `target_id` (e.g., `.swapchain` or an offscreen target).
+pub fn WriteTarget(comptime target_id: anytype, comptime opts: WriteTargetOpts) type {
+    const name = comptime comptimeTagName(target_id);
+    return struct {
+        pub const zrend_param_kind: ParamKind = .write_target;
+        pub const zrend_target_name: []const u8 = name;
+        pub const zrend_load: LoadOp = opts.load;
+        pub const zrend_clear_color: Color = opts.clear_color;
+
+        handle: ?TargetHandle,
+        width: u32,
+        height: u32,
+    };
+}
+
+/// Declares that a pass reads a previously written offscreen render target as a sampled texture.
+pub fn ReadTarget(comptime target_id: anytype) type {
+    const name = comptime comptimeTagName(target_id);
+    return struct {
+        pub const zrend_param_kind: ParamKind = .read_target;
+        pub const zrend_target_name: []const u8 = name;
+
+        handle: TargetHandle,
+        texture: TextureHandle,
+        width: u32,
+        height: u32,
+    };
+}
+
+/// Declares that a pass samples a texture atlas defined in the schema.
+pub fn UseAtlas(comptime atlas_id: anytype) type {
+    const name = comptime comptimeTagName(atlas_id);
+    return struct {
+        pub const zrend_param_kind: ParamKind = .use_atlas;
+        pub const zrend_atlas_name: []const u8 = name;
+
+        handle: TextureHandle,
+    };
+}
+
+/// Declares that a pass renders text with a `FontAtlas` defined in the schema.
+pub fn UseFont(comptime font_id: anytype) type {
+    const name = comptime comptimeTagName(font_id);
+    return struct {
+        pub const zrend_param_kind: ParamKind = .use_font;
+        pub const zrend_font_name: []const u8 = name;
+
+        atlas: *const FontAtlas,
+    };
+}
+
+/// Declares that a pass uses a schema shader and enforces its exact typed `Uniforms` struct.
+pub fn UseShader(comptime SchemaType: type, comptime shader_id: SchemaType.ShaderId) type {
+    const Uniforms = SchemaType.ShaderUniforms(shader_id);
+    return struct {
+        pub const zrend_param_kind: ParamKind = .use_shader;
+        pub const zrend_schema = SchemaType;
+        pub const zrend_shader_name: []const u8 = @tagName(shader_id);
+        pub const UniformsType = Uniforms;
+
+        handle: ShaderHandle,
+
+        /// Bind this shader along with a strictly typed `Uniforms` value on a `SortedBatch` or `OrderedBatch`.
+        pub fn bind(self: @This(), batch_ptr: anytype, uniforms: Uniforms) !void {
+            var buf: [backend_mod.uniformFieldCount(Uniforms)]UniformBinding = undefined;
+            const bindings = backend_mod.encodeUniforms(Uniforms, uniforms, &buf);
+            try batch_ptr.setShader(self.handle, bindings);
+        }
+
+        /// Unbind the active shader on a batch.
+        pub fn unbind(_: @This(), batch_ptr: anytype) !void {
+            try batch_ptr.setShader(null, &.{});
+        }
+    };
+}
+
+fn hasParamKind(comptime T: type) bool {
+    const info = @typeInfo(T);
+    if (info != .@"struct") return false;
+    return @hasDecl(T, "zrend_param_kind");
+}
+
+fn resolveEnumId(comptime EnumType: type, comptime name: []const u8, comptime context: []const u8) EnumType {
+    if (!@hasField(EnumType, name)) {
+        @compileError("zrend.Pipeline: unknown resource '." ++ name ++ "' in " ++ context);
+    }
+    return @field(EnumType, name);
+}
+
+/// Comptime-verified render pipeline inspecting each pass's `pub fn run(...)` signature,
+/// validating render target ordering, feedback loops, backend capabilities, and typed uniforms,
+/// and executing passes over reusable zero-steady-state-allocation arenas.
+pub fn Pipeline(
+    comptime SchemaType: type,
+    comptime Backend: type,
+    comptime FrameCtx: type,
+    comptime passes: anytype,
+) type {
+    comptime {
+        if (!@hasDecl(SchemaType, "is_zrend_schema")) {
+            @compileError("zrend.Pipeline: first argument must be a zrend.Schema type");
+        }
+        backend_mod.verifyBackend(Backend);
+
+        const passes_info = @typeInfo(@TypeOf(passes));
+        if (passes_info != .@"struct" or !passes_info.@"struct".is_tuple) {
+            @compileError("zrend.Pipeline: passes must be a tuple of pass types, e.g. `.{ WorldPass, UiPass }`");
+        }
+        if (passes_info.@"struct".field_names.len == 0) {
+            @compileError("zrend.Pipeline: passes tuple must contain at least one pass");
+        }
+
+        var written_targets: [SchemaType.offscreen_target_count]bool = @splat(false);
+
+        for (passes) |Pass| {
+            if (@TypeOf(Pass) != type) {
+                @compileError("zrend.Pipeline: each entry in passes tuple must be a type");
+            }
+            if (!@hasDecl(Pass, "run")) {
+                @compileError("zrend.Pipeline: pass " ++ @typeName(Pass) ++ " is missing `pub fn run(...)`");
+            }
+            const run_info = @typeInfo(@TypeOf(Pass.run));
+            if (run_info != .@"fn") {
+                @compileError("zrend.Pipeline: " ++ @typeName(Pass) ++ ".run must be a function");
+            }
+
+            var write_target: ?SchemaType.TargetId = null;
+            var write_count: usize = 0;
+
+            // First pass over parameters: validate types and find WriteTarget.
+            for (run_info.@"fn".param_types) |opt_pt| {
+                const P = opt_pt orelse @compileError("zrend.Pipeline: generic/anytype parameters are not allowed in " ++ @typeName(Pass) ++ ".run");
+
+                if (P == FrameCtx or P == *const FrameCtx or P == *FrameCtx or P == *SortedBatch or P == *OrderedBatch) {
+                    continue;
+                }
+
+                if (!hasParamKind(P)) {
+                    @compileError("zrend.Pipeline: unrecognized parameter type " ++ @typeName(P) ++ " in " ++ @typeName(Pass) ++ ".run");
+                }
+
+                switch (P.zrend_param_kind) {
+                    .write_target => {
+                        const tid = resolveEnumId(SchemaType.TargetId, P.zrend_target_name, @typeName(Pass) ++ " WriteTarget");
+                        write_target = tid;
+                        write_count += 1;
+                        if (tid != .swapchain and !Backend.capabilities.render_targets) {
+                            @compileError("zrend.Pipeline: pass " ++ @typeName(Pass) ++ " writes offscreen target '." ++ @tagName(tid) ++
+                                "' but backend " ++ @typeName(Backend) ++ " does not support `capabilities.render_targets`");
+                        }
+                    },
+                    .read_target => {
+                        const tid = resolveEnumId(SchemaType.TargetId, P.zrend_target_name, @typeName(Pass) ++ " ReadTarget");
+                        if (tid == .swapchain) {
+                            @compileError("zrend.Pipeline: pass " ++ @typeName(Pass) ++ " cannot ReadTarget(.swapchain)");
+                        }
+                        if (!Backend.capabilities.render_targets) {
+                            @compileError("zrend.Pipeline: pass " ++ @typeName(Pass) ++ " reads offscreen target '." ++ @tagName(tid) ++
+                                "' but backend " ++ @typeName(Backend) ++ " does not support `capabilities.render_targets`");
+                        }
+                    },
+                    .use_atlas => {
+                        _ = resolveEnumId(SchemaType.AtlasId, P.zrend_atlas_name, @typeName(Pass) ++ " UseAtlas");
+                    },
+                    .use_font => {
+                        _ = resolveEnumId(SchemaType.FontId, P.zrend_font_name, @typeName(Pass) ++ " UseFont");
+                    },
+                    .use_shader => {
+                        if (P.zrend_schema != SchemaType) {
+                            @compileError("zrend.Pipeline: pass " ++ @typeName(Pass) ++ " UseShader references a different Schema type");
+                        }
+                        _ = resolveEnumId(SchemaType.ShaderId, P.zrend_shader_name, @typeName(Pass) ++ " UseShader");
+                        if (!Backend.capabilities.shaders) {
+                            @compileError("zrend.Pipeline: pass " ++ @typeName(Pass) ++ " uses shader '." ++ P.zrend_shader_name ++
+                                "' but backend " ++ @typeName(Backend) ++ " does not support `capabilities.shaders`");
+                        }
+                    },
+                }
+            }
+
+            if (write_count == 0) {
+                @compileError("zrend.Pipeline: pass " ++ @typeName(Pass) ++ " must declare exactly one `zrend.WriteTarget(...)` parameter");
+            }
+            if (write_count > 1) {
+                @compileError("zrend.Pipeline: pass " ++ @typeName(Pass) ++ " declares multiple `zrend.WriteTarget(...)` parameters");
+            }
+
+            const wt = write_target.?;
+
+            // Second pass: validate ReadTarget DAG & feedback loops against WriteTarget.
+            for (run_info.@"fn".param_types) |opt_pt| {
+                const P = opt_pt.?;
+                if (!hasParamKind(P)) continue;
+                if (P.zrend_param_kind == .read_target) {
+                    const rt = resolveEnumId(SchemaType.TargetId, P.zrend_target_name, @typeName(Pass) ++ " ReadTarget");
+                    if (rt == wt) {
+                        @compileError("zrend.Pipeline: read/write feedback loop on target '." ++ @tagName(rt) ++ "' in pass " ++ @typeName(Pass));
+                    }
+                    const idx = SchemaType.offscreenTargetIndex(rt);
+                    if (!written_targets[idx]) {
+                        @compileError("zrend.Pipeline: pass " ++ @typeName(Pass) ++ " reads uninitialized target '." ++ @tagName(rt) ++
+                            "' (no earlier pass writes to it)");
+                    }
+                }
+            }
+
+            if (wt != .swapchain) {
+                written_targets[SchemaType.offscreenTargetIndex(wt)] = true;
+            }
+        }
+    }
+
+    return struct {
+        const Self = @This();
+
+        pub const Schema = SchemaType;
+        pub const BackendType = Backend;
+
+        pub const InitOptions = struct {
+            sorted: SortedBatch.InitOptions = .{},
+            ordered: OrderedBatch.InitOptions = .{},
+        };
+
+        allocator: std.mem.Allocator,
+        resources: SchemaType.Resources,
+        sorted_batch: SortedBatch,
+        ordered_batch: OrderedBatch,
+
+        pub fn init(
+            allocator: std.mem.Allocator,
+            backend: *Backend,
+            init_desc: SchemaType.InitDesc,
+            opts: InitOptions,
+        ) !Self {
+            var resources = try SchemaType.Resources.init(allocator, backend, init_desc);
+            errdefer resources.deinit(allocator, backend);
+
+            var sorted_batch = try SortedBatch.init(allocator, opts.sorted);
+            errdefer sorted_batch.deinit();
+
+            const ordered_batch = try OrderedBatch.init(allocator, opts.ordered);
+
+            return .{
+                .allocator = allocator,
+                .resources = resources,
+                .sorted_batch = sorted_batch,
+                .ordered_batch = ordered_batch,
+            };
+        }
+
+        pub fn deinit(self: *Self, backend: *Backend) void {
+            self.ordered_batch.deinit();
+            self.sorted_batch.deinit();
+            self.resources.deinit(self.allocator, backend);
+        }
+
+        /// Execute every declared render pass in order for a single frame.
+        pub fn renderFrame(
+            self: *Self,
+            backend: *Backend,
+            frame_width: u32,
+            frame_height: u32,
+            frame_ctx: anytype,
+        ) !void {
+            const w = @max(frame_width, 1);
+            const h = @max(frame_height, 1);
+
+            backend.beginFrame(w, h);
+            defer backend.endFrame();
+
+            try self.resources.resizeViewportTargets(backend, w, h);
+
+            inline for (passes) |Pass| {
+                try self.executePass(Pass, backend, w, h, frame_ctx);
+            }
+        }
+
+        fn passWriteInfo(comptime Pass: type) struct {
+            target_id: SchemaType.TargetId,
+            load: LoadOp,
+            clear_color: Color,
+            uses_sorted: bool,
+            uses_ordered: bool,
+        } {
+            const run_info = @typeInfo(@TypeOf(Pass.run)).@"fn";
+            var target_id: SchemaType.TargetId = .swapchain;
+            var load: LoadOp = .load;
+            var clear_color: Color = Color.black;
+            var uses_sorted = false;
+            var uses_ordered = false;
+
+            inline for (run_info.param_types) |opt_pt| {
+                const P = opt_pt.?;
+                if (P == *SortedBatch) uses_sorted = true;
+                if (P == *OrderedBatch) uses_ordered = true;
+                if (hasParamKind(P) and P.zrend_param_kind == .write_target) {
+                    target_id = @field(SchemaType.TargetId, P.zrend_target_name);
+                    load = P.zrend_load;
+                    clear_color = P.zrend_clear_color;
+                }
+            }
+            return .{
+                .target_id = target_id,
+                .load = load,
+                .clear_color = clear_color,
+                .uses_sorted = uses_sorted,
+                .uses_ordered = uses_ordered,
+            };
+        }
+
+        fn coerceFrameCtx(comptime Expected: type, ctx: anytype) Expected {
+            const Actual = @TypeOf(ctx);
+            if (Expected == Actual) return ctx;
+            if (Expected == *const FrameCtx and Actual == *FrameCtx) return ctx;
+            if (Expected == FrameCtx and (Actual == *const FrameCtx or Actual == *FrameCtx)) return ctx.*;
+            if (Expected == *const FrameCtx and Actual == FrameCtx) return &ctx;
+            @compileError("zrend.Pipeline.renderFrame: cannot pass " ++ @typeName(Actual) ++ " to pass expecting " ++ @typeName(Expected));
+        }
+
+        fn executePass(
+            self: *Self,
+            comptime Pass: type,
+            backend: *Backend,
+            frame_w: u32,
+            frame_h: u32,
+            frame_ctx: anytype,
+        ) !void {
+            const pinfo = comptime passWriteInfo(Pass);
+            const target_handle = self.resources.target(pinfo.target_id);
+            const clear_col: ?Color = if (pinfo.load == .clear) pinfo.clear_color else null;
+
+            const white = backend.whiteTexture();
+            if (pinfo.uses_sorted) self.sorted_batch.reset(white);
+            if (pinfo.uses_ordered) self.ordered_batch.reset(white);
+
+            backend.beginPass(target_handle, clear_col);
+            defer backend.endPass();
+
+            const run_info = @typeInfo(@TypeOf(Pass.run)).@"fn";
+            var args: std.meta.ArgsTuple(@TypeOf(Pass.run)) = undefined;
+
+            inline for (run_info.param_types, 0..) |opt_pt, idx| {
+                const P = opt_pt.?;
+                if (P == FrameCtx or P == *const FrameCtx or P == *FrameCtx) {
+                    args[idx] = coerceFrameCtx(P, frame_ctx);
+                } else if (P == *SortedBatch) {
+                    args[idx] = &self.sorted_batch;
+                } else if (P == *OrderedBatch) {
+                    args[idx] = &self.ordered_batch;
+                } else switch (P.zrend_param_kind) {
+                    .write_target => {
+                        const tid = comptime @field(SchemaType.TargetId, P.zrend_target_name);
+                        const dims = if (tid == .swapchain)
+                            [2]u32{ frame_w, frame_h }
+                        else
+                            self.resources.target_sizes[SchemaType.offscreenTargetIndex(tid)];
+                        args[idx] = .{
+                            .handle = target_handle,
+                            .width = dims[0],
+                            .height = dims[1],
+                        };
+                    },
+                    .read_target => {
+                        const tid = comptime @field(SchemaType.TargetId, P.zrend_target_name);
+                        const th = self.resources.target(tid).?;
+                        const dims = self.resources.target_sizes[SchemaType.offscreenTargetIndex(tid)];
+                        args[idx] = .{
+                            .handle = th,
+                            .texture = backend.targetTexture(th),
+                            .width = dims[0],
+                            .height = dims[1],
+                        };
+                    },
+                    .use_atlas => {
+                        const aid = comptime @field(SchemaType.AtlasId, P.zrend_atlas_name);
+                        args[idx] = .{ .handle = self.resources.atlas(aid) };
+                    },
+                    .use_font => {
+                        const fid = comptime @field(SchemaType.FontId, P.zrend_font_name);
+                        args[idx] = .{ .atlas = self.resources.font(fid) };
+                    },
+                    .use_shader => {
+                        const sid = comptime @field(SchemaType.ShaderId, P.zrend_shader_name);
+                        args[idx] = .{ .handle = self.resources.shader(sid) };
+                    },
+                }
+            }
+
+            const Ret = run_info.return_type.?;
+            if (@typeInfo(Ret) == .error_union) {
+                try @call(.auto, Pass.run, args);
+            } else {
+                @call(.auto, Pass.run, args);
+            }
+
+            if (pinfo.uses_sorted) try self.sorted_batch.flush(backend);
+            if (pinfo.uses_ordered) self.ordered_batch.flush(backend);
+        }
+    };
+}
+
+test "Pipeline executes multi-pass graph with offscreen target resize, shader uniforms, and UI font" {
+    const schema_mod = @import("schema.zig");
+    const NullBackend = @import("null_backend.zig").NullBackend;
+    const allocator = std.testing.allocator;
+
+    const CompositeUniforms = struct {
+        u_time: f32,
+        u_exposure: f32,
+    };
+
+    const TestSchema = schema_mod.Schema(.{
+        .targets = .{
+            .scene = backend_mod.TargetDesc{ .sizing = .viewport },
+        },
+        .atlases = .{
+            .sprites = schema_mod.AtlasDesc{},
+        },
+        .fonts = .{
+            .hud = schema_mod.FontDesc{ .owns_texture = true },
+        },
+        .shaders = .{
+            .post = .{ .Uniforms = CompositeUniforms },
+        },
+    });
+
+    const FrameCtx = struct {
+        time: f32,
+        label: []const u8,
+    };
+
+    const ScenePass = struct {
+        pub fn run(
+            _: *const FrameCtx,
+            _: WriteTarget(.scene, .{ .load = .clear, .clear_color = Color.black }),
+            atlas: UseAtlas(.sprites),
+            batch: *SortedBatch,
+        ) !void {
+            try batch.drawCircle(10, .{ .x = 100, .y = 100 }, 24.0, Color.white, 16);
+            try batch.drawSprite(20, .{ .x = 40, .y = 40, .width = 32, .height = 32 }, atlas.handle, .full, Color.white, 0.0, .{ 0.5, 0.5 });
+        }
+    };
+
+    const CompositePass = struct {
+        pub fn run(
+            ctx: *const FrameCtx,
+            scene_in: ReadTarget(.scene),
+            out: WriteTarget(.swapchain, .{ .load = .clear, .clear_color = Color.black }),
+            shader: UseShader(TestSchema, .post),
+            batch: *OrderedBatch,
+        ) !void {
+            try shader.bind(batch, .{ .u_time = ctx.time, .u_exposure = 1.25 });
+            try batch.drawSprite(
+                .{ .x = 0, .y = 0, .width = @floatFromInt(out.width), .height = @floatFromInt(out.height) },
+                scene_in.texture,
+                .full,
+                Color.white,
+                0.0,
+                .{ 0.5, 0.5 },
+            );
+            try shader.unbind(batch);
+        }
+    };
+
+    const UiPass = struct {
+        pub fn run(
+            ctx: *const FrameCtx,
+            _: WriteTarget(.swapchain, .{ .load = .load }),
+            hud_font: UseFont(.hud),
+            batch: *OrderedBatch,
+        ) !void {
+            try batch.pushScissor(.{ .x = 0, .y = 0, .width = 300, .height = 60 });
+            try batch.drawText(hud_font.atlas, ctx.label, .{ .x = 12, .y = 12 }, 16.0, 0.0, Color.white);
+            batch.popScissor();
+        }
+    };
+
+    const TestPipeline = Pipeline(TestSchema, NullBackend, FrameCtx, .{ ScenePass, CompositePass, UiPass });
+
+    var nb = NullBackend.init(allocator);
+    defer nb.deinit();
+
+    const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
+    const font_atlas = try FontAtlas.initMonospace(allocator, font_tex, 16.0, 8.0);
+
+    var pipe = try TestPipeline.init(allocator, &nb, .{
+        .initial_width = 800,
+        .initial_height = 600,
+        .atlases = .{ .sprites = .{ .width = 64, .height = 64, .pixels = &.{} } },
+        .fonts = .{ .hud = font_atlas },
+        .shaders = .{ .post = .{} },
+    }, .{});
+    defer {
+        pipe.deinit(&nb);
+        std.debug.assert(!nb.hasLeaks());
+    }
+
+    const ctx: FrameCtx = .{ .time = 2.5, .label = "SCORE 100" };
+    // Frame 1 at initial dimensions (0 resizes)
+    try pipe.renderFrame(&nb, 800, 600, &ctx);
+    try std.testing.expectEqual(@as(u32, 3), nb.stats.pass_count);
+    try std.testing.expectEqual(@as(u32, 0), nb.stats.target_resizes);
+    try std.testing.expectEqual(@as(u32, 2), nb.stats.uniform_uploads);
+    try std.testing.expect(nb.stats.triangle_count > 10);
+    try std.testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+    try std.testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
+
+    // Frame 2 at resized dimensions -> automatic viewport target resize
+    try pipe.renderFrame(&nb, 1280, 720, &ctx);
+    try std.testing.expectEqual(@as(u32, 1), nb.stats.target_resizes);
+    try std.testing.expectEqual(@as([2]u32, .{ 1280, 720 }), nb.targetDimensions(pipe.resources.target(.scene).?).?);
+}

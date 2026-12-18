@@ -1,0 +1,126 @@
+//! Platform-agnostic UI input contracts: action identifiers, formatted key-name view,
+//! menu navigation state, and per-frame pointer input.
+//!
+//! Strictly free of `src/platform/` and Raylib dependencies so `src/ui/` and headless
+//! `src/game_render/` tests never depend on platform input libraries.
+const std = @import("std");
+const clay = @import("clay");
+
+pub const GameAction = enum {
+    move_up,
+    move_down,
+    aim_ccw,
+    aim_cw,
+    power_down,
+    power_up,
+    fire,
+    abort_shot,
+    pause,
+    confirm,
+
+    pub const all = std.enums.values(GameAction);
+
+    pub fn label(self: GameAction) []const u8 {
+        return switch (self) {
+            .move_up => "Move Up",
+            .move_down => "Move Down",
+            .aim_ccw => "Aim Up / CCW",
+            .aim_cw => "Aim Down / CW",
+            .power_down => "Power Down",
+            .power_up => "Power Up",
+            .fire => "Fire Shot",
+            .abort_shot => "Abort Shot",
+            .pause => "Pause / Back",
+            .confirm => "Confirm",
+        };
+    }
+
+    pub fn defaultKeyName(self: GameAction) []const u8 {
+        return switch (self) {
+            .move_up => "W",
+            .move_down => "S",
+            .aim_ccw => "A",
+            .aim_cw => "D",
+            .power_down => "Q",
+            .power_up => "E",
+            .fire => "SPACE",
+            .abort_shot => "R",
+            .pause => "ESC",
+            .confirm => "ENTER",
+        };
+    }
+};
+
+/// Read-only display mapping from `GameAction` to human-readable key-cap labels
+/// consumed by HUD hint bars and the Controls screen.
+pub const ActionKeyNames = struct {
+    names: std.EnumArray(GameAction, []const u8),
+
+    pub fn defaults() ActionKeyNames {
+        var out: ActionKeyNames = .{
+            .names = std.EnumArray(GameAction, []const u8).initUndefined(),
+        };
+        for (GameAction.all) |action| {
+            out.names.set(action, action.defaultKeyName());
+        }
+        return out;
+    }
+
+    pub fn keyName(self: *const ActionKeyNames, action: GameAction) []const u8 {
+        return self.names.get(action);
+    }
+
+    pub fn set(self: *ActionKeyNames, action: GameAction, name: []const u8) void {
+        self.names.set(action, name);
+    }
+};
+
+/// Platform-agnostic menu navigation input for one frame (edge-triggered, with key repeat).
+pub const NavInput = struct {
+    up: bool = false,
+    down: bool = false,
+    left: bool = false,
+    right: bool = false,
+    /// Tab
+    next: bool = false,
+    /// Shift+Tab
+    prev: bool = false,
+    /// Enter / Keypad Enter / Space
+    activate: bool = false,
+    /// Pointer moved since last frame (hover may take focus).
+    pointer_moved: bool = false,
+};
+
+/// All per-frame input consumed by `UiShell.buildFrame`.
+pub const UiInput = struct {
+    mouse_pos: clay.Vector2 = .{ .x = 0, .y = 0 },
+    mouse_pressed: bool = false,
+    mouse_down: bool = false,
+    mouse_released: bool = false,
+    nav: NavInput = .{},
+};
+
+// ====================================================================
+// TESTS
+// ====================================================================
+
+const testing = std.testing;
+
+test "ActionKeyNames.defaults matches default action labels and key names" {
+    const names = ActionKeyNames.defaults();
+    try testing.expectEqualStrings("W", names.keyName(.move_up));
+    try testing.expectEqualStrings("S", names.keyName(.move_down));
+    try testing.expectEqualStrings("A", names.keyName(.aim_ccw));
+    try testing.expectEqualStrings("D", names.keyName(.aim_cw));
+    try testing.expectEqualStrings("Q", names.keyName(.power_down));
+    try testing.expectEqualStrings("E", names.keyName(.power_up));
+    try testing.expectEqualStrings("SPACE", names.keyName(.fire));
+    try testing.expectEqualStrings("R", names.keyName(.abort_shot));
+    try testing.expectEqualStrings("ESC", names.keyName(.pause));
+    try testing.expectEqualStrings("ENTER", names.keyName(.confirm));
+
+    for (GameAction.all) |action| {
+        try testing.expect(action.label().len > 0);
+        try testing.expectEqualStrings(action.defaultKeyName(), names.keyName(action));
+    }
+}

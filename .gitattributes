@@ -1,0 +1,25 @@
+# Normalize line endings across platforms
+* text=auto eol=lf
+
+# Explicitly mark source, config, shaders, and docs as text (LF)
+*.zig text eol=lf
+*.zon text eol=lf
+*.fs text eol=lf
+*.vs text eol=lf
+*.glsl text eol=lf
+*.md text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.txt text eol=lf
+
+# Mark binary assets explicitly
+*.ttf binary
+*.otf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.wav binary
+*.ogg binary
+*.mp3 binary

@@ -1,0 +1,27 @@
+# Zig build outputs, caches, and local package cache
+.zig-cache/
+zig-cache/
+zig-out/
+zig-pkg/
+
+# Editor / IDE configuration
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Compiled binaries and crash dumps
+*.o
+*.a
+*.so
+*.dll
+*.dylib
+*.exe
+*.pdb
+core
+core.*
