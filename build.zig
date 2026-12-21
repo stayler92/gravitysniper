@@ -19,6 +19,12 @@ pub fn build(b: *std.Build) void {
         "Compile in simulation and zecs debug logging (default: true in Debug, false in Release modes)",
     ) orelse (optimize == .debug);
 
+    const enable_debug_io = b.option(
+        bool,
+        "enable_debug_io",
+        "Compile in --debug-io JSONL debug session and F5 live shader reload (default: true in Debug, false in Release modes)",
+    ) orelse (optimize == .debug);
+
     const log_level = b.option(
         LogLevel,
         "log_level",
@@ -35,6 +41,10 @@ pub fn build(b: *std.Build) void {
     sim_options.addOption(bool, "sim_enable_logging", enable_logging);
     sim_options.addOption(LogLevel, "sim_log_level", if (enable_logging) log_level else .off);
     const sim_options_mod = sim_options.createModule();
+
+    const app_options = b.addOptions();
+    app_options.addOption(bool, "enable_debug_io", enable_debug_io);
+    const app_options_mod = app_options.createModule();
 
     const zecs_dep = b.dependency("zecs", .{
         .target = target,
@@ -93,6 +103,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "rlgl", .module = rlgl_mod },
                 .{ .name = "clay", .module = clay_mod },
                 .{ .name = "assets", .module = assets_mod },
+                .{ .name = "app_build_options", .module = app_options_mod },
             },
         }),
     });

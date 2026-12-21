@@ -354,6 +354,27 @@ pub fn Schema(comptime desc: anytype) type {
                 if (shader_count == 0) unreachable;
                 return self.shaders[@backingInt(id)];
             }
+
+            /// Atomically recompiles schema shader `id` from `src`. Compiles the replacement
+            /// before touching existing state; only destroys and swaps on success so compile
+            /// failures keep the previously active shader intact.
+            pub fn reloadShader(
+                self: *Resources,
+                backend: anytype,
+                comptime id: ShaderId,
+                src: ShaderSource,
+            ) !void {
+                if (comptime shader_count == 0) {
+                    @compileError("zrend.Schema.Resources.reloadShader: schema declares no shaders");
+                }
+                const new_handle = try backend.createShader(src);
+                const idx = @backingInt(id);
+                const old_handle = self.shaders[idx];
+                self.shaders[idx] = new_handle;
+                if (old_handle.isValid()) {
+                    backend.destroyShader(old_handle);
+                }
+            }
         };
     };
 }

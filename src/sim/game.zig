@@ -28,7 +28,53 @@ pub const FrameReport = struct {
     tick: u64,
 };
 
+pub const SniperPose = struct {
+    y: ?f32 = null,
+    aim_angle: ?f32 = null,
+    power: ?f32 = null,
+};
+
 pub const Game = struct {
+    pub const WorldSnapshot = GameWorld.Snapshot(.{
+        .singletons = .{
+            .input,
+            .sim_config,
+            .clock,
+            .run,
+            .active_trail,
+            .ghost_trails,
+            .preview,
+            .render_events,
+        },
+    });
+
+    /// Zero-allocation (once warmed) deterministic checkpoint of full simulation state,
+    /// backed by `zecs`'s `GameWorld.Snapshot` for all entity stores and POD singletons.
+    pub const Snapshot = struct {
+        world: WorldSnapshot = .empty,
+        clock: ecs.FixedClock = ecs.FixedClock.init(types.FIXED_DT, 5),
+        phase_before_controls: types.RunPhase = .title,
+
+        pub const empty: Snapshot = .{};
+
+        pub fn deinit(self: *Snapshot, allocator: std.mem.Allocator) void {
+            self.world.deinit(allocator);
+        }
+
+        pub fn capture(self: *Snapshot, allocator: std.mem.Allocator, game: *const Game) !void {
+            try self.world.capture(allocator, &game.world);
+            self.clock = game.clock;
+            self.phase_before_controls = game.phase_before_controls;
+        }
+
+        pub fn restore(self: *const Snapshot, game: *Game) !void {
+            try self.world.restore(&game.world);
+            game.world.stores.hits.getMut().clearRetainingCapacity();
+            game.clock = self.clock;
+            game.phase_before_controls = self.phase_before_controls;
+            try game.refreshSnapshot(game.clock.alpha());
+        }
+    };
     allocator: std.mem.Allocator,
     world: GameWorld,
     sim_schedule: SimSchedule,
@@ -144,20 +190,56 @@ pub const Game = struct {
 
     /// Starts a fresh solo sandbox run at Stage 1.
     pub fn startRun(self: *Game, difficulty: types.Difficulty, seed: u64) !void {
+        try self.startAtStage(difficulty, seed, 1);
+    }
+
+    /// Starts a deterministic run directly at `stage_index` (>= 1) using active `GravityParams`.
+    pub fn startAtStage(self: *Game, difficulty: types.Difficulty, seed: u64, stage_index: u32) !void {
+        const clamped_stage = @max(stage_index, 1);
         self.world.stores.sim_config.getMut().difficulty = difficulty;
         const rs = self.world.stores.run.getMut();
         rs.run_seed = seed;
-        rs.stage_index = 1;
+        rs.stage_index = clamped_stage;
         rs.shots_this_stage = 0;
         rs.total_shots = 0;
-        rs.stages_cleared = 0;
+        rs.stages_cleared = clamped_stage - 1;
         rs.last_outcome = .in_flight;
         rs.phase = .playing;
 
-        sim_log.info(.stage, "run_started seed={d} difficulty={s}", .{ seed, @tagName(difficulty) });
+        sim_log.info(.stage, "run_started seed={d} stage={d} difficulty={s}", .{
+            seed,
+            clamped_stage,
+            @tagName(difficulty),
+        });
 
-        const spec = procgen.generateStage(seed, 1, self.gravityParams());
+        const spec = procgen.generateStage(seed, clamped_stage, self.gravityParams());
         try self.loadStageSpec(spec);
+    }
+
+    /// Explicitly sets sniper rail Y, aim angle (radians), and normalized power `[0, 1]`,
+    /// clamping to legal bounds, syncing interpolation history, recomputing preview, and
+    /// refreshing `RenderSnapshot`.
+    pub fn setSniperPose(self: *Game, pose: SniperPose) !void {
+        const snipers = &self.world.stores.sniper;
+        const positions = &self.world.stores.pos;
+        for (snipers.entities(), snipers.valuesMut()) |seid, *sniper| {
+            if (positions.getMut(seid)) |pos| {
+                pos.x = types.SNIPER_RAIL_X;
+                if (pose.y) |y| {
+                    pos.y = std.math.clamp(y, types.SNIPER_MIN_Y, types.SNIPER_MAX_Y);
+                }
+                pos.snapshotPrev();
+            }
+            if (pose.aim_angle) |angle| {
+                sniper.aim_angle = std.math.clamp(angle, types.AIM_MIN_ANGLE, types.AIM_MAX_ANGLE);
+            }
+            sniper.prev_aim_angle = sniper.aim_angle;
+            if (pose.power) |power| {
+                sniper.power = std.math.clamp(power, 0.0, 1.0);
+            }
+        }
+        self.recomputePreviewNow();
+        try self.refreshSnapshot(0.0);
     }
 
     pub fn restartRun(self: *Game, new_seed: u64) !void {
@@ -346,6 +428,18 @@ pub const Game = struct {
                 try self.world.destroyAllInStore(@field(StoreField, fname));
             }
         }
+    }
+
+    /// Executes exactly one fixed simulation tick and refreshes `RenderSnapshot` with `alpha = 0.0`.
+    pub fn stepTick(self: *Game) !FrameReport {
+        const ctx: world_mod.SimCtx = .{ .dt = self.clock.step_dt };
+        try self.sim_schedule.runSingleThreaded(&self.world, ctx);
+        try self.refreshSnapshot(0.0);
+        return .{
+            .sim_steps = 1,
+            .alpha = 0.0,
+            .tick = self.stageClock().tick,
+        };
     }
 
     /// Advances the fixed-timestep simulation and executes the strictly read-only
@@ -919,4 +1013,106 @@ test "Game - SimConfig, StageClock, RunState, and shell flags have decoupled lif
     try testing.expectEqual(clock_before_cfg.tick, game.stageClock().tick);
     try testing.expectEqual(clock_before_cfg.stage_time, game.stageClock().stage_time);
     try testing.expect(types.GravityParams.approxEql(types.GravityParams.hyper, game.simConfig().gravity));
+}
+
+test "Game - startAtStage, setSniperPose clamping, and stepTick under default and non-default GravityParams" {
+    var game = try Game.init(testing.allocator, .{});
+    defer game.deinit();
+
+    // Verify startAtStage(4) matches procedural generation under default GravityParams.
+    try game.startAtStage(.cadet, 4242, 4);
+    try testing.expectEqual(types.RunPhase.playing, game.runState().phase);
+    try testing.expectEqual(@as(u64, 4242), game.runState().run_seed);
+    try testing.expectEqual(@as(u32, 4), game.runState().stage_index);
+    try testing.expectEqual(@as(u32, 3), game.runState().stages_cleared);
+    try testing.expectEqual(@as(f32, 0.0), game.stageClock().stage_time);
+
+    const expected_default = procgen.generateStage(4242, 4, types.GravityParams.defaults);
+    try testing.expectEqual(expected_default.template_kind, game.runState().stage_spec.template_kind);
+    try testing.expectEqual(expected_default.well_count, game.runState().stage_spec.well_count);
+    try testing.expectEqual(expected_default.target_count, game.runState().stage_spec.target_count);
+
+    // Out-of-bounds pose values clamp cleanly and immediately refresh preview + snapshot.
+    try game.setSniperPose(.{ .y = 9999.0, .aim_angle = -99.0, .power = 2.5 });
+    const snap_clamped = game.renderSnapshot().*;
+    try testing.expectEqual(types.SNIPER_MAX_Y, snap_clamped.sniper.pos.y);
+    try testing.expectEqual(types.AIM_MIN_ANGLE, snap_clamped.sniper.aim_angle);
+    try testing.expectEqual(@as(f32, 1.0), snap_clamped.sniper.power);
+    try testing.expect(snap_clamped.preview_count > 0);
+
+    // Lower clamps as well.
+    try game.setSniperPose(.{ .y = -50.0, .aim_angle = 99.0, .power = -0.5 });
+    const snap_clamped2 = game.renderSnapshot().*;
+    try testing.expectEqual(types.SNIPER_MIN_Y, snap_clamped2.sniper.pos.y);
+    try testing.expectEqual(types.AIM_MAX_ANGLE, snap_clamped2.sniper.aim_angle);
+    try testing.expectEqual(@as(f32, 0.0), snap_clamped2.sniper.power);
+
+    // stepTick executes exactly 1 fixed tick and increments StageClock.tick by 1.
+    const tick_before = game.stageClock().tick;
+    const rep = try game.stepTick();
+    try testing.expectEqual(@as(u32, 1), rep.sim_steps);
+    try testing.expectEqual(@as(f32, 0.0), rep.alpha);
+    try testing.expectEqual(tick_before + 1, rep.tick);
+    try testing.expectEqual(tick_before + 1, game.renderSnapshot().tick);
+
+    // Non-default GravityParams also respected by startAtStage.
+    game.setGravityParams(types.GravityParams.hyper);
+    try game.startAtStage(.cadet, 4242, 4);
+    const expected_hyper = procgen.generateStage(4242, 4, types.GravityParams.hyper);
+    try testing.expectEqual(expected_hyper.attempt_used, game.runState().stage_spec.attempt_used);
+    try testing.expect(types.GravityParams.approxEql(types.GravityParams.hyper, game.renderSnapshot().gravity));
+}
+
+test "Game.Snapshot - bit-for-bit trajectory reproduction and zero-alloc warmed reuse" {
+    var game = try Game.init(testing.allocator, .{});
+    defer game.deinit();
+
+    try game.startAtStage(.cadet, 777, 2);
+    try game.setSniperPose(.{ .y = 320.0, .aim_angle = -0.15, .power = 0.72 });
+
+    var snap: Game.Snapshot = .empty;
+    defer snap.deinit(testing.allocator);
+
+    // First capture warms snapshot storage.
+    try snap.capture(testing.allocator, &game);
+
+    // Warmed recapture must perform zero heap allocations.
+    try snap.capture(std.testing.failing_allocator, &game);
+
+    // Fire and advance until impact or 240 ticks.
+    game.setInput(.{ .fire = true });
+    _ = try game.stepTick();
+    game.setInput(.{});
+    var run1_ticks: u32 = 1;
+    while (run1_ticks < 240 and game.renderSnapshot().projectile.active) : (run1_ticks += 1) {
+        _ = try game.stepTick();
+    }
+    const run1_snap = game.renderSnapshot().*;
+
+    // Restore snapshot and replay the exact same shot -> bit-for-bit identical outcome & state.
+    try snap.restore(&game);
+    try testing.expectEqual(@as(u64, 0), game.stageClock().tick);
+    try testing.expect(!game.renderSnapshot().projectile.active);
+    try testing.expectEqual(@as(f32, 320.0), game.renderSnapshot().sniper.pos.y);
+
+    game.setInput(.{ .fire = true });
+    _ = try game.stepTick();
+    game.setInput(.{});
+    var run2_ticks: u32 = 1;
+    while (run2_ticks < 240 and game.renderSnapshot().projectile.active) : (run2_ticks += 1) {
+        _ = try game.stepTick();
+    }
+    const run2_snap = game.renderSnapshot().*;
+
+    try testing.expectEqual(run1_ticks, run2_ticks);
+    try testing.expectEqual(run1_snap.tick, run2_snap.tick);
+    try testing.expectEqual(run1_snap.last_outcome, run2_snap.last_outcome);
+    try testing.expectEqual(run1_snap.phase, run2_snap.phase);
+    try testing.expectEqual(run1_snap.remaining_objectives, run2_snap.remaining_objectives);
+    try testing.expectEqual(run1_snap.active_trail.count, run2_snap.active_trail.count);
+    if (run1_snap.active_trail.count > 0) {
+        const last = run1_snap.active_trail.count - 1;
+        try testing.expectEqual(run1_snap.active_trail.points[last].x, run2_snap.active_trail.points[last].x);
+        try testing.expectEqual(run1_snap.active_trail.points[last].y, run2_snap.active_trail.points[last].y);
+    }
 }

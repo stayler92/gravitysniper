@@ -3,12 +3,14 @@
 //! and the Raylib-free `clay.zig` UI shell.
 const std = @import("std");
 const assets = @import("assets");
+const app_build_options = @import("app_build_options");
 const clay = @import("clay");
 const ecs = @import("ecs");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
 
 const rl = @import("platform/c.zig").rl;
+const app_shell = @import("app_shell.zig");
 const controls = @import("platform/controls.zig");
 const render_raylib = @import("platform/render_raylib.zig");
 const game_render = @import("game_render/root.zig");
@@ -19,51 +21,18 @@ const ui_shell = @import("ui/shell.zig");
 
 const Game = gravity_sniper.Game;
 const sim_log = gravity_sniper.log;
+const AppState = app_shell.AppState;
 const KeyBindings = controls.KeyBindings;
 const GameAction = controls.GameAction;
 const UiShell = ui_shell.UiShell;
 const RaylibBackend = render_raylib.RaylibBackend;
 const DesktopPipeline = game_render.GamePipeline(RaylibBackend);
 
-/// Route `.sim` and `.zecs` structured logs directly to stdout for AI and developer debugging.
+/// Route `.sim` and `.zecs` structured logs directly to stdout for AI and developer debugging,
+/// or into per-command capture buffers / stderr during `--debug-io` sessions.
 pub const std_options: std.Options = .{
     .log_level = .debug,
-    .logFn = stdoutLogFn,
-};
-
-var stdout_log_lock: std.atomic.Value(bool) = .init(false);
-
-fn stdoutLogFn(
-    comptime message_level: std.log.Level,
-    comptime scope: @EnumLiteral(),
-    comptime format: []const u8,
-    args: anytype,
-) void {
-    const io = std.Options.debug_io;
-    const prev = io.swapCancelProtection(.blocked);
-    defer _ = io.swapCancelProtection(prev);
-
-    while (stdout_log_lock.swap(true, .acquire)) {
-        std.atomic.spinLoopHint();
-    }
-    defer stdout_log_lock.store(false, .release);
-
-    var buf: [1024]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(io, &buf);
-    stdout_writer.interface.print("[{s}][{s}] " ++ format ++ "\n", .{
-        @tagName(scope),
-        message_level.asText(),
-    } ++ args) catch return;
-    stdout_writer.interface.flush() catch return;
-}
-
-const AppState = struct {
-    seed_counter: u64 = 2026_1211,
-    bindings: KeyBindings = KeyBindings.defaults(),
-    capturing_action: ?GameAction = null,
-    perf_metrics: ui_perf.PerfMetrics = ui_perf.PerfMetrics.init(),
-    show_perf: bool = false,
-    show_gravity: bool = false,
+    .logFn = app_shell.logFn,
 };
 
 fn parseEcsLevel(text: []const u8) ?ecs.LogLevel {
@@ -100,8 +69,15 @@ fn applyCliFlag(flag: []const u8, value: []const u8) void {
     }
 }
 
-const CliLogParser = struct {
+pub const CliOptions = struct {
+    debug_io: bool = false,
+    headless: bool = false,
+    visible: bool = false,
+};
+
+const CliParser = struct {
     pending_flag: ?[]const u8 = null,
+    opts: CliOptions = .{},
 
     fn isValueFlag(arg: []const u8) bool {
         return std.mem.eql(u8, arg, "--log-level") or
@@ -109,13 +85,19 @@ const CliLogParser = struct {
             std.mem.eql(u8, arg, "--ecs-log-level");
     }
 
-    pub fn feed(self: *CliLogParser, arg: []const u8) void {
+    pub fn feed(self: *CliParser, arg: []const u8) void {
         if (self.pending_flag) |flag| {
             self.pending_flag = null;
             applyCliFlag(flag, arg);
             return;
         }
-        if (std.mem.indexOfScalar(u8, arg, '=')) |eq_idx| {
+        if (std.mem.eql(u8, arg, "--debug-io")) {
+            self.opts.debug_io = true;
+        } else if (std.mem.eql(u8, arg, "--headless")) {
+            self.opts.headless = true;
+        } else if (std.mem.eql(u8, arg, "--visible")) {
+            self.opts.visible = true;
+        } else if (std.mem.indexOfScalar(u8, arg, '=')) |eq_idx| {
             applyCliFlag(arg[0..eq_idx], arg[eq_idx + 1 ..]);
         } else if (isValueFlag(arg)) {
             self.pending_flag = arg;
@@ -123,30 +105,75 @@ const CliLogParser = struct {
     }
 };
 
-pub fn applyCliLogSlice(args: []const []const u8) void {
-    var parser: CliLogParser = .{};
+pub fn applyCliLogSlice(args: []const []const u8) CliOptions {
+    var parser: CliParser = .{};
     for (args) |arg| parser.feed(arg);
+    return parser.opts;
 }
 
-fn parseCliLogArgs(args: std.process.Args, gpa: std.mem.Allocator) void {
-    var it = std.process.Args.Iterator.initAllocator(args, gpa) catch return;
+fn parseCliArgs(args: std.process.Args, gpa: std.mem.Allocator) CliOptions {
+    var it = std.process.Args.Iterator.initAllocator(args, gpa) catch return .{};
     defer it.deinit();
 
     _ = it.skip(); // skip argv[0]
-    var parser: CliLogParser = .{};
+    var parser: CliParser = .{};
     while (it.next()) |arg| parser.feed(arg);
+    return parser.opts;
 }
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
-    parseCliLogArgs(init.minimal.args, gpa);
+    const cli_opts = parseCliArgs(init.minimal.args, gpa);
+
+    const initial_w: i32 = 1280;
+    const initial_h: i32 = 800;
+
+    if (cli_opts.debug_io) {
+        if (comptime app_build_options.enable_debug_io) {
+            const debug_io = @import("debug_io.zig");
+            app_shell.setDebugIoLogMode(true);
+            sim_log.debug(.stage, "cli_logging level={s} ecs_level={s}", .{
+                sim_log.getLevel().asText(),
+                ecs.log.getLevel().asText(),
+            });
+            const mode: debug_io.RunMode = if (cli_opts.headless)
+                .headless
+            else if (cli_opts.visible)
+                .visible
+            else
+                .hidden;
+            debug_io.runStdio(gpa, init.io, mode, .{
+                .width = @intCast(initial_w),
+                .height = @intCast(initial_h),
+                .visible = cli_opts.visible,
+            }) catch |err| switch (err) {
+                error.WindowInitFailed => {
+                    var err_buf: [256]u8 = undefined;
+                    var stderr_writer = std.Io.File.stderr().writer(init.io, &err_buf);
+                    stderr_writer.interface.writeAll(
+                        "error: failed to initialize graphical window (missing DISPLAY or GPU context); set DISPLAY or run with --debug-io --headless\n",
+                    ) catch {};
+                    stderr_writer.interface.flush() catch {};
+                    std.process.exit(1);
+                },
+                else => return err,
+            };
+            return;
+        } else {
+            var err_buf: [256]u8 = undefined;
+            var stderr_writer = std.Io.File.stderr().writer(init.io, &err_buf);
+            stderr_writer.interface.writeAll(
+                "error: --debug-io is disabled in this build (rebuild with -Denable_debug_io=true)\n",
+            ) catch {};
+            stderr_writer.interface.flush() catch {};
+            std.process.exit(1);
+        }
+    }
+
     sim_log.debug(.stage, "cli_logging level={s} ecs_level={s}", .{
         sim_log.getLevel().asText(),
         ecs.log.getLevel().asText(),
     });
-
-    const initial_w: i32 = 1280;
-    const initial_h: i32 = 800;
 
     rl.SetConfigFlags(rl.FLAG_WINDOW_RESIZABLE | rl.FLAG_MSAA_4X_HINT);
     rl.InitWindow(initial_w, initial_h, "Gravity Sniper");
@@ -210,6 +237,25 @@ pub fn main(init: std.process.Init) !void {
             if (rl.IsKeyPressed(rl.KEY_F4)) {
                 app.show_gravity = !app.show_gravity;
             }
+            if (comptime app_build_options.enable_debug_io) {
+                if (rl.IsKeyPressed(rl.KEY_F5)) {
+                    const debug_io = @import("debug_io.zig");
+                    const app_log = std.log.scoped(.app);
+                    if (debug_io.readFileZ(init.io, gpa, debug_io.DEFAULT_BLACK_HOLE_SHADER_PATH)) |src_z| {
+                        defer gpa.free(src_z);
+                        if (pipeline.reloadShader(&backend, .black_hole, .{ .fragment_src = src_z })) {
+                            app_log.info("shader_reloaded id=black_hole path={s}", .{debug_io.DEFAULT_BLACK_HOLE_SHADER_PATH});
+                        } else |err| {
+                            app_log.err("shader_reload_failed id=black_hole err={s}", .{@errorName(err)});
+                        }
+                    } else |err| {
+                        app_log.err("shader_read_failed path={s} err={s}", .{
+                            debug_io.DEFAULT_BLACK_HOLE_SHADER_PATH,
+                            @errorName(err),
+                        });
+                    }
+                }
+            }
         }
         handleKeyboard(&app, &game);
 
@@ -250,7 +296,7 @@ pub fn main(init: std.process.Init) !void {
         );
 
         // 4. Dispatch UI events collected from widgets this frame.
-        try handleUiEvents(&app, &game, ui.eventsSlice());
+        try app_shell.handleUiEvents(&app, &game, ui.eventsSlice());
         if (ui.eventsSlice().len > 0) {
             try game.refreshSnapshot(frame_report.alpha);
             vfx_state.update(game.renderSnapshot(), 0.0);
@@ -338,54 +384,6 @@ fn handleKeyboard(app: *AppState, game: *Game) void {
     }
 }
 
-fn handleUiEvents(app: *AppState, game: *Game, events: []const ui_shell.UiEvent) !void {
-    for (events) |ev| {
-        switch (ev) {
-            .select_difficulty => |d| game.setDifficulty(d),
-            .start_match => {
-                app.seed_counter +%= 1;
-                try game.startRun(game.simConfig().difficulty, app.seed_counter);
-            },
-            .restart_match => {
-                app.seed_counter +%= 1;
-                try game.restartRun(app.seed_counter);
-            },
-            .replay_stage => try game.replayStage(),
-            .toggle_pause => game.togglePause(),
-            .open_controls => {
-                app.capturing_action = null;
-                game.openControls();
-            },
-            .close_controls => {
-                app.capturing_action = null;
-                game.closeControls();
-            },
-            .begin_rebind => |action| {
-                app.capturing_action = action;
-            },
-            .reset_bindings => {
-                app.capturing_action = null;
-                app.bindings.resetDefaults();
-            },
-            .continue_summary => try game.continueFromSummary(),
-            .return_to_title => {
-                app.capturing_action = null;
-                game.returnToTitle();
-            },
-            .toggle_perf => {
-                app.show_perf = !app.show_perf;
-            },
-            .toggle_gravity => {
-                app.show_gravity = !app.show_gravity;
-            },
-            .set_gravity_params => |params| {
-                game.setGravityParams(params);
-            },
-            .quit_game => game.requestQuit(),
-        }
-    }
-}
-
 test "CLI log flags configure sim and zecs runtime filters" {
     if (comptime !sim_log.compiled_in) return;
 
@@ -398,7 +396,7 @@ test "CLI log flags configure sim and zecs runtime filters" {
         ecs.log.setLevel(prev_ecs_lvl);
     }
 
-    applyCliLogSlice(&.{
+    _ = applyCliLogSlice(&.{
         "--log-level=debug",
         "--log-categories=physics,damage",
         "--ecs-log-level",
@@ -412,17 +410,27 @@ test "CLI log flags configure sim and zecs runtime filters" {
     try std.testing.expect(!cats.render);
     try std.testing.expectEqual(ecs.LogLevel.info, ecs.log.getLevel());
 
-    // Also verify `--flag value` and `--flag=value` alias forms share `sim_log.Level.parse`.
-    applyCliLogSlice(&.{
+    // Also verify `--flag value` and `--flag=value` alias forms share `sim_log.Level.parse`,
+    // and verify `--debug-io` / `--headless` / `--visible` mode flags parse cleanly.
+    const opts = applyCliLogSlice(&.{
         "--log-level",
         "warning",
         "--ecs-log-level=error",
+        "--debug-io",
+        "--headless",
     });
     try std.testing.expectEqual(sim_log.Level.warn, sim_log.getLevel());
     try std.testing.expectEqual(ecs.LogLevel.err, ecs.log.getLevel());
+    try std.testing.expect(opts.debug_io);
+    try std.testing.expect(opts.headless);
+    try std.testing.expect(!opts.visible);
 }
 
 test "platform, game_render, and Clay UI modules" {
+    _ = app_shell;
+    if (comptime app_build_options.enable_debug_io) {
+        _ = @import("debug_io.zig");
+    }
     _ = controls;
     _ = render_raylib;
     _ = game_render;

@@ -294,6 +294,16 @@ pub fn Pipeline(
             self.resources.deinit(self.allocator, backend);
         }
 
+        /// Atomically recompiles schema shader `id` and swaps it into the pipeline only on success.
+        pub fn reloadShader(
+            self: *Self,
+            backend: *Backend,
+            comptime id: SchemaType.ShaderId,
+            src: backend_mod.ShaderSource,
+        ) !void {
+            try self.resources.reloadShader(backend, id, src);
+        }
+
         /// Execute every declared render pass in order for a single frame.
         pub fn renderFrame(
             self: *Self,
@@ -549,4 +559,80 @@ test "Pipeline executes multi-pass graph with offscreen target resize, shader un
     try pipe.renderFrame(&nb, 1280, 720, &ctx);
     try std.testing.expectEqual(@as(u32, 1), nb.stats.target_resizes);
     try std.testing.expectEqual(@as([2]u32, .{ 1280, 720 }), nb.targetDimensions(pipe.resources.target(.scene).?).?);
+}
+
+test "Pipeline.reloadShader swaps atomically on success and preserves active shader on failure" {
+    const NullBackend = @import("null_backend.zig").NullBackend;
+    const schema_mod = @import("schema.zig");
+    const allocator = std.testing.allocator;
+
+    const TestUniforms = struct {
+        u_time: f32,
+    };
+
+    const TestSchema = schema_mod.Schema(.{
+        .shaders = .{
+            .post = .{ .Uniforms = TestUniforms },
+        },
+    });
+
+    const FrameCtx = struct {
+        time: f32,
+    };
+
+    const ShadePass = struct {
+        pub fn run(
+            ctx: *const FrameCtx,
+            _: WriteTarget(.swapchain, .{ .load = .clear, .clear_color = Color.black }),
+            shader: UseShader(TestSchema, .post),
+            batch: *OrderedBatch,
+        ) !void {
+            try shader.bind(batch, .{ .u_time = ctx.time });
+            try batch.drawRect(.{ .x = 0, .y = 0, .width = 64, .height = 64 }, Color.white);
+            try shader.unbind(batch);
+        }
+    };
+
+    const TestPipeline = Pipeline(TestSchema, NullBackend, FrameCtx, .{ShadePass});
+
+    var nb = NullBackend.init(allocator);
+    defer nb.deinit();
+
+    var pipe = try TestPipeline.init(allocator, &nb, .{
+        .initial_width = 320,
+        .initial_height = 240,
+        .shaders = .{ .post = .{} },
+    }, .{});
+    defer {
+        pipe.deinit(&nb);
+        std.debug.assert(!nb.hasLeaks());
+    }
+
+    const original_handle = pipe.resources.shader(.post);
+    try std.testing.expect(original_handle.isValid());
+    try std.testing.expectEqual(@as(usize, 1), nb.shaders.count());
+
+    // 1. Failure during reload must preserve the original active handle with zero leaks.
+    nb.fail_next_shader_create = true;
+    try std.testing.expectError(
+        error.ShaderCreationFailed,
+        pipe.reloadShader(&nb, .post, .{ .fragment_src = "invalid glsl" }),
+    );
+    try std.testing.expectEqual(original_handle, pipe.resources.shader(.post));
+    try std.testing.expectEqual(@as(usize, 1), nb.shaders.count());
+
+    const ctx: FrameCtx = .{ .time = 1.0 };
+    try pipe.renderFrame(&nb, 320, 240, &ctx);
+    try std.testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+
+    // 2. Successful reload swaps to a new handle and destroys the old handle cleanly.
+    try pipe.reloadShader(&nb, .post, .{ .fragment_src = "// valid" });
+    const reloaded_handle = pipe.resources.shader(.post);
+    try std.testing.expect(reloaded_handle.isValid());
+    try std.testing.expect(reloaded_handle != original_handle);
+    try std.testing.expectEqual(@as(usize, 1), nb.shaders.count());
+
+    try pipe.renderFrame(&nb, 320, 240, &ctx);
+    try std.testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+    try std.testing.expectEqual(@as(u32, 1), nb.stats.uniform_uploads);
 }

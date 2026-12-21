@@ -14,6 +14,7 @@ pub const schedules = @import("sim/schedules.zig");
 pub const game = @import("sim/game.zig");
 
 pub const Game = game.Game;
+pub const SniperPose = game.SniperPose;
 pub const GameWorld = world.GameWorld;
 pub const SimSchedule = schedules.SimSchedule;
 pub const RenderSchedule = schedules.RenderSchedule;

@@ -27,6 +27,45 @@ pub const TextureFilter = zrend.TextureFilter;
 pub const TargetDesc = zrend.TargetDesc;
 pub const ShaderSource = zrend.ShaderSource;
 
+pub const TraceLogSink = *const fn (level: []const u8, message: []const u8) void;
+
+const TraceLogFn = @typeInfo(@typeInfo(rl.TraceLogCallback).optional.child).pointer.child;
+const VaListArg = @typeInfo(TraceLogFn).@"fn".param_types[2].?;
+extern "c" fn vsnprintf(buf: [*]u8, size: usize, fmt: [*:0]const u8, ap: VaListArg) c_int;
+
+var active_trace_sink: ?TraceLogSink = null;
+
+/// Installs or clears a Zig callback receiving Raylib C `TraceLog` messages so
+/// headless/JSONL debug sessions never leak Raylib diagnostics onto `stdout`.
+pub fn setTraceLogSink(sink: ?TraceLogSink) void {
+    active_trace_sink = sink;
+    if (sink != null) {
+        rl.SetTraceLogCallback(raylibTraceCallback);
+    } else {
+        rl.SetTraceLogCallback(null);
+    }
+}
+
+fn raylibTraceCallback(log_level: c_int, text: [*c]const u8, args: VaListArg) callconv(.c) void {
+    const sink = active_trace_sink orelse return;
+    if (text == null) return;
+    const level: []const u8 = switch (log_level) {
+        rl.LOG_TRACE => "trace",
+        rl.LOG_DEBUG => "debug",
+        rl.LOG_INFO => "info",
+        rl.LOG_WARNING => "warn",
+        rl.LOG_ERROR => "err",
+        rl.LOG_FATAL => "fatal",
+        else => "info",
+    };
+    var buf: [1024]u8 = undefined;
+    const n = vsnprintf(&buf, buf.len, text, args);
+    if (n <= 0) return;
+    const len: usize = @min(@as(usize, @intCast(n)), buf.len - 1);
+    const trimmed = std.mem.trimEnd(u8, buf[0..len], "\r\n");
+    if (trimmed.len > 0) sink(level, trimmed);
+}
+
 const TextureEntry = struct {
     tex: rl.Texture2D,
     owned: bool,
@@ -119,9 +158,15 @@ pub const RaylibBackend = struct {
     shaders: std.AutoHashMapUnmanaged(ShaderHandle, ShaderEntry) = .empty,
 
     active_target: ?TargetHandle = null,
+    active_capture_pass: bool = false,
     active_scissor: bool = false,
     active_blend: BlendMode = .alpha,
     active_shader: ?ShaderHandle = null,
+
+    capture_rt: ?rl.RenderTexture2D = null,
+    capture_width: u32 = 0,
+    capture_height: u32 = 0,
+    capture_active: bool = false,
 
     frame_start_time: f64 = 0.0,
     /// CPU time spent between `beginFrame` and `rl.EndDrawing` (excluding VSync / FPS-cap sleep), in ms.
@@ -132,6 +177,15 @@ pub const RaylibBackend = struct {
     }
 
     pub fn deinit(self: *RaylibBackend) void {
+        if (self.capture_rt) |rt| {
+            rl.UnloadRenderTexture(rt);
+            self.capture_rt = null;
+            self.capture_width = 0;
+            self.capture_height = 0;
+            self.capture_active = false;
+            self.active_capture_pass = false;
+        }
+
         var sh_it = self.shaders.valueIterator();
         while (sh_it.next()) |entry| {
             entry.deinit(self.allocator);
@@ -262,12 +316,58 @@ pub const RaylibBackend = struct {
         const vs_ptr: [*c]const u8 = if (src.vertex_src) |s| s.ptr else null;
         const fs_ptr: [*c]const u8 = if (src.fragment_src) |s| s.ptr else null;
         const sh = rl.LoadShaderFromMemory(vs_ptr, fs_ptr);
-        if (sh.id == 0) return error.ShaderCreationFailed;
+        const default_id = rlgl.rlGetShaderIdDefault();
+        if (!rl.IsShaderValid(sh) or sh.id == 0 or sh.id == default_id) {
+            if (sh.id != 0 and sh.id != default_id) {
+                rl.UnloadShader(sh);
+            }
+            return error.ShaderCreationFailed;
+        }
 
         const handle: ShaderHandle = @fromBackingInt(@intCast(self.next_shader_id));
         self.next_shader_id += 1;
         try self.shaders.put(self.allocator, handle, .{ .shader = sh });
         return handle;
+    }
+
+    /// Prepares an offscreen `RenderTexture2D` at `(width, height)` and redirects subsequent
+    /// `.swapchain` (`null` target) passes into it until `endCaptureAndExportPng` or `cancelCapture`.
+    pub fn beginCapture(self: *RaylibBackend, width: u32, height: u32) !void {
+        const w = @max(width, 1);
+        const h = @max(height, 1);
+        if (self.capture_rt == null or self.capture_width != w or self.capture_height != h) {
+            const new_rt = rl.LoadRenderTexture(@intCast(w), @intCast(h));
+            if (new_rt.id == 0) return error.TargetCreationFailed;
+            if (self.capture_rt) |old_rt| {
+                rl.UnloadRenderTexture(old_rt);
+            }
+            self.capture_rt = new_rt;
+            self.capture_width = w;
+            self.capture_height = h;
+        }
+        self.capture_active = true;
+        self.active_capture_pass = false;
+    }
+
+    /// Cancels an active offscreen capture without exporting an image.
+    pub fn cancelCapture(self: *RaylibBackend) void {
+        self.capture_active = false;
+        self.active_capture_pass = false;
+    }
+
+    /// Ends offscreen capture, flips the FBO texture into top-left orientation, and writes a PNG file.
+    pub fn endCaptureAndExportPng(self: *RaylibBackend, path: [:0]const u8) !void {
+        defer {
+            self.capture_active = false;
+            self.active_capture_pass = false;
+        }
+        const rt = self.capture_rt orelse return error.CaptureNotActive;
+        rlgl.rlDrawRenderBatchActive();
+        var img = rl.LoadImageFromTexture(rt.texture);
+        if (img.data == null) return error.CaptureReadbackFailed;
+        defer rl.UnloadImage(img);
+        rl.ImageFlipVertical(&img);
+        if (!rl.ExportImage(img, path.ptr)) return error.PngExportFailed;
     }
 
     pub fn destroyShader(self: *RaylibBackend, handle: ShaderHandle) void {
@@ -280,13 +380,17 @@ pub const RaylibBackend = struct {
 
     pub fn beginFrame(self: *RaylibBackend, _: u32, _: u32) void {
         self.frame_start_time = rl.GetTime();
-        rl.BeginDrawing();
+        if (!self.capture_active) {
+            rl.BeginDrawing();
+        }
     }
 
     pub fn endFrame(self: *RaylibBackend) void {
         rlgl.rlDrawRenderBatchActive();
         self.last_render_ms = @floatCast(@max(0.0, (rl.GetTime() - self.frame_start_time) * 1000.0));
-        rl.EndDrawing();
+        if (!self.capture_active) {
+            rl.EndDrawing();
+        }
     }
 
     pub fn beginPass(self: *RaylibBackend, target: ?TargetHandle, clear_color: ?Color) void {
@@ -296,6 +400,12 @@ pub const RaylibBackend = struct {
                 rl.BeginTextureMode(entry.rt);
                 self.active_target = tid;
             }
+        } else if (self.capture_active) {
+            if (self.capture_rt) |rt| {
+                rl.BeginTextureMode(rt);
+                self.active_capture_pass = true;
+            }
+            self.active_target = null;
         } else {
             self.active_target = null;
         }
@@ -321,6 +431,9 @@ pub const RaylibBackend = struct {
         if (self.active_target != null) {
             rl.EndTextureMode();
             self.active_target = null;
+        } else if (self.active_capture_pass) {
+            rl.EndTextureMode();
+            self.active_capture_pass = false;
         }
     }
 
@@ -618,4 +731,27 @@ test "FontSet extraction helpers cover size selection and full UI codepoint tabl
     try std.testing.expectEqual(@as(usize, 0), ui_fonts.pickSizeIndex(&ui_theme.font_sizes, 13));
     try std.testing.expectEqual(@as(usize, 1), ui_fonts.pickSizeIndex(&ui_theme.font_sizes, 15));
     try std.testing.expectEqual(@as(usize, 3), ui_fonts.pickSizeIndex(&ui_theme.font_sizes, 64));
+}
+
+test "setTraceLogSink intercepts formatted Raylib TraceLog calls without touching stdout" {
+    const Capture = struct {
+        var last_level: [16]u8 = undefined;
+        var last_level_len: usize = 0;
+        var last_msg: [256]u8 = undefined;
+        var last_msg_len: usize = 0;
+
+        fn onLog(level: []const u8, msg: []const u8) void {
+            last_level_len = @min(level.len, last_level.len);
+            @memcpy(last_level[0..last_level_len], level[0..last_level_len]);
+            last_msg_len = @min(msg.len, last_msg.len);
+            @memcpy(last_msg[0..last_msg_len], msg[0..last_msg_len]);
+        }
+    };
+
+    setTraceLogSink(Capture.onLog);
+    defer setTraceLogSink(null);
+
+    rl.TraceLog(rl.LOG_WARNING, "shader err line=%d", @as(c_int, 17));
+    try std.testing.expectEqualStrings("warn", Capture.last_level[0..Capture.last_level_len]);
+    try std.testing.expectEqualStrings("shader err line=17", Capture.last_msg[0..Capture.last_msg_len]);
 }

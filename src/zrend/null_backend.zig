@@ -74,6 +74,9 @@ pub const NullBackend = struct {
     total_resizes: u32 = 0,
     invalid_handle_uses: u32 = 0,
     unbalanced_scissor_passes: u32 = 0,
+    /// Test hook: when true, the next `createShader` call clears this flag and returns
+    /// `error.ShaderCreationFailed` without registering a shader handle.
+    fail_next_shader_create: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) NullBackend {
         return .{ .allocator = allocator };
@@ -168,6 +171,10 @@ pub const NullBackend = struct {
     }
 
     pub fn createShader(self: *NullBackend, _: ShaderSource) !ShaderHandle {
+        if (self.fail_next_shader_create) {
+            self.fail_next_shader_create = false;
+            return error.ShaderCreationFailed;
+        }
         const id: ShaderHandle = @fromBackingInt(@intCast(self.next_shader_id));
         self.next_shader_id += 1;
         try self.shaders.put(self.allocator, id, {});
