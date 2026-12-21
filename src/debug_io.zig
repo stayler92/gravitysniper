@@ -7,27 +7,26 @@
 //! capturing per-command `.sim`/`.zecs` logs into each response's `"logs"` array.
 const std = @import("std");
 const assets = @import("assets");
-const clay = @import("clay");
 const ecs = @import("ecs");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
 
 const app_shell = @import("app_shell.zig");
+const debug_inspect = @import("debug_io/inspect.zig");
+const debug_json = @import("debug_io/json.zig");
 const game_render = @import("game_render/root.zig");
 const render_raylib = @import("platform/render_raylib.zig");
 const rl = @import("platform/c.zig").rl;
 const ui_display = @import("ui/display.zig");
 const ui_fonts = @import("ui/fonts.zig");
-const ui_hud = @import("ui/screens/hud.zig");
 const ui_shell = @import("ui/shell.zig");
 
 const Game = gravity_sniper.Game;
 const types = gravity_sniper.types;
 const sim_log = gravity_sniper.log;
-const components = gravity_sniper.components;
-const world_mod = gravity_sniper.world;
 
 pub const DEFAULT_BLACK_HOLE_SHADER_PATH = "assets/shaders/black_hole.fs";
+pub const readFileZ = debug_json.readFileZ;
 
 pub const InitOptions = struct {
     width: u32 = 1280,
@@ -42,58 +41,9 @@ pub const RunMode = enum {
     visible,
 };
 
-fn parseEcsLevel(text: []const u8) ?ecs.LogLevel {
-    const lvl = sim_log.Level.parse(text) orelse return null;
-    return switch (lvl) {
-        .off => .off,
-        .err => .err,
-        .warn => .warn,
-        .info => .info,
-        .debug => .debug,
-        .trace => .trace,
-    };
-}
-
 fn raylibLogSink(level: []const u8, message: []const u8) void {
     app_shell.emitExternalLog("raylib", level, message);
 }
-
-fn structFieldNames(comptime T: type) []const []const u8 {
-    return @typeInfo(T).@"struct".field_names;
-}
-
-fn enumTagNames(comptime T: type) []const []const u8 {
-    return @typeInfo(T).@"enum".field_names;
-}
-
-fn unionTagNames(comptime T: type) []const []const u8 {
-    return @typeInfo(std.meta.Tag(T)).@"enum".field_names;
-}
-
-const gravity_preset_names = [_][]const u8{ "defaults", "classic", "hyper" };
-const inspect_target_names = [_][]const u8{ "snapshot", "ui", "render", "world" };
-const shader_id_names = [_][]const u8{"black_hole"};
-
-const gravity_obj_fields: []const []const u8 = &(.{"preset"} ++ @typeInfo(types.GravityParams).@"struct".field_names.*);
-const sim_input_fields: []const []const u8 = structFieldNames(components.SimInput);
-const ui_nav_fields: []const []const u8 = structFieldNames(ui_shell.NavInput);
-
-const schema_fields = [_][]const u8{"cmd"};
-const load_stage_fields = [_][]const u8{ "cmd", "hole", "mode", "gravity", "phase" };
-const set_sniper_fields = [_][]const u8{ "cmd", "aim_rad", "aim_deg", "power" };
-const set_gravity_fields: []const []const u8 = &(.{ "cmd", "preset" } ++ @typeInfo(types.GravityParams).@"struct".field_names.*);
-const ui_event_fields = [_][]const u8{ "cmd", "event", "hole", "tab", "settings_tab", "action", "gravity", "window_mode", "width", "height", "render_scale", "ui_scale", "render" };
-const ui_input_fields = [_][]const u8{ "cmd", "width", "height", "mouse_x", "mouse_y", "mouse_pressed", "mouse_down", "mouse_released", "nav", "render" };
-const set_display_fields = [_][]const u8{ "cmd", "width", "height", "window_mode", "render_scale", "ui_scale", "dpi_scale", "render" };
-const step_fields = [_][]const u8{ "cmd", "ticks", "input", "render" };
-const step_until_fields = [_][]const u8{ "cmd", "outcome", "phase", "projectile_inactive", "max_ticks", "input", "render" };
-const snapshot_save_fields = [_][]const u8{ "cmd", "name" };
-const snapshot_restore_fields = [_][]const u8{ "cmd", "name" };
-const inspect_fields = [_][]const u8{ "cmd", "target", "refresh", "render" };
-const screenshot_fields = [_][]const u8{ "cmd", "path", "width", "height" };
-const reload_shader_fields = [_][]const u8{ "cmd", "id", "path", "source" };
-const set_log_fields = [_][]const u8{ "cmd", "level", "categories", "ecs_level" };
-const quit_fields = [_][]const u8{"cmd"};
 
 /// Runs an interactive or piped JSONL debug session over `stdin`/`stdout` using `mode`.
 pub fn runStdio(allocator: std.mem.Allocator, io: std.Io, mode: RunMode, opts: InitOptions) !void {
@@ -184,7 +134,7 @@ pub fn DebugSession(comptime Backend: type) type {
             } else {
                 headless_font_tex = try backend.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
                 errdefer backend.destroyTexture(headless_font_tex);
-                fonts = try ui_fonts.FontSet.initMonospace(allocator, headless_font_tex);
+                fonts = try ui_fonts.FontSet.initMonospace(allocator, headless_font_tex, 1.0);
             }
             errdefer {
                 if (comptime is_graphical) {
@@ -337,7 +287,7 @@ pub fn DebugSession(comptime Backend: type) type {
                         try out_alloc.writer.writeByte(',');
                         try out_alloc.writer.writeAll(fields_json);
                     }
-                    try appendLogsFields(&out_alloc.writer, &log_cap);
+                    try debug_json.appendLogsFields(&out_alloc.writer, &log_cap);
                     try out_alloc.writer.writeAll("}\n");
                 },
                 .err => |msg| {
@@ -346,7 +296,7 @@ pub fn DebugSession(comptime Backend: type) type {
                     try jw.write(false);
                     try jw.objectField("error");
                     try jw.write(msg);
-                    try writeLogsToStringify(&jw, &log_cap);
+                    try debug_json.writeLogsToStringify(&jw, &log_cap);
                     try jw.endObject();
                     try out_alloc.writer.writeByte('\n');
                 },
@@ -380,10 +330,9 @@ pub fn DebugSession(comptime Backend: type) type {
                 else => return .{ .err = "'cmd' field must be a string" },
             };
 
-            var jw: std.json.Stringify = .{ .writer = fields_writer, .options = .{} };
-            // Emit raw object fields by wrapping in an inner builder and stripping outer `{}`
+            // Emit raw object fields by wrapping in an inner builder and stripping outer `{}`.
             var obj_alloc: std.Io.Writer.Allocating = .init(arena);
-            jw = .{ .writer = &obj_alloc.writer, .options = .{} };
+            var jw: std.json.Stringify = .{ .writer = &obj_alloc.writer, .options = .{} };
             jw.beginObject() catch return .{ .err = "out of memory formatting response" };
             jw.objectField("cmd") catch return .{ .err = "out of memory formatting response" };
             jw.write(cmd) catch return .{ .err = "out of memory formatting response" };
@@ -420,7 +369,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 } else if (std.mem.eql(u8, cmd, "set_log")) {
                     break :blk self.cmdSetLog(arena, root, &jw);
                 } else if (std.mem.eql(u8, cmd, "quit")) {
-                    if (validateAllowedKeys(arena, root, null, &quit_fields)) |msg| break :blk .{ .err = msg };
+                    if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.quit_fields)) |msg| break :blk .{ .err = msg };
                     self.should_exit = true;
                     break :blk .ok;
                 } else {
@@ -443,10 +392,10 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         // ------------------------------------------------------------
-        // Internal UI / Render helpers
+        // Internal UI / Render helpers (sharing app_shell & game_render)
         // ------------------------------------------------------------
 
-        fn currentDisplayMetrics(self: *const Self) ui_display.DisplayMetrics {
+        pub fn currentDisplayMetrics(self: *const Self) ui_display.DisplayMetrics {
             return ui_display.resolveDisplayMetrics(self.width, self.height, self.dpi_scale, self.app.display);
         }
 
@@ -458,42 +407,39 @@ pub fn DebugSession(comptime Backend: type) type {
                 self.fonts.deinit(self.allocator, &self.backend);
                 self.fonts = new_fonts;
             } else {
-                const new_fonts = try ui_fonts.FontSet.initMonospaceScaled(self.allocator, self.headless_font_tex, scale);
+                const new_fonts = try ui_fonts.FontSet.initMonospace(self.allocator, self.headless_font_tex, scale);
                 ui_fonts.setActiveFonts(null);
                 self.fonts.deinit(self.allocator, null);
                 self.fonts = new_fonts;
             }
             ui_fonts.setActiveFonts(&self.fonts);
-            clay.setCurrentContext(self.ui.ctx);
-            clay.resetMeasureTextCache();
+            self.ui.invalidateTextCache();
         }
 
         fn buildUiFrame(self: *Self, input: ui_shell.UiInput) !void {
             const metrics = self.currentDisplayMetrics();
             try self.syncFontsForScale(metrics.effective_ui_scale);
             ui_fonts.setActiveFonts(&self.fonts);
+            var avail_res_buf: [ui_display.STANDARD_RESOLUTIONS.len]ui_display.Resolution = undefined;
+            const avail_res = ui_display.filterResolutionsForMonitor(self.width, self.height, &avail_res_buf);
             const key_names = self.app.bindings.keyNames();
-            self.ui.buildFrameScaled(
-                .{ .width = @floatFromInt(self.width), .height = @floatFromInt(self.height) },
-                metrics.effective_ui_scale,
-                input,
+            self.ui.buildFrame(
                 .{
+                    .width = @floatFromInt(self.width),
+                    .height = @floatFromInt(self.height),
+                    .scale = metrics.effective_ui_scale,
+                },
+                input,
+                self.app.buildUiView(.{
                     .snapshot = self.game.renderSnapshot(),
                     .bindings = &key_names,
-                    .leaderboard = &self.app.leaderboard,
-                    .leaderboard_tab = self.app.leaderboard_tab,
-                    .player_name = self.app.playerName(),
-                    .capturing_action = self.app.capturing_action,
-                    .settings_tab = self.app.settings_tab,
-                    .display_config = self.app.display,
-                    .display_draft = self.app.display_draft,
                     .display_metrics = metrics,
-                    .display_confirm = self.app.confirmView(),
+                    .monitor_resolution = .{ .width = self.width, .height = self.height },
+                    .available_resolutions = avail_res,
                     .fps = 60,
                     .ui_time = self.vfx_state.elapsed_time,
-                    .perf_metrics = if (self.app.show_perf) &self.app.perf_metrics else null,
-                    .show_gravity_window = self.app.show_gravity,
-                },
+                    .allow_gravity_window = true,
+                }),
             );
             self.ui_built = true;
         }
@@ -511,32 +457,17 @@ pub fn DebugSession(comptime Backend: type) type {
             try self.buildUiFrame(self.last_ui_input);
 
             const metrics = self.currentDisplayMetrics();
-            const ui_scale = metrics.effective_ui_scale;
-            const screen_w: f32 = @floatFromInt(self.width);
-            const screen_h: f32 = @floatFromInt(self.height);
-            const playfield_slot = game_render.toZrendRect(self.ui.playfieldBoxPhysical()) orelse zrend.Rect{
-                .x = 0,
-                .y = ui_hud.TOP_BAR_HEIGHT * ui_scale,
-                .width = screen_w,
-                .height = @max(@as(f32, 1.0), screen_h - (ui_hud.TOP_BAR_HEIGHT + ui_hud.BOTTOM_BAR_HEIGHT) * ui_scale),
-            };
-            const scene_res = self.app.display.render_scale.resolve(
-                @intFromFloat(@max(1.0, @round(playfield_slot.width))),
-                @intFromFloat(@max(1.0, @round(playfield_slot.height))),
-            );
-            try self.pipeline.resizeTarget(&self.backend, .scene, scene_res.width, scene_res.height);
-
-            const frame_ctx: game_render.FrameCtx = .{
+            try game_render.renderGameFrame(&self.pipeline, &self.backend, .{
+                .surface_width = self.width,
+                .surface_height = self.height,
+                .ui_scale = metrics.effective_ui_scale,
+                .render_scale = self.app.display.render_scale,
+                .playfield_box_physical = self.ui.playfieldBoxPhysical(),
                 .snapshot = self.game.renderSnapshot(),
-                .playfield_slot = playfield_slot,
-                .ui_scale = ui_scale,
-                .shake_offset = self.vfx_state.shakeOffset(),
-                .display_time = self.vfx_state.elapsed_time,
                 .clay_commands = self.ui.renderCommands(),
                 .fonts = &self.fonts,
                 .vfx = &self.vfx_state,
-            };
-            try self.pipeline.renderFrame(&self.backend, self.width, self.height, &frame_ctx);
+            });
             self.frames_rendered += 1;
         }
 
@@ -545,7 +476,7 @@ pub fn DebugSession(comptime Backend: type) type {
         // ------------------------------------------------------------
 
         fn cmdSchema(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &schema_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.schema_fields)) |msg| return .{ .err = msg };
             const backend_name: []const u8 = if (comptime is_headless) "headless" else "graphical";
             const CommandMeta = struct {
                 name: []const u8,
@@ -554,45 +485,45 @@ pub fn DebugSession(comptime Backend: type) type {
                 description: []const u8,
             };
             const commands_meta = [_]CommandMeta{
-                .{ .name = "schema", .params = "{}", .fields = &schema_fields, .description = "Describe active backend mode, all supported commands, and reflected field/enum types" },
-                .{ .name = "load_stage", .params = "{ hole?, mode?, gravity?, phase? }", .fields = &load_stage_fields, .description = "Jump directly to a shipped Cosmic Golf hole (1..10) with optional mode/gravity/phase" },
-                .{ .name = "set_sniper", .params = "{ aim_rad? | aim_deg?, power? }", .fields = &set_sniper_fields, .description = "Clamp and set aim angle / power on the fixed tee and refresh aim ray" },
-                .{ .name = "set_gravity", .params = "{ preset? | gravity_g?, softening_radius?, min_accel?, max_accel?, mass_scale? }", .fields = set_gravity_fields, .description = "Update runtime GravityParams for physics testing" },
-                .{ .name = "set_display", .params = "{ width?, height?, window_mode?, render_scale?, ui_scale?, dpi_scale?, render? }", .fields = &set_display_fields, .description = "Update display surface size, window mode, internal .scene render scale, and UI scale" },
-                .{ .name = "ui_event", .params = "{ event, hole?, tab?, settings_tab?, action?, gravity?, window_mode?, width?, height?, render_scale?, ui_scale?, render? }", .fields = &ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
-                .{ .name = "ui_input", .params = "{ width?, height?, mouse_x?, mouse_y?, mouse_pressed?, mouse_down?, mouse_released?, nav?, render? }", .fields = &ui_input_fields, .description = "Inject synthetic pointer/navigation input into UiShell" },
-                .{ .name = "step", .params = "{ ticks?, input?, render? }", .fields = &step_fields, .description = "Advance fixed simulation ticks with optional SimInput" },
-                .{ .name = "step_until", .params = "{ outcome?, phase?, projectile_inactive?, max_ticks?, input?, render? }", .fields = &step_until_fields, .description = "Step fixed ticks until stop condition or bounded max_ticks" },
-                .{ .name = "snapshot_save", .params = "{ name }", .fields = &snapshot_save_fields, .description = "Capture a named in-session Game.Snapshot (zecs World.Snapshot)" },
-                .{ .name = "snapshot_restore", .params = "{ name }", .fields = &snapshot_restore_fields, .description = "Restore a previously saved named Game.Snapshot" },
-                .{ .name = "inspect", .params = "{ target: 'snapshot'|'ui'|'render'|'world', refresh?, render? }", .fields = &inspect_fields, .description = "Return structured simulation, UI, render telemetry, or raw ECS state" },
-                .{ .name = "screenshot", .params = "{ path, width?, height? }", .fields = &screenshot_fields, .description = "Render frame to offscreen target and export PNG (graphical mode)" },
-                .{ .name = "reload_shader", .params = "{ id?, path? | source? }", .fields = &reload_shader_fields, .description = "Atomically recompile and swap a schema shader (default: black_hole)" },
-                .{ .name = "set_log", .params = "{ level?, categories?, ecs_level? }", .fields = &set_log_fields, .description = "Update runtime .sim and .zecs log filters" },
-                .{ .name = "quit", .params = "{}", .fields = &quit_fields, .description = "Cleanly shut down the debug session with exit code 0" },
+                .{ .name = "schema", .params = "{}", .fields = &debug_json.schema_fields, .description = "Describe active backend mode, all supported commands, and reflected field/enum types" },
+                .{ .name = "load_stage", .params = "{ hole?, mode?, gravity?, phase? }", .fields = &debug_json.load_stage_fields, .description = "Jump directly to a shipped Cosmic Golf hole (1..10) with optional mode/gravity/phase" },
+                .{ .name = "set_sniper", .params = "{ aim_rad? | aim_deg?, power? }", .fields = &debug_json.set_sniper_fields, .description = "Clamp and set aim angle / power on the fixed tee and refresh aim ray" },
+                .{ .name = "set_gravity", .params = "{ preset? | gravity_g?, softening_radius?, min_accel?, max_accel?, mass_scale? }", .fields = debug_json.set_gravity_fields, .description = "Update runtime GravityParams for physics testing" },
+                .{ .name = "set_display", .params = "{ width?, height?, window_mode?, render_scale?, ui_scale?, dpi_scale?, render? }", .fields = &debug_json.set_display_fields, .description = "Update display surface size, window mode, internal .scene render scale, and UI scale" },
+                .{ .name = "ui_event", .params = "{ event, hole?, tab?, settings_tab?, action?, gravity?, window_mode?, width?, height?, render_scale?, ui_scale?, render? }", .fields = &debug_json.ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
+                .{ .name = "ui_input", .params = "{ width?, height?, mouse_x?, mouse_y?, mouse_pressed?, mouse_down?, mouse_released?, nav?, render? }", .fields = &debug_json.ui_input_fields, .description = "Inject synthetic pointer/navigation input into UiShell" },
+                .{ .name = "step", .params = "{ ticks?, input?, render? }", .fields = &debug_json.step_fields, .description = "Advance fixed simulation ticks with optional SimInput" },
+                .{ .name = "step_until", .params = "{ outcome?, phase?, projectile_inactive?, max_ticks?, input?, render? }", .fields = &debug_json.step_until_fields, .description = "Step fixed ticks until stop condition or bounded max_ticks" },
+                .{ .name = "snapshot_save", .params = "{ name }", .fields = &debug_json.snapshot_save_fields, .description = "Capture a named in-session Game.Snapshot (zecs World.Snapshot)" },
+                .{ .name = "snapshot_restore", .params = "{ name }", .fields = &debug_json.snapshot_restore_fields, .description = "Restore a previously saved named Game.Snapshot" },
+                .{ .name = "inspect", .params = "{ target: 'snapshot'|'ui'|'render'|'world', refresh?, render? }", .fields = &debug_json.inspect_fields, .description = "Return structured simulation, UI, render telemetry, or raw ECS state" },
+                .{ .name = "screenshot", .params = "{ path, width?, height? }", .fields = &debug_json.screenshot_fields, .description = "Render frame to offscreen target and export PNG (graphical mode)" },
+                .{ .name = "reload_shader", .params = "{ id?, path? | source? }", .fields = &debug_json.reload_shader_fields, .description = "Atomically recompile and swap a schema shader (default: black_hole)" },
+                .{ .name = "set_log", .params = "{ level?, categories?, ecs_level? }", .fields = &debug_json.set_log_fields, .description = "Update runtime .sim and .zecs log filters" },
+                .{ .name = "quit", .params = "{}", .fields = &debug_json.quit_fields, .description = "Cleanly shut down the debug session with exit code 0" },
             };
 
             const types_meta = .{
-                .sim_input = sim_input_fields,
-                .ui_nav = ui_nav_fields,
+                .sim_input = debug_json.sim_input_fields,
+                .ui_nav = debug_json.ui_nav_fields,
                 .gravity_params = .{
-                    .fields = gravity_obj_fields,
-                    .presets = &gravity_preset_names,
+                    .fields = debug_json.gravity_obj_fields,
+                    .presets = &debug_json.gravity_preset_names,
                 },
-                .ui_events = unionTagNames(ui_shell.UiEvent),
-                .play_modes = enumTagNames(types.PlayMode),
-                .phases = enumTagNames(types.RunPhase),
-                .window_modes = enumTagNames(ui_display.WindowMode),
-                .render_scales = enumTagNames(ui_display.RenderScale),
-                .ui_scales = enumTagNames(ui_display.UiScalePreset),
-                .settings_tabs = enumTagNames(ui_shell.SettingsTab),
-                .shot_outcomes = enumTagNames(types.ShotOutcome),
-                .game_actions = enumTagNames(app_shell.GameAction),
-                .inspect_targets = &inspect_target_names,
-                .shader_ids = &shader_id_names,
-                .sim_log_levels = enumTagNames(sim_log.Level),
-                .sim_log_categories = enumTagNames(sim_log.Category),
-                .ecs_log_levels = enumTagNames(ecs.LogLevel),
+                .ui_events = debug_json.unionTagNames(ui_shell.UiEvent),
+                .play_modes = debug_json.enumTagNames(types.PlayMode),
+                .phases = debug_json.enumTagNames(types.RunPhase),
+                .window_modes = debug_json.enumTagNames(ui_display.WindowMode),
+                .render_scales = debug_json.enumTagNames(ui_display.RenderScale),
+                .ui_scales = debug_json.enumTagNames(ui_display.UiScalePreset),
+                .settings_tabs = debug_json.enumTagNames(ui_shell.SettingsTab),
+                .shot_outcomes = debug_json.enumTagNames(types.ShotOutcome),
+                .game_actions = debug_json.enumTagNames(app_shell.GameAction),
+                .inspect_targets = &debug_json.inspect_target_names,
+                .shader_ids = &debug_json.shader_id_names,
+                .sim_log_levels = debug_json.enumTagNames(sim_log.Level),
+                .sim_log_categories = debug_json.enumTagNames(sim_log.Category),
+                .ecs_log_levels = debug_json.enumTagNames(ecs.LogLevel),
             };
 
             jw.objectField("backend") catch return .{ .err = "write failed" };
@@ -611,20 +542,20 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdLoadStage(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &load_stage_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.load_stage_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
 
             const maybe_gravity: ?types.GravityParams = if (root.get("gravity")) |gval|
-                if (gval == .null) null else parseGravityParams(arena, gval, self.game.gravityParams(), false, &ferr) catch return .{ .err = ferr }
+                if (gval == .null) null else debug_json.parseGravityParams(arena, gval, self.game.gravityParams(), false, &ferr) catch return .{ .err = ferr }
             else
                 null;
 
-            const hole_index: u32 = (optU32(arena, root, "hole", &ferr) catch return .{ .err = ferr }) orelse 1;
-            const mode: types.PlayMode = if (optString(arena, root, "mode", &ferr) catch return .{ .err = ferr }) |ms|
+            const hole_index: u32 = (debug_json.optU32(arena, root, "hole", &ferr) catch return .{ .err = ferr }) orelse 1;
+            const mode: types.PlayMode = if (debug_json.optString(arena, root, "mode", &ferr) catch return .{ .err = ferr }) |ms|
                 std.meta.stringToEnum(types.PlayMode, ms) orelse return .{ .err = "invalid mode (expected course|practice)" }
             else
                 .practice;
-            const maybe_phase: ?types.RunPhase = if (optString(arena, root, "phase", &ferr) catch return .{ .err = ferr }) |ps|
+            const maybe_phase: ?types.RunPhase = if (debug_json.optString(arena, root, "phase", &ferr) catch return .{ .err = ferr }) |ps|
                 std.meta.stringToEnum(types.RunPhase, ps) orelse
                     return .{ .err = "invalid phase" }
             else
@@ -674,11 +605,11 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdSetSniper(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &set_sniper_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.set_sniper_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
 
-            const maybe_rad = optF32(arena, root, "aim_rad", &ferr) catch return .{ .err = ferr };
-            const maybe_deg = optF32(arena, root, "aim_deg", &ferr) catch return .{ .err = ferr };
+            const maybe_rad = debug_json.optF32(arena, root, "aim_rad", &ferr) catch return .{ .err = ferr };
+            const maybe_deg = debug_json.optF32(arena, root, "aim_deg", &ferr) catch return .{ .err = ferr };
             if (maybe_rad != null and maybe_deg != null) {
                 return .{ .err = "cannot specify both 'aim_rad' and 'aim_deg'" };
             }
@@ -686,7 +617,7 @@ pub fn DebugSession(comptime Backend: type) type {
 
             const pose: gravity_sniper.SniperPose = .{
                 .aim_angle = aim_rad,
-                .power = optF32(arena, root, "power", &ferr) catch return .{ .err = ferr },
+                .power = debug_json.optF32(arena, root, "power", &ferr) catch return .{ .err = ferr },
             };
             self.game.setSniperPose(pose) catch return .{ .err = "failed to update sniper pose" };
             const snap = self.game.renderSnapshot();
@@ -705,9 +636,9 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdSetGravity(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, set_gravity_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, debug_json.set_gravity_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
-            const params = parseGravityParams(arena, .{ .object = root }, self.game.gravityParams(), true, &ferr) catch
+            const params = debug_json.parseGravityParams(arena, .{ .object = root }, self.game.gravityParams(), true, &ferr) catch
                 return .{ .err = ferr };
             self.game.setGravityParams(params);
             self.game.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };
@@ -723,16 +654,16 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdSetDisplay(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &set_display_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.set_display_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
 
-            const maybe_w = optU32(arena, root, "width", &ferr) catch return .{ .err = ferr };
-            const maybe_h = optU32(arena, root, "height", &ferr) catch return .{ .err = ferr };
-            const maybe_mode = optString(arena, root, "window_mode", &ferr) catch return .{ .err = ferr };
-            const maybe_rs = optString(arena, root, "render_scale", &ferr) catch return .{ .err = ferr };
-            const maybe_sc = optString(arena, root, "ui_scale", &ferr) catch return .{ .err = ferr };
-            const maybe_dpi = optF32(arena, root, "dpi_scale", &ferr) catch return .{ .err = ferr };
-            const do_render = (optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
+            const maybe_w = debug_json.optU32(arena, root, "width", &ferr) catch return .{ .err = ferr };
+            const maybe_h = debug_json.optU32(arena, root, "height", &ferr) catch return .{ .err = ferr };
+            const maybe_mode = debug_json.optString(arena, root, "window_mode", &ferr) catch return .{ .err = ferr };
+            const maybe_rs = debug_json.optString(arena, root, "render_scale", &ferr) catch return .{ .err = ferr };
+            const maybe_sc = debug_json.optString(arena, root, "ui_scale", &ferr) catch return .{ .err = ferr };
+            const maybe_dpi = debug_json.optF32(arena, root, "dpi_scale", &ferr) catch return .{ .err = ferr };
+            const do_render = (debug_json.optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
 
             if (maybe_w) |w| {
                 self.width = @max(w, 1);
@@ -787,86 +718,11 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdUiEvent(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &ui_event_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.ui_event_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
 
-            const ev_name = reqString(arena, root, "event", &ferr) catch return .{ .err = ferr };
-            const do_render = (optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
-            const ev: ui_shell.UiEvent = blk: {
-                if (std.mem.eql(u8, ev_name, "start_course")) {
-                    break :blk .start_course;
-                } else if (std.mem.eql(u8, ev_name, "open_practice_select")) {
-                    break :blk .open_practice_select;
-                } else if (std.mem.eql(u8, ev_name, "start_practice")) {
-                    const hole = (optU32(arena, root, "hole", &ferr) catch return .{ .err = ferr }) orelse 1;
-                    break :blk .{ .start_practice = hole };
-                } else if (std.mem.eql(u8, ev_name, "open_leaderboard")) {
-                    break :blk .open_leaderboard;
-                } else if (std.mem.eql(u8, ev_name, "select_leaderboard_tab")) {
-                    const tab = (optU32(arena, root, "tab", &ferr) catch return .{ .err = ferr }) orelse 0;
-                    break :blk .{ .select_leaderboard_tab = tab };
-                } else if (std.mem.eql(u8, ev_name, "restart_course")) {
-                    break :blk .restart_course;
-                } else if (std.mem.eql(u8, ev_name, "replay_hole")) {
-                    break :blk .replay_hole;
-                } else if (std.mem.eql(u8, ev_name, "toggle_pause")) {
-                    break :blk .toggle_pause;
-                } else if (std.mem.eql(u8, ev_name, "open_settings")) {
-                    break :blk .open_settings;
-                } else if (std.mem.eql(u8, ev_name, "close_settings")) {
-                    break :blk .close_settings;
-                } else if (std.mem.eql(u8, ev_name, "select_settings_tab")) {
-                    const ts = reqString(arena, root, "settings_tab", &ferr) catch return .{ .err = "select_settings_tab requires string 'settings_tab'" };
-                    const tab = std.meta.stringToEnum(ui_shell.SettingsTab, ts) orelse return .{ .err = "invalid settings_tab" };
-                    break :blk .{ .select_settings_tab = tab };
-                } else if (std.mem.eql(u8, ev_name, "set_draft_window_mode")) {
-                    const ms = reqString(arena, root, "window_mode", &ferr) catch return .{ .err = "set_draft_window_mode requires string 'window_mode'" };
-                    const m = ui_display.WindowMode.parse(ms) orelse return .{ .err = "invalid window_mode" };
-                    break :blk .{ .set_draft_window_mode = m };
-                } else if (std.mem.eql(u8, ev_name, "set_draft_resolution")) {
-                    const w = (optU32(arena, root, "width", &ferr) catch return .{ .err = ferr }) orelse return .{ .err = "set_draft_resolution requires 'width'" };
-                    const h = (optU32(arena, root, "height", &ferr) catch return .{ .err = ferr }) orelse return .{ .err = "set_draft_resolution requires 'height'" };
-                    break :blk .{ .set_draft_resolution = .{ .width = @max(w, 640), .height = @max(h, 480) } };
-                } else if (std.mem.eql(u8, ev_name, "apply_display_mode")) {
-                    break :blk .apply_display_mode;
-                } else if (std.mem.eql(u8, ev_name, "confirm_display_mode")) {
-                    break :blk .confirm_display_mode;
-                } else if (std.mem.eql(u8, ev_name, "revert_display_mode")) {
-                    break :blk .revert_display_mode;
-                } else if (std.mem.eql(u8, ev_name, "set_render_scale")) {
-                    const rss = reqString(arena, root, "render_scale", &ferr) catch return .{ .err = "set_render_scale requires string 'render_scale'" };
-                    const rs = ui_display.RenderScale.parse(rss) orelse return .{ .err = "invalid render_scale" };
-                    break :blk .{ .set_render_scale = rs };
-                } else if (std.mem.eql(u8, ev_name, "set_ui_scale")) {
-                    const scs = reqString(arena, root, "ui_scale", &ferr) catch return .{ .err = "set_ui_scale requires string 'ui_scale'" };
-                    const sc = ui_display.UiScalePreset.parse(scs) orelse return .{ .err = "invalid ui_scale" };
-                    break :blk .{ .set_ui_scale = sc };
-                } else if (std.mem.eql(u8, ev_name, "begin_rebind")) {
-                    const as = reqString(arena, root, "action", &ferr) catch return .{ .err = "begin_rebind requires string 'action'" };
-                    const act = std.meta.stringToEnum(app_shell.GameAction, as) orelse return .{ .err = "invalid action" };
-                    break :blk .{ .begin_rebind = act };
-                } else if (std.mem.eql(u8, ev_name, "reset_bindings")) {
-                    break :blk .reset_bindings;
-                } else if (std.mem.eql(u8, ev_name, "continue_summary")) {
-                    break :blk .continue_summary;
-                } else if (std.mem.eql(u8, ev_name, "submit_course_score")) {
-                    break :blk .submit_course_score;
-                } else if (std.mem.eql(u8, ev_name, "return_to_title")) {
-                    break :blk .return_to_title;
-                } else if (std.mem.eql(u8, ev_name, "toggle_perf")) {
-                    break :blk .toggle_perf;
-                } else if (std.mem.eql(u8, ev_name, "toggle_gravity")) {
-                    break :blk .toggle_gravity;
-                } else if (std.mem.eql(u8, ev_name, "set_gravity_params")) {
-                    const gval = root.get("gravity") orelse return .{ .err = "set_gravity_params requires 'gravity' object" };
-                    const g = parseGravityParams(arena, gval, self.game.gravityParams(), false, &ferr) catch return .{ .err = ferr };
-                    break :blk .{ .set_gravity_params = g };
-                } else if (std.mem.eql(u8, ev_name, "quit_game")) {
-                    break :blk .quit_game;
-                } else {
-                    return .{ .err = "unknown ui_event name" };
-                }
-            };
+            const do_render = (debug_json.optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
+            const ev = debug_json.parseUiEvent(arena, root, self.game.gravityParams(), &ferr) catch return .{ .err = ferr };
 
             app_shell.handleUiEvent(&self.app, &self.game, ev) catch return .{ .err = "failed to handle ui_event" };
             self.game.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };
@@ -889,21 +745,21 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdUiInput(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &ui_input_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.ui_input_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
 
-            const maybe_w = optU32(arena, root, "width", &ferr) catch return .{ .err = ferr };
-            const maybe_h = optU32(arena, root, "height", &ferr) catch return .{ .err = ferr };
-            const do_render = (optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
+            const maybe_w = debug_json.optU32(arena, root, "width", &ferr) catch return .{ .err = ferr };
+            const maybe_h = debug_json.optU32(arena, root, "height", &ferr) catch return .{ .err = ferr };
+            const do_render = (debug_json.optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
 
             var inp: ui_shell.UiInput = .{
                 .mouse_pos = .{
-                    .x = (optF32(arena, root, "mouse_x", &ferr) catch return .{ .err = ferr }) orelse self.last_ui_input.mouse_pos.x,
-                    .y = (optF32(arena, root, "mouse_y", &ferr) catch return .{ .err = ferr }) orelse self.last_ui_input.mouse_pos.y,
+                    .x = (debug_json.optF32(arena, root, "mouse_x", &ferr) catch return .{ .err = ferr }) orelse self.last_ui_input.mouse_pos.x,
+                    .y = (debug_json.optF32(arena, root, "mouse_y", &ferr) catch return .{ .err = ferr }) orelse self.last_ui_input.mouse_pos.y,
                 },
-                .mouse_pressed = (optBool(arena, root, "mouse_pressed", &ferr) catch return .{ .err = ferr }) orelse false,
-                .mouse_down = (optBool(arena, root, "mouse_down", &ferr) catch return .{ .err = ferr }) orelse false,
-                .mouse_released = (optBool(arena, root, "mouse_released", &ferr) catch return .{ .err = ferr }) orelse false,
+                .mouse_pressed = (debug_json.optBool(arena, root, "mouse_pressed", &ferr) catch return .{ .err = ferr }) orelse false,
+                .mouse_down = (debug_json.optBool(arena, root, "mouse_down", &ferr) catch return .{ .err = ferr }) orelse false,
+                .mouse_released = (debug_json.optBool(arena, root, "mouse_released", &ferr) catch return .{ .err = ferr }) orelse false,
             };
             if (root.get("nav")) |nval| {
                 if (nval != .null) {
@@ -911,16 +767,16 @@ pub fn DebugSession(comptime Backend: type) type {
                         .object => |o| o,
                         else => return .{ .err = "field 'nav' must be a JSON object" },
                     };
-                    if (validateAllowedKeys(arena, nobj, "nav", ui_nav_fields)) |msg| return .{ .err = msg };
+                    if (debug_json.validateAllowedKeys(arena, nobj, "nav", debug_json.ui_nav_fields)) |msg| return .{ .err = msg };
                     inp.nav = .{
-                        .up = (optBool(arena, nobj, "up", &ferr) catch return .{ .err = ferr }) orelse false,
-                        .down = (optBool(arena, nobj, "down", &ferr) catch return .{ .err = ferr }) orelse false,
-                        .left = (optBool(arena, nobj, "left", &ferr) catch return .{ .err = ferr }) orelse false,
-                        .right = (optBool(arena, nobj, "right", &ferr) catch return .{ .err = ferr }) orelse false,
-                        .next = (optBool(arena, nobj, "next", &ferr) catch return .{ .err = ferr }) orelse false,
-                        .prev = (optBool(arena, nobj, "prev", &ferr) catch return .{ .err = ferr }) orelse false,
-                        .activate = (optBool(arena, nobj, "activate", &ferr) catch return .{ .err = ferr }) orelse false,
-                        .pointer_moved = (optBool(arena, nobj, "pointer_moved", &ferr) catch return .{ .err = ferr }) orelse false,
+                        .up = (debug_json.optBool(arena, nobj, "up", &ferr) catch return .{ .err = ferr }) orelse false,
+                        .down = (debug_json.optBool(arena, nobj, "down", &ferr) catch return .{ .err = ferr }) orelse false,
+                        .left = (debug_json.optBool(arena, nobj, "left", &ferr) catch return .{ .err = ferr }) orelse false,
+                        .right = (debug_json.optBool(arena, nobj, "right", &ferr) catch return .{ .err = ferr }) orelse false,
+                        .next = (debug_json.optBool(arena, nobj, "next", &ferr) catch return .{ .err = ferr }) orelse false,
+                        .prev = (debug_json.optBool(arena, nobj, "prev", &ferr) catch return .{ .err = ferr }) orelse false,
+                        .activate = (debug_json.optBool(arena, nobj, "activate", &ferr) catch return .{ .err = ferr }) orelse false,
+                        .pointer_moved = (debug_json.optBool(arena, nobj, "pointer_moved", &ferr) catch return .{ .err = ferr }) orelse false,
                     };
                 }
             }
@@ -955,12 +811,12 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdStep(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &step_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.step_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
 
-            const ticks: u32 = @min((optU32(arena, root, "ticks", &ferr) catch return .{ .err = ferr }) orelse 1, 20000);
-            const inp = parseSimInput(arena, root.get("input"), &ferr) catch return .{ .err = ferr };
-            const do_render = (optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
+            const ticks: u32 = @min((debug_json.optU32(arena, root, "ticks", &ferr) catch return .{ .err = ferr }) orelse 1, 20000);
+            const inp = debug_json.parseSimInput(arena, root.get("input"), &ferr) catch return .{ .err = ferr };
+            const do_render = (debug_json.optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
 
             var held_inp = inp;
             held_inp.fire = false;
@@ -997,23 +853,23 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdStepUntil(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &step_until_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.step_until_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
 
-            const max_ticks: u32 = @min((optU32(arena, root, "max_ticks", &ferr) catch return .{ .err = ferr }) orelse 600, 20000);
-            const target_outcome: ?types.ShotOutcome = if (optString(arena, root, "outcome", &ferr) catch return .{ .err = ferr }) |os|
+            const max_ticks: u32 = @min((debug_json.optU32(arena, root, "max_ticks", &ferr) catch return .{ .err = ferr }) orelse 600, 20000);
+            const target_outcome: ?types.ShotOutcome = if (debug_json.optString(arena, root, "outcome", &ferr) catch return .{ .err = ferr }) |os|
                 std.meta.stringToEnum(types.ShotOutcome, os) orelse return .{ .err = "invalid outcome value" }
             else
                 null;
-            const target_phase: ?types.RunPhase = if (optString(arena, root, "phase", &ferr) catch return .{ .err = ferr }) |ps|
+            const target_phase: ?types.RunPhase = if (debug_json.optString(arena, root, "phase", &ferr) catch return .{ .err = ferr }) |ps|
                 std.meta.stringToEnum(types.RunPhase, ps) orelse return .{ .err = "invalid phase value" }
             else
                 null;
-            const wait_inactive: bool = (optBool(arena, root, "projectile_inactive", &ferr) catch return .{ .err = ferr }) orelse
+            const wait_inactive: bool = (debug_json.optBool(arena, root, "projectile_inactive", &ferr) catch return .{ .err = ferr }) orelse
                 (target_outcome == null and target_phase == null);
 
-            const inp = parseSimInput(arena, root.get("input"), &ferr) catch return .{ .err = ferr };
-            const do_render = (optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
+            const inp = debug_json.parseSimInput(arena, root.get("input"), &ferr) catch return .{ .err = ferr };
+            const do_render = (debug_json.optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
             var held_inp = inp;
             held_inp.fire = false;
             held_inp.abort_shot = false;
@@ -1069,9 +925,9 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdSnapshotSave(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &snapshot_save_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.snapshot_save_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
-            const name = reqString(arena, root, "name", &ferr) catch return .{ .err = ferr };
+            const name = debug_json.reqString(arena, root, "name", &ferr) catch return .{ .err = ferr };
             if (name.len == 0) return .{ .err = "snapshot name cannot be empty" };
 
             if (self.snapshots.getPtr(name)) |existing| {
@@ -1097,9 +953,9 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdSnapshotRestore(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &snapshot_restore_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.snapshot_restore_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
-            const name = reqString(arena, root, "name", &ferr) catch return .{ .err = ferr };
+            const name = debug_json.reqString(arena, root, "name", &ferr) catch return .{ .err = ferr };
             const snap = self.snapshots.getPtr(name) orelse return .{ .err = "unknown snapshot name" };
 
             snap.restore(&self.game) catch return .{ .err = "failed to restore snapshot" };
@@ -1118,32 +974,32 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdInspect(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &inspect_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.inspect_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
-            const target = reqString(arena, root, "target", &ferr) catch return .{ .err = "missing required 'target' field (snapshot|ui|render|world)" };
-            const do_refresh = (optBool(arena, root, "refresh", &ferr) catch return .{ .err = ferr }) orelse false;
-            const do_render = (optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
+            const target = debug_json.reqString(arena, root, "target", &ferr) catch return .{ .err = "missing required 'target' field (snapshot|ui|render|world)" };
+            const do_refresh = (debug_json.optBool(arena, root, "refresh", &ferr) catch return .{ .err = ferr }) orelse false;
+            const do_render = (debug_json.optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
 
             jw.objectField("target") catch return .{ .err = "write failed" };
             jw.write(target) catch return .{ .err = "write failed" };
 
             if (std.mem.eql(u8, target, "snapshot")) {
-                self.writeSnapshotJson(jw) catch return .{ .err = "write failed" };
+                debug_inspect.writeSnapshotJson(self, jw) catch return .{ .err = "write failed" };
                 return .ok;
             } else if (std.mem.eql(u8, target, "ui")) {
                 if (!self.ui_built or do_refresh) {
                     self.buildUiFrame(self.last_ui_input) catch return .{ .err = "buildUiFrame failed" };
                 }
-                self.writeUiJson(jw) catch return .{ .err = "write failed" };
+                debug_inspect.writeUiJson(self, jw) catch return .{ .err = "write failed" };
                 return .ok;
             } else if (std.mem.eql(u8, target, "render")) {
                 if (self.frames_rendered == 0 or do_render) {
                     self.renderCurrentFrame(self.width, self.height) catch return .{ .err = "renderFrame failed" };
                 }
-                self.writeRenderJson(jw) catch return .{ .err = "write failed" };
+                debug_inspect.writeRenderJson(self, jw) catch return .{ .err = "write failed" };
                 return .ok;
             } else if (std.mem.eql(u8, target, "world")) {
-                self.writeWorldJson(jw) catch return .{ .err = "write failed" };
+                debug_inspect.writeWorldJson(self, jw) catch return .{ .err = "write failed" };
                 return .ok;
             } else {
                 return .{ .err = "invalid inspect target (expected snapshot|ui|render|world)" };
@@ -1156,16 +1012,16 @@ pub fn DebugSession(comptime Backend: type) type {
             root: std.json.ObjectMap,
             jw: *std.json.Stringify,
         ) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &screenshot_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.screenshot_fields)) |msg| return .{ .err = msg };
             if (comptime is_headless) {
                 return .{ .err = "screenshot capture requires graphical mode (omit --headless)" };
             }
             var ferr: []const u8 = "invalid field";
-            const path = reqString(arena, root, "path", &ferr) catch return .{ .err = ferr };
+            const path = debug_json.reqString(arena, root, "path", &ferr) catch return .{ .err = ferr };
             if (path.len == 0) return .{ .err = "screenshot path cannot be empty" };
-            const w = @max((optU32(arena, root, "width", &ferr) catch return .{ .err = ferr }) orelse self.width, 1);
-            const h = @max((optU32(arena, root, "height", &ferr) catch return .{ .err = ferr }) orelse self.height, 1);
-            const path_z = dupeZ(arena, path) catch return .{ .err = "out of memory" };
+            const w = @max((debug_json.optU32(arena, root, "width", &ferr) catch return .{ .err = ferr }) orelse self.width, 1);
+            const h = @max((debug_json.optU32(arena, root, "height", &ferr) catch return .{ .err = ferr }) orelse self.height, 1);
+            const path_z = debug_json.dupeZ(arena, path) catch return .{ .err = "out of memory" };
 
             self.backend.beginCapture(w, h) catch return .{ .err = "failed to create offscreen capture target" };
             errdefer self.backend.cancelCapture();
@@ -1188,26 +1044,26 @@ pub fn DebugSession(comptime Backend: type) type {
             root: std.json.ObjectMap,
             jw: *std.json.Stringify,
         ) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &reload_shader_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.reload_shader_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
 
-            const shader_id = (optString(arena, root, "id", &ferr) catch return .{ .err = ferr }) orelse "black_hole";
+            const shader_id = (debug_json.optString(arena, root, "id", &ferr) catch return .{ .err = ferr }) orelse "black_hole";
             if (!std.mem.eql(u8, shader_id, "black_hole")) {
                 return .{ .err = "unknown shader id (expected 'black_hole')" };
             }
-            const maybe_source = optString(arena, root, "source", &ferr) catch return .{ .err = ferr };
-            const maybe_path = optString(arena, root, "path", &ferr) catch return .{ .err = ferr };
+            const maybe_source = debug_json.optString(arena, root, "source", &ferr) catch return .{ .err = ferr };
+            const maybe_path = debug_json.optString(arena, root, "path", &ferr) catch return .{ .err = ferr };
             if (maybe_source != null and maybe_path != null) {
                 return .{ .err = "cannot specify both 'path' and 'source'" };
             }
 
             var origin: []const u8 = "inline";
             const src_z: [:0]const u8 = if (maybe_source) |inline_src|
-                dupeZ(arena, inline_src) catch return .{ .err = "out of memory" }
+                debug_json.dupeZ(arena, inline_src) catch return .{ .err = "out of memory" }
             else blk: {
                 const file_path = maybe_path orelse DEFAULT_BLACK_HOLE_SHADER_PATH;
                 origin = file_path;
-                break :blk readFileZ(self.io, arena, file_path) catch
+                break :blk debug_json.readFileZ(self.io, arena, file_path) catch
                     return .{ .err = "failed to read shader source file" };
             };
 
@@ -1223,19 +1079,19 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn cmdSetLog(_: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
-            if (validateAllowedKeys(arena, root, null, &set_log_fields)) |msg| return .{ .err = msg };
+            if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.set_log_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
 
-            const maybe_level: ?sim_log.Level = if (optString(arena, root, "level", &ferr) catch return .{ .err = ferr }) |lvl_s|
+            const maybe_level: ?sim_log.Level = if (debug_json.optString(arena, root, "level", &ferr) catch return .{ .err = ferr }) |lvl_s|
                 sim_log.Level.parse(lvl_s) orelse return .{ .err = "invalid sim log level" }
             else
                 null;
-            const maybe_cats: ?sim_log.CategorySet = if (optString(arena, root, "categories", &ferr) catch return .{ .err = ferr }) |cat_s|
+            const maybe_cats: ?sim_log.CategorySet = if (debug_json.optString(arena, root, "categories", &ferr) catch return .{ .err = ferr }) |cat_s|
                 sim_log.CategorySet.parseCsv(cat_s) orelse return .{ .err = "invalid sim log categories" }
             else
                 null;
-            const maybe_ecs: ?ecs.LogLevel = if (optString(arena, root, "ecs_level", &ferr) catch return .{ .err = ferr }) |ecs_s|
-                parseEcsLevel(ecs_s) orelse return .{ .err = "invalid ecs log level" }
+            const maybe_ecs: ?ecs.LogLevel = if (debug_json.optString(arena, root, "ecs_level", &ferr) catch return .{ .err = ferr }) |ecs_s|
+                app_shell.parseEcsLevel(ecs_s) orelse return .{ .err = "invalid ecs log level" }
             else
                 null;
 
@@ -1251,599 +1107,6 @@ pub fn DebugSession(comptime Backend: type) type {
             jw.write(@tagName(ecs.log.getLevel())) catch return .{ .err = "write failed" };
             return .ok;
         }
-
-        // ------------------------------------------------------------
-        // Inspect Serializers
-        // ------------------------------------------------------------
-
-        fn writeSnapshotJson(self: *const Self, jw: *std.json.Stringify) !void {
-            const s = self.game.renderSnapshot();
-            try jw.objectField("snapshot");
-            try jw.beginObject();
-            try jw.objectField("tick");
-            try jw.write(s.tick);
-            try jw.objectField("stage_time");
-            try jw.write(s.stage_time);
-            try jw.objectField("phase");
-            try jw.write(@tagName(s.phase));
-            try jw.objectField("play_mode");
-            try jw.write(@tagName(s.play_mode));
-            try jw.objectField("hole_index");
-            try jw.write(s.hole_index);
-            try jw.objectField("hole_name");
-            try jw.write(s.hole_name);
-            try jw.objectField("hole_par");
-            try jw.write(s.hole_par);
-            try jw.objectField("strokes_this_hole");
-            try jw.write(s.strokes_this_hole);
-            try jw.objectField("total_strokes");
-            try jw.write(s.total_strokes);
-            try jw.objectField("holes_completed");
-            try jw.write(s.holes_completed);
-            try jw.objectField("remaining_objectives");
-            try jw.write(s.remaining_objectives);
-            try jw.objectField("last_outcome");
-            try jw.write(@tagName(s.last_outcome));
-            try jw.objectField("gravity");
-            try jw.write(s.gravity);
-            try jw.objectField("sniper");
-            try jw.write(s.sniper);
-            try jw.objectField("projectile");
-            try jw.write(s.projectile);
-            try jw.objectField("wells");
-            try jw.write(s.wellSlice());
-            try jw.objectField("reflectors");
-            try jw.write(s.reflectorSlice());
-            try jw.objectField("speed_zones");
-            try jw.write(s.speedZoneSlice());
-            try jw.objectField("wormholes");
-            try jw.write(s.wormholeSlice());
-            try jw.objectField("blocks");
-            try jw.write(s.blockSlice());
-            try jw.objectField("targets");
-            try jw.write(s.targetSlice());
-            try jw.objectField("preview_count");
-            try jw.write(s.preview_count);
-            try jw.objectField("preview_outcome");
-            try jw.write(@tagName(s.preview_outcome));
-            try jw.objectField("active_trail_count");
-            try jw.write(s.active_trail.count);
-            try jw.objectField("ghost_count");
-            try jw.write(s.ghost_count);
-            try jw.objectField("events");
-            try jw.beginArray();
-            for (s.eventSlice()) |ev| {
-                try jw.beginObject();
-                try jw.objectField("seq");
-                try jw.write(ev.seq);
-                try jw.objectField("kind");
-                try jw.write(@tagName(ev.payload));
-                switch (ev.payload) {
-                    .shot_fired => |sf| {
-                        try jw.objectField("pos");
-                        try jw.write(sf.pos);
-                        try jw.objectField("aim_angle");
-                        try jw.write(sf.aim_angle);
-                        try jw.objectField("power");
-                        try jw.write(sf.power);
-                    },
-                    .reflected => |rf| {
-                        try jw.objectField("pos");
-                        try jw.write(rf.pos);
-                        try jw.objectField("normal");
-                        try jw.write(rf.normal);
-                    },
-                    .warped => |wp| {
-                        try jw.objectField("from_pos");
-                        try jw.write(wp.from_pos);
-                        try jw.objectField("to_pos");
-                        try jw.write(wp.to_pos);
-                        try jw.objectField("pair_id");
-                        try jw.write(wp.pair_id);
-                    },
-                    .impact => |imp| {
-                        try jw.objectField("pos");
-                        try jw.write(imp.pos);
-                        try jw.objectField("outcome");
-                        try jw.write(@tagName(imp.outcome));
-                    },
-                    .stage_loaded => |sl| {
-                        try jw.objectField("stage_index");
-                        try jw.write(sl.stage_index);
-                    },
-                }
-                try jw.endObject();
-            }
-            try jw.endArray();
-            try jw.endObject();
-        }
-
-        fn writeUiJson(self: *const Self, jw: *std.json.Stringify) !void {
-            const m = self.currentDisplayMetrics();
-            try jw.objectField("ui");
-            try jw.beginObject();
-            try jw.objectField("screen_width");
-            try jw.write(self.width);
-            try jw.objectField("screen_height");
-            try jw.write(self.height);
-            try jw.objectField("ui_scale");
-            try jw.write(m.effective_ui_scale);
-            try jw.objectField("ui_scale_clamped");
-            try jw.write(m.was_clamped);
-            try jw.objectField("logical_width");
-            try jw.write(m.logical_width);
-            try jw.objectField("logical_height");
-            try jw.write(m.logical_height);
-            try jw.objectField("window_mode");
-            try jw.write(self.app.display.window_mode.asKey());
-            try jw.objectField("render_scale");
-            try jw.write(self.app.display.render_scale.asKey());
-            try jw.objectField("playfield_found");
-            try jw.write(self.ui.playfield_found);
-            try jw.objectField("playfield_box");
-            try jw.write(self.ui.playfield_box);
-            try jw.objectField("playfield_box_physical");
-            try jw.write(self.ui.playfieldBoxPhysical());
-            try jw.objectField("clay_error_count");
-            try jw.write(self.ui.error_stats.count);
-            try jw.objectField("clay_last_error");
-            if (self.ui.error_stats.last_type) |et| {
-                try jw.write(@tagName(et));
-            } else {
-                try jw.write(null);
-            }
-            try jw.objectField("focused_id");
-            try jw.write(self.ui.focused_id);
-            try jw.objectField("focusable_count");
-            try jw.write(self.ui.focus_count);
-            try jw.objectField("render_command_count");
-            try jw.write(self.ui.last_commands.len);
-            try jw.objectField("show_perf");
-            try jw.write(self.app.show_perf);
-            try jw.objectField("show_gravity");
-            try jw.write(self.app.show_gravity);
-            try jw.objectField("perf_window");
-            try jw.write(self.ui.perf_window);
-            try jw.objectField("gravity_window");
-            try jw.write(self.ui.gravity_window);
-            try jw.endObject();
-        }
-
-        fn writeRenderJson(self: *const Self, jw: *std.json.Stringify) !void {
-            try jw.objectField("render");
-            try jw.beginObject();
-            try jw.objectField("backend");
-            try jw.write(if (comptime is_headless) "headless" else "graphical");
-            try jw.objectField("frames_rendered");
-            try jw.write(self.frames_rendered);
-            const scene_sz = self.pipeline.targetSize(.scene);
-            try jw.objectField("width");
-            try jw.write(self.width);
-            try jw.objectField("height");
-            try jw.write(self.height);
-            try jw.objectField("scene_width");
-            try jw.write(scene_sz[0]);
-            try jw.objectField("scene_height");
-            try jw.write(scene_sz[1]);
-            if (comptime is_headless) {
-                try jw.objectField("stats");
-                try jw.write(self.backend.stats);
-                try jw.objectField("invalid_handle_uses");
-                try jw.write(self.backend.invalid_handle_uses);
-                try jw.objectField("unbalanced_scissor_passes");
-                try jw.write(self.backend.unbalanced_scissor_passes);
-                try jw.objectField("live_resources");
-                try jw.write(self.backend.liveResourceCount());
-            } else {
-                try jw.objectField("last_render_ms");
-                try jw.write(self.backend.last_render_ms);
-                try jw.objectField("live_textures");
-                try jw.write(self.backend.textures.count());
-                try jw.objectField("live_targets");
-                try jw.write(self.backend.targets.count());
-                try jw.objectField("live_shaders");
-                try jw.write(self.backend.shaders.count());
-            }
-            try jw.endObject();
-        }
-
-        fn writeWorldJson(self: *const Self, jw: *std.json.Stringify) !void {
-            try jw.objectField("world");
-            try jw.beginObject();
-
-            const stores_info = @typeInfo(world_mod.Stores).@"struct";
-            try jw.objectField("entity_stores");
-            try jw.beginObject();
-            inline for (stores_info.field_names, stores_info.field_types) |fname, FType| {
-                if (comptime FType.store_kind == .entity_store) {
-                    const store = &@field(self.game.world.stores, fname);
-                    try jw.objectField(fname);
-                    try jw.beginObject();
-                    try jw.objectField("count");
-                    try jw.write(store.entities().len);
-                    try jw.objectField("entities");
-                    try jw.beginArray();
-                    if (comptime @sizeOf(FType.Elem) == 0) {
-                        for (store.entities()) |eid| {
-                            try jw.beginObject();
-                            try jw.objectField("id");
-                            try jw.write(eid);
-                            try jw.endObject();
-                        }
-                    } else {
-                        for (store.entities(), store.values()) |eid, val| {
-                            try jw.beginObject();
-                            try jw.objectField("id");
-                            try jw.write(eid);
-                            try jw.objectField("value");
-                            try writeComponentValue(jw, val);
-                            try jw.endObject();
-                        }
-                    }
-                    try jw.endArray();
-                    try jw.endObject();
-                }
-            }
-            try jw.endObject();
-
-            try jw.objectField("singletons");
-            try jw.beginObject();
-            try jw.objectField("sim_config");
-            try jw.write(self.game.world.stores.sim_config.get().*);
-            try jw.objectField("clock");
-            try jw.write(self.game.world.stores.clock.get().*);
-            const rs = self.game.world.stores.run.get();
-            try jw.objectField("run");
-            try jw.beginObject();
-            try jw.objectField("phase");
-            try jw.write(@tagName(rs.phase));
-            try jw.objectField("play_mode");
-            try jw.write(@tagName(rs.play_mode));
-            try jw.objectField("hole_index");
-            try jw.write(rs.hole_index);
-            try jw.objectField("strokes_this_hole");
-            try jw.write(rs.strokes_this_hole);
-            try jw.objectField("total_strokes");
-            try jw.write(rs.total_strokes);
-            try jw.objectField("holes_completed");
-            try jw.write(rs.holes_completed);
-            try jw.objectField("last_outcome");
-            try jw.write(@tagName(rs.last_outcome));
-            try jw.endObject();
-            try jw.objectField("input");
-            try jw.write(self.game.world.stores.input.get().*);
-            try jw.objectField("preview_count");
-            try jw.write(self.game.world.stores.preview.get().count);
-            try jw.objectField("active_trail_count");
-            try jw.write(self.game.world.stores.active_trail.get().count);
-            try jw.objectField("ghost_count");
-            try jw.write(self.game.world.stores.ghost_trails.get().count);
-            try jw.objectField("render_event_count");
-            try jw.write(self.game.world.stores.render_events.get().count);
-            try jw.objectField("hit_event_count");
-            try jw.write(self.game.world.stores.hits.get().len());
-            try jw.endObject();
-
-            try jw.endObject();
-        }
-    };
-}
-
-fn writeComponentValue(jw: *std.json.Stringify, val: anytype) !void {
-    const T = @TypeOf(val);
-    if (T == components.SpeedZone) {
-        try jw.beginObject();
-        try jw.objectField("kind");
-        try jw.write(@tagName(val.kind));
-        try jw.objectField("rate");
-        try jw.write(val.rate);
-        try jw.endObject();
-        return;
-    }
-    if (T == components.Collider) {
-        try jw.beginObject();
-        switch (val.shape) {
-            .circle => |r| {
-                try jw.objectField("shape");
-                try jw.write("circle");
-                try jw.objectField("radius");
-                try jw.write(r);
-            },
-            .rect => |he| {
-                try jw.objectField("shape");
-                try jw.write("rect");
-                try jw.objectField("half_extents");
-                try jw.write(he);
-            },
-        }
-        try jw.endObject();
-        return;
-    }
-    if (T == components.Motion) {
-        try jw.beginObject();
-        try jw.objectField("kind");
-        try jw.write(@tagName(val.path));
-        switch (val.path) {
-            .static => |p| {
-                try jw.objectField("pos");
-                try jw.write(p);
-            },
-            .patrol => |pat| {
-                try jw.objectField("origin");
-                try jw.write(pat.origin);
-                try jw.objectField("delta");
-                try jw.write(pat.delta);
-                try jw.objectField("freq_hz");
-                try jw.write(pat.freq_hz);
-                try jw.objectField("phase");
-                try jw.write(pat.phase);
-            },
-            .orbit => |orb| {
-                try jw.objectField("center");
-                try jw.write(orb.center);
-                try jw.objectField("radius");
-                try jw.write(orb.radius);
-                try jw.objectField("angular_vel");
-                try jw.write(orb.angular_vel);
-                try jw.objectField("phase");
-                try jw.write(orb.phase);
-            },
-        }
-        try jw.endObject();
-        return;
-    }
-    try jw.write(val);
-}
-
-fn writeLogsToStringify(jw: *std.json.Stringify, cap: *const app_shell.LogCapture) !void {
-    try jw.objectField("logs");
-    try jw.beginArray();
-    for (0..cap.line_count) |i| {
-        try jw.write(cap.lineAt(i));
-    }
-    try jw.endArray();
-    if (cap.truncated_count > 0) {
-        try jw.objectField("logs_truncated");
-        try jw.write(cap.truncated_count);
-    }
-}
-
-fn appendLogsFields(writer: *std.Io.Writer, cap: *const app_shell.LogCapture) !void {
-    try writer.writeAll(",\"logs\":[");
-    for (0..cap.line_count) |i| {
-        if (i > 0) try writer.writeByte(',');
-        try std.json.Stringify.value(cap.lineAt(i), .{}, writer);
-    }
-    try writer.writeByte(']');
-    if (cap.truncated_count > 0) {
-        try writer.print(",\"logs_truncated\":{d}", .{cap.truncated_count});
-    }
-}
-
-fn dupeZ(allocator: std.mem.Allocator, s: []const u8) ![:0]u8 {
-    const out = try allocator.allocSentinel(u8, s.len, 0);
-    @memcpy(out, s);
-    return out;
-}
-
-/// Reads a file from `cwd` (or absolute path) into a null-terminated slice allocated on `arena`.
-pub fn readFileZ(io: std.Io, allocator: std.mem.Allocator, path: []const u8) ![:0]u8 {
-    if (std.fs.path.isAbsolute(path)) {
-        var file = try std.Io.Dir.openFileAbsolute(io, path, .{});
-        defer file.close(io);
-        var buf: [4096]u8 = undefined;
-        var reader = file.reader(io, &buf);
-        const bytes = try reader.interface.allocRemaining(allocator, .limited(256 * 1024));
-        defer allocator.free(bytes);
-        return try dupeZ(allocator, bytes);
-    }
-    return try std.Io.Dir.cwd().readFileAllocOptions(
-        io,
-        path,
-        allocator,
-        .limited(256 * 1024),
-        .of(u8),
-        0,
-    );
-}
-
-// ------------------------------------------------------------
-// JSON Field Validation & Parsing Helpers
-// ------------------------------------------------------------
-
-const FieldError = error{InvalidField};
-
-fn formatAllowedList(arena: std.mem.Allocator, allowed: []const []const u8) []const u8 {
-    var out: std.Io.Writer.Allocating = .init(arena);
-    for (allowed, 0..) |k, idx| {
-        if (idx > 0) out.writer.writeAll(", ") catch return "";
-        out.writer.writeAll(k) catch return "";
-    }
-    return out.written();
-}
-
-/// Validates that every key present in `obj` appears in `allowed`.
-/// Returns a descriptive arena-allocated error string on the first unrecognized key, or `null`.
-fn validateAllowedKeys(
-    arena: std.mem.Allocator,
-    obj: std.json.ObjectMap,
-    context: ?[]const u8,
-    allowed: []const []const u8,
-) ?[]const u8 {
-    for (obj.keys()) |key| {
-        var found = false;
-        for (allowed) |ok_key| {
-            if (std.mem.eql(u8, key, ok_key)) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            const list = formatAllowedList(arena, allowed);
-            if (context) |ctx| {
-                return std.fmt.allocPrint(arena, "unknown field '{s}' in '{s}' (allowed: {s})", .{ key, ctx, list }) catch
-                    "unknown field in nested object";
-            }
-            return std.fmt.allocPrint(arena, "unknown field '{s}' (allowed: {s})", .{ key, list }) catch
-                "unknown field";
-        }
-    }
-    return null;
-}
-
-fn optString(arena: std.mem.Allocator, obj: std.json.ObjectMap, key: []const u8, ferr: *[]const u8) FieldError!?[]const u8 {
-    const v = obj.get(key) orelse return null;
-    return switch (v) {
-        .null => null,
-        .string => |s| s,
-        else => {
-            ferr.* = std.fmt.allocPrint(arena, "field '{s}' must be a string", .{key}) catch "field must be a string";
-            return error.InvalidField;
-        },
-    };
-}
-
-fn reqString(arena: std.mem.Allocator, obj: std.json.ObjectMap, key: []const u8, ferr: *[]const u8) FieldError![]const u8 {
-    const v = obj.get(key) orelse {
-        ferr.* = std.fmt.allocPrint(arena, "missing required '{s}' string field", .{key}) catch "missing required string field";
-        return error.InvalidField;
-    };
-    return switch (v) {
-        .string => |s| s,
-        else => {
-            ferr.* = std.fmt.allocPrint(arena, "field '{s}' must be a string", .{key}) catch "field must be a string";
-            return error.InvalidField;
-        },
-    };
-}
-
-fn optBool(arena: std.mem.Allocator, obj: std.json.ObjectMap, key: []const u8, ferr: *[]const u8) FieldError!?bool {
-    const v = obj.get(key) orelse return null;
-    return switch (v) {
-        .null => null,
-        .bool => |b| b,
-        else => {
-            ferr.* = std.fmt.allocPrint(arena, "field '{s}' must be a boolean", .{key}) catch "field must be a boolean";
-            return error.InvalidField;
-        },
-    };
-}
-
-fn optU64(arena: std.mem.Allocator, obj: std.json.ObjectMap, key: []const u8, ferr: *[]const u8) FieldError!?u64 {
-    const v = obj.get(key) orelse return null;
-    return switch (v) {
-        .null => null,
-        .integer => |n| if (n >= 0) @intCast(n) else {
-            ferr.* = std.fmt.allocPrint(arena, "field '{s}' must be a non-negative integer", .{key}) catch
-                "field must be a non-negative integer";
-            return error.InvalidField;
-        },
-        else => {
-            ferr.* = std.fmt.allocPrint(arena, "field '{s}' must be a non-negative integer", .{key}) catch
-                "field must be a non-negative integer";
-            return error.InvalidField;
-        },
-    };
-}
-
-fn optU32(arena: std.mem.Allocator, obj: std.json.ObjectMap, key: []const u8, ferr: *[]const u8) FieldError!?u32 {
-    const n = (try optU64(arena, obj, key, ferr)) orelse return null;
-    if (n > std.math.maxInt(u32)) {
-        ferr.* = std.fmt.allocPrint(arena, "field '{s}' exceeds u32 range", .{key}) catch "field exceeds u32 range";
-        return error.InvalidField;
-    }
-    return @intCast(n);
-}
-
-fn optF32(arena: std.mem.Allocator, obj: std.json.ObjectMap, key: []const u8, ferr: *[]const u8) FieldError!?f32 {
-    const v = obj.get(key) orelse return null;
-    return switch (v) {
-        .null => null,
-        .float => |f| blk: {
-            const f32_val: f32 = @floatCast(f);
-            if (!std.math.isFinite(f32_val)) {
-                ferr.* = std.fmt.allocPrint(arena, "field '{s}' must be a finite number", .{key}) catch
-                    "field must be a finite number";
-                return error.InvalidField;
-            }
-            break :blk f32_val;
-        },
-        .integer => |n| @floatFromInt(n),
-        else => {
-            ferr.* = std.fmt.allocPrint(arena, "field '{s}' must be a finite number", .{key}) catch
-                "field must be a finite number";
-            return error.InvalidField;
-        },
-    };
-}
-
-fn parseGravityParams(
-    arena: std.mem.Allocator,
-    val: std.json.Value,
-    base: types.GravityParams,
-    allow_cmd_key: bool,
-    ferr: *[]const u8,
-) FieldError!types.GravityParams {
-    const obj = switch (val) {
-        .object => |o| o,
-        else => {
-            ferr.* = "field 'gravity' must be a JSON object";
-            return error.InvalidField;
-        },
-    };
-    const allowed = if (allow_cmd_key) set_gravity_fields else gravity_obj_fields;
-    const ctx: ?[]const u8 = if (allow_cmd_key) null else "gravity";
-    if (validateAllowedKeys(arena, obj, ctx, allowed)) |msg| {
-        ferr.* = msg;
-        return error.InvalidField;
-    }
-
-    var out = base;
-    if (try optString(arena, obj, "preset", ferr)) |preset| {
-        if (std.mem.eql(u8, preset, "defaults")) {
-            out = types.GravityParams.defaults;
-        } else if (std.mem.eql(u8, preset, "classic")) {
-            out = types.GravityParams.classic;
-        } else if (std.mem.eql(u8, preset, "hyper")) {
-            out = types.GravityParams.hyper;
-        } else {
-            ferr.* = "invalid gravity preset (expected defaults|classic|hyper)";
-            return error.InvalidField;
-        }
-    }
-    if (try optF32(arena, obj, "gravity_g", ferr)) |v| out.gravity_g = v;
-    if (try optF32(arena, obj, "softening_radius", ferr)) |v| out.softening_radius = v;
-    if (try optF32(arena, obj, "min_accel", ferr)) |v| out.min_accel = v;
-    if (try optF32(arena, obj, "max_accel", ferr)) |v| out.max_accel = v;
-    if (try optF32(arena, obj, "mass_scale", ferr)) |v| out.mass_scale = v;
-    return out.clamped();
-}
-
-fn parseSimInput(
-    arena: std.mem.Allocator,
-    maybe_val: ?std.json.Value,
-    ferr: *[]const u8,
-) FieldError!components.SimInput {
-    const val = maybe_val orelse return .{};
-    if (val == .null) return .{};
-    const obj = switch (val) {
-        .object => |o| o,
-        else => {
-            ferr.* = "field 'input' must be a JSON object";
-            return error.InvalidField;
-        },
-    };
-    if (validateAllowedKeys(arena, obj, "input", sim_input_fields)) |msg| {
-        ferr.* = msg;
-        return error.InvalidField;
-    }
-    return .{
-        .aim_ccw = (try optBool(arena, obj, "aim_ccw", ferr)) orelse false,
-        .aim_cw = (try optBool(arena, obj, "aim_cw", ferr)) orelse false,
-        .power_down = (try optBool(arena, obj, "power_down", ferr)) orelse false,
-        .power_up = (try optBool(arena, obj, "power_up", ferr)) orelse false,
-        .fire = (try optBool(arena, obj, "fire", ferr)) orelse false,
-        .abort_shot = (try optBool(arena, obj, "abort_shot", ferr)) orelse false,
     };
 }
 
@@ -2144,12 +1407,12 @@ test "DebugSession(NullBackend) - strict key/type validation and reflected schem
         const obj = p.value.object;
         try testing.expect(obj.get("ok").?.bool);
         const types_obj = obj.get("types").?.object;
-        try testing.expect(types_obj.get("sim_input").?.array.items.len == sim_input_fields.len);
-        try testing.expect(types_obj.get("ui_nav").?.array.items.len == ui_nav_fields.len);
-        try testing.expect(types_obj.get("ui_events").?.array.items.len == unionTagNames(ui_shell.UiEvent).len);
-        try testing.expect(types_obj.get("play_modes").?.array.items.len == enumTagNames(types.PlayMode).len);
-        try testing.expect(types_obj.get("phases").?.array.items.len == enumTagNames(types.RunPhase).len);
-        try testing.expect(types_obj.get("shot_outcomes").?.array.items.len == enumTagNames(types.ShotOutcome).len);
+        try testing.expect(types_obj.get("sim_input").?.array.items.len == debug_json.sim_input_fields.len);
+        try testing.expect(types_obj.get("ui_nav").?.array.items.len == debug_json.ui_nav_fields.len);
+        try testing.expect(types_obj.get("ui_events").?.array.items.len == debug_json.unionTagNames(ui_shell.UiEvent).len);
+        try testing.expect(types_obj.get("play_modes").?.array.items.len == debug_json.enumTagNames(types.PlayMode).len);
+        try testing.expect(types_obj.get("phases").?.array.items.len == debug_json.enumTagNames(types.RunPhase).len);
+        try testing.expect(types_obj.get("shot_outcomes").?.array.items.len == debug_json.enumTagNames(types.ShotOutcome).len);
         try testing.expect(types_obj.get("gravity_params").?.object.get("presets").?.array.items.len == 3);
     }
 

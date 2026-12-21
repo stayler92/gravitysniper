@@ -4,7 +4,9 @@ const std = @import("std");
 const clay = @import("clay");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
+const ui_display = @import("../ui/display.zig");
 const ui_fonts = @import("../ui/fonts.zig");
+const ui_hud = @import("../ui/screens/hud.zig");
 
 pub const grid = @import("grid.zig");
 pub const world_pass = @import("world_pass.zig");
@@ -114,6 +116,64 @@ pub fn toZrendRect(opt_box: ?clay.BoundingBox) ?zrend.Rect {
     };
 }
 
+/// Resolves the physical swapchain rectangle reserved for the playfield, falling back to
+/// the scaled top/bottom HUD inset when Clay has not yet emitted a `playfield_slot` box.
+pub fn resolvePlayfieldSlot(
+    opt_box_physical: ?clay.BoundingBox,
+    surface_w: u32,
+    surface_h: u32,
+    ui_scale: f32,
+) zrend.Rect {
+    if (toZrendRect(opt_box_physical)) |rect| return rect;
+    const screen_w: f32 = @floatFromInt(@max(surface_w, 1));
+    const screen_h: f32 = @floatFromInt(@max(surface_h, 1));
+    const s: f32 = if (std.math.isFinite(ui_scale) and ui_scale > 1e-3) ui_scale else 1.0;
+    return .{
+        .x = 0,
+        .y = ui_hud.TOP_BAR_HEIGHT * s,
+        .width = screen_w,
+        .height = @max(@as(f32, 1.0), screen_h - (ui_hud.TOP_BAR_HEIGHT + ui_hud.BOTTOM_BAR_HEIGHT) * s),
+    };
+}
+
+/// Unified per-frame render submission shared by interactive play (`main.zig`) and `--debug-io`.
+pub const RenderSubmission = struct {
+    surface_width: u32,
+    surface_height: u32,
+    ui_scale: f32 = 1.0,
+    render_scale: ui_display.RenderScale = .p100,
+    playfield_box_physical: ?clay.BoundingBox,
+    snapshot: *const gravity_sniper.RenderSnapshot,
+    clay_commands: []const clay.RenderCommand,
+    fonts: *const ui_fonts.FontSet,
+    vfx: *const VfxState,
+};
+
+/// Resolves the physical playfield slot, resizes the dynamic offscreen `.scene` target
+/// according to `sub.render_scale`, builds `FrameCtx`, and executes the 4-pass `GamePipeline`.
+pub fn renderGameFrame(pipeline: anytype, backend: anytype, sub: RenderSubmission) !void {
+    const surf_w = @max(sub.surface_width, 1);
+    const surf_h = @max(sub.surface_height, 1);
+    const playfield_slot = resolvePlayfieldSlot(sub.playfield_box_physical, surf_w, surf_h, sub.ui_scale);
+    const scene_res = sub.render_scale.resolve(
+        @intFromFloat(@max(1.0, @round(playfield_slot.width))),
+        @intFromFloat(@max(1.0, @round(playfield_slot.height))),
+    );
+    try pipeline.resizeTarget(backend, .scene, scene_res.width, scene_res.height);
+
+    const frame_ctx: FrameCtx = .{
+        .snapshot = sub.snapshot,
+        .playfield_slot = playfield_slot,
+        .ui_scale = sub.ui_scale,
+        .shake_offset = sub.vfx.shakeOffset(),
+        .display_time = sub.vfx.elapsed_time,
+        .clay_commands = sub.clay_commands,
+        .fonts = sub.fonts,
+        .vfx = sub.vfx,
+    };
+    try pipeline.renderFrame(backend, surf_w, surf_h, &frame_ctx);
+}
+
 // ====================================================================
 // HEADLESS FULL-PIPELINE RENDER TESTS
 // ====================================================================
@@ -135,7 +195,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
     defer nb.destroyTexture(font_tex);
 
-    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex);
+    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex, 1.0);
     defer font_set.deinit(allocator, null);
     ui_fonts.setActiveFonts(&font_set);
     defer ui_fonts.setActiveFonts(null);
@@ -170,7 +230,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     });
     const title_ctx: FrameCtx = .{
         .snapshot = game.renderSnapshot(),
-        .playfield_slot = toZrendRect(ui.playfieldBox()),
+        .playfield_slot = toZrendRect(ui.playfieldBoxPhysical()),
         .shake_offset = vfx_state.shakeOffset(),
         .display_time = vfx_state.elapsed_time,
         .clay_commands = ui.renderCommands(),
@@ -219,7 +279,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     });
     const play_ctx: FrameCtx = .{
         .snapshot = game.renderSnapshot(),
-        .playfield_slot = toZrendRect(ui.playfieldBox()),
+        .playfield_slot = toZrendRect(ui.playfieldBoxPhysical()),
         .shake_offset = vfx_state.shakeOffset(),
         .display_time = vfx_state.elapsed_time,
         .clay_commands = ui.renderCommands(),
@@ -248,7 +308,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     });
     const clear_ctx: FrameCtx = .{
         .snapshot = game.renderSnapshot(),
-        .playfield_slot = toZrendRect(ui.playfieldBox()),
+        .playfield_slot = toZrendRect(ui.playfieldBoxPhysical()),
         .shake_offset = vfx_state.shakeOffset(),
         .display_time = vfx_state.elapsed_time,
         .clay_commands = ui.renderCommands(),
@@ -280,7 +340,7 @@ test "End-to-end Cosmic Golf: 10-hole Course submission, Practice exclusion, and
     const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
     defer nb.destroyTexture(font_tex);
 
-    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex);
+    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex, 1.0);
     defer font_set.deinit(allocator, null);
     ui_fonts.setActiveFonts(&font_set);
     defer ui_fonts.setActiveFonts(null);
@@ -379,7 +439,7 @@ test "End-to-end Cosmic Golf: 10-hole Course submission, Practice exclusion, and
         });
         const ctx: FrameCtx = .{
             .snapshot = game.renderSnapshot(),
-            .playfield_slot = toZrendRect(ui.playfieldBox()),
+            .playfield_slot = toZrendRect(ui.playfieldBoxPhysical()),
             .shake_offset = vfx_state.shakeOffset(),
             .display_time = vfx_state.elapsed_time,
             .clay_commands = ui.renderCommands(),
@@ -395,7 +455,6 @@ test "End-to-end Cosmic Golf: 10-hole Course submission, Practice exclusion, and
 
 test "GamePipeline renders across varied swapchain sizes, decoupled .scene resolutions, and UI scales" {
     const ui_shell = @import("../ui/shell.zig");
-    const ui_display = @import("../ui/display.zig");
     const allocator = testing.allocator;
 
     var nb = zrend.NullBackend.init(allocator);
@@ -451,14 +510,17 @@ test "GamePipeline renders across varied swapchain sizes, decoupled .scene resol
         };
         const metrics = ui_display.resolveDisplayMetrics(c.surf_w, c.surf_h, 1.0, cfg);
 
-        var font_set = try ui_fonts.FontSet.initMonospaceScaled(allocator, font_tex, metrics.effective_ui_scale);
+        var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex, metrics.effective_ui_scale);
         defer font_set.deinit(allocator, null);
         ui_fonts.setActiveFonts(&font_set);
         defer ui_fonts.setActiveFonts(null);
 
-        ui.buildFrameScaled(
-            .{ .width = @floatFromInt(c.surf_w), .height = @floatFromInt(c.surf_h) },
-            metrics.effective_ui_scale,
+        ui.buildFrame(
+            .{
+                .width = @floatFromInt(c.surf_w),
+                .height = @floatFromInt(c.surf_h),
+                .scale = metrics.effective_ui_scale,
+            },
             .{},
             .{
                 .snapshot = game.renderSnapshot(),
@@ -478,20 +540,18 @@ test "GamePipeline renders across varied swapchain sizes, decoupled .scene resol
             @intFromFloat(@max(1.0, @round(slot.width))),
             @intFromFloat(@max(1.0, @round(slot.height))),
         );
-        try pipe.resizeTarget(&nb, .scene, target_res.width, target_res.height);
-        try testing.expectEqual([2]u32{ target_res.width, target_res.height }, pipe.targetSize(.scene));
-
-        const ctx: FrameCtx = .{
-            .snapshot = game.renderSnapshot(),
-            .playfield_slot = slot,
+        try renderGameFrame(&pipe, &nb, .{
+            .surface_width = c.surf_w,
+            .surface_height = c.surf_h,
             .ui_scale = metrics.effective_ui_scale,
-            .shake_offset = vfx_state.shakeOffset(),
-            .display_time = 0.25,
+            .render_scale = c.render_scale,
+            .playfield_box_physical = ui.playfieldBoxPhysical(),
+            .snapshot = game.renderSnapshot(),
             .clay_commands = ui.renderCommands(),
             .fonts = &font_set,
             .vfx = &vfx_state,
-        };
-        try pipe.renderFrame(&nb, c.surf_w, c.surf_h, &ctx);
+        });
+        try testing.expectEqual([2]u32{ target_res.width, target_res.height }, pipe.targetSize(.scene));
         try testing.expectEqual(@as(u32, 4), nb.stats.pass_count);
         try testing.expect(nb.stats.triangle_count > 4500);
         try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);

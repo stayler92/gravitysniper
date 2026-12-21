@@ -27,15 +27,6 @@ pub fn toColor(c: clay.Color) Color {
     };
 }
 
-pub fn toRect(bb: clay.BoundingBox) Rect {
-    return .{
-        .x = bb.x,
-        .y = bb.y,
-        .width = bb.width,
-        .height = bb.height,
-    };
-}
-
 pub fn toRectScaled(bb: clay.BoundingBox, scale: f32) Rect {
     return .{
         .x = bb.x * scale,
@@ -400,7 +391,7 @@ test "ClayUiPass renders title screen cards, borders, FontAtlas text, and custom
     const vfx_tex = try nb.createTexture(.{ .width = 128, .height = 128, .pixels = &.{} });
     defer nb.destroyTexture(vfx_tex);
 
-    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex);
+    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex, 1.0);
     defer font_set.deinit(allocator, null);
     ui_fonts.setActiveFonts(&font_set);
     defer ui_fonts.setActiveFonts(null);
@@ -458,7 +449,7 @@ test "ClayUiPass renders floating performance window graph and CPU phase bar wit
     const vfx_tex = try nb.createTexture(.{ .width = 128, .height = 128, .pixels = &.{} });
     defer nb.destroyTexture(vfx_tex);
 
-    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex);
+    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex, 1.0);
     defer font_set.deinit(allocator, null);
     ui_fonts.setActiveFonts(&font_set);
     defer ui_fonts.setActiveFonts(null);
@@ -522,7 +513,7 @@ test "ClayUiPass renders floating gravity settings window sliders cleanly" {
     const vfx_tex = try nb.createTexture(.{ .width = 128, .height = 128, .pixels = &.{} });
     defer nb.destroyTexture(vfx_tex);
 
-    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex);
+    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex, 1.0);
     defer font_set.deinit(allocator, null);
     ui_fonts.setActiveFonts(&font_set);
     defer ui_fonts.setActiveFonts(null);

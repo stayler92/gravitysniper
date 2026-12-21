@@ -6,6 +6,12 @@ const std = @import("std");
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1280;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 800;
 
+/// Safe minimum and maximum desktop window / render-surface bounds.
+pub const MIN_WINDOW_WIDTH: u32 = 640;
+pub const MIN_WINDOW_HEIGHT: u32 = 480;
+pub const MAX_WINDOW_WIDTH: u32 = 7680;
+pub const MAX_WINDOW_HEIGHT: u32 = 4320;
+
 /// Minimum logical UI canvas dimensions guaranteed by `resolveDisplayMetrics`.
 /// Prevents high UI scale presets (such as 250%) from clipping cards or HUD bars on small windows.
 pub const MIN_LOGICAL_UI_WIDTH: f32 = 960.0;
@@ -67,6 +73,22 @@ pub const Resolution = struct {
         return self.width <= max_w and self.height <= max_h;
     }
 
+    pub fn clamped(self: Resolution) Resolution {
+        return .{
+            .width = std.math.clamp(self.width, MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH),
+            .height = std.math.clamp(self.height, MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT),
+        };
+    }
+
+    pub fn clampedToMonitor(self: Resolution, monitor_w: u32, monitor_h: u32) Resolution {
+        const max_w = if (monitor_w >= MIN_WINDOW_WIDTH) @min(monitor_w, MAX_WINDOW_WIDTH) else MAX_WINDOW_WIDTH;
+        const max_h = if (monitor_h >= MIN_WINDOW_HEIGHT) @min(monitor_h, MAX_WINDOW_HEIGHT) else MAX_WINDOW_HEIGHT;
+        return .{
+            .width = std.math.clamp(self.width, MIN_WINDOW_WIDTH, max_w),
+            .height = std.math.clamp(self.height, MIN_WINDOW_HEIGHT, max_h),
+        };
+    }
+
     pub fn formatBuf(self: Resolution, buf: []u8) []const u8 {
         return std.fmt.bufPrint(buf, "{d}x{d}", .{ self.width, self.height }) catch "1280x800";
     }
@@ -97,8 +119,8 @@ pub fn filterResolutionsForMonitor(
     }
     if (count == 0) {
         out[0] = .{
-            .width = if (monitor_w > 0) @max(monitor_w, 640) else DEFAULT_WINDOW_WIDTH,
-            .height = if (monitor_h > 0) @max(monitor_h, 480) else DEFAULT_WINDOW_HEIGHT,
+            .width = if (monitor_w > 0) @max(monitor_w, MIN_WINDOW_WIDTH) else DEFAULT_WINDOW_WIDTH,
+            .height = if (monitor_h > 0) @max(monitor_h, MIN_WINDOW_HEIGHT) else DEFAULT_WINDOW_HEIGHT,
         };
         count = 1;
     }
@@ -194,8 +216,8 @@ pub const RenderScale = enum {
         const sw: f32 = @floatFromInt(@max(slot_w, 1));
         const sh: f32 = @floatFromInt(@max(slot_h, 1));
         const f = self.factor();
-        const rw: u32 = @intFromFloat(std.math.clamp(@round(sw * f), 1.0, 7680.0));
-        const rh: u32 = @intFromFloat(std.math.clamp(@round(sh * f), 1.0, 4320.0));
+        const rw: u32 = @intFromFloat(std.math.clamp(@round(sw * f), 1.0, @as(f32, @floatFromInt(MAX_WINDOW_WIDTH))));
+        const rh: u32 = @intFromFloat(std.math.clamp(@round(sh * f), 1.0, @as(f32, @floatFromInt(MAX_WINDOW_HEIGHT))));
         return .{ .width = rw, .height = rh };
     }
 };
@@ -381,13 +403,13 @@ pub fn parseDisplayLine(config: *DisplayConfig, key: []const u8, val: []const u8
     }
     if (std.mem.eql(u8, key, "window_width")) {
         if (std.fmt.parseInt(u32, val, 10)) |w| {
-            if (w >= 640 and w <= 7680) config.window_resolution.width = w;
+            if (w >= MIN_WINDOW_WIDTH and w <= MAX_WINDOW_WIDTH) config.window_resolution.width = w;
         } else |_| {}
         return true;
     }
     if (std.mem.eql(u8, key, "window_height")) {
         if (std.fmt.parseInt(u32, val, 10)) |h| {
-            if (h >= 360 and h <= 4320) config.window_resolution.height = h;
+            if (h >= MIN_WINDOW_HEIGHT and h <= MAX_WINDOW_HEIGHT) config.window_resolution.height = h;
         } else |_| {}
         return true;
     }
@@ -503,7 +525,7 @@ test "DisplayConfig serialization round-trips and ignores corrupt lines safely" 
         \\# header comment
         \\window_mode=invalid_mode
         \\window_width=12
-        \\window_height=not_a_number
+        \\window_height=400
         \\render_scale=999%
         \\ui_scale=999%
         \\future_setting=enabled
@@ -511,6 +533,16 @@ test "DisplayConfig serialization round-trips and ignores corrupt lines safely" 
     ;
     const fallback = deserializeDisplayConfig(garbage);
     try testing.expect(fallback.eql(.{}));
+
+    // Resolution.clamped enforces shared MIN/MAX window bounds consistently.
+    try testing.expect((Resolution{ .width = 320, .height = 200 }).clamped().eql(.{
+        .width = MIN_WINDOW_WIDTH,
+        .height = MIN_WINDOW_HEIGHT,
+    }));
+    try testing.expect((Resolution{ .width = 9999, .height = 9999 }).clamped().eql(.{
+        .width = MAX_WINDOW_WIDTH,
+        .height = MAX_WINDOW_HEIGHT,
+    }));
 }
 
 test "scaledFontPixelSize rounds and clamps font rasterization sizes cleanly" {

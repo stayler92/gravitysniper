@@ -17,6 +17,32 @@ pub const GameAction = controls.GameAction;
 pub const DisplayConfig = ui_display.DisplayConfig;
 pub const SettingsTab = ui_shell.SettingsTab;
 
+/// Parses a simulation/CLI log level string into `ecs.LogLevel`.
+pub fn parseEcsLevel(text: []const u8) ?ecs.LogLevel {
+    const lvl = sim_log.Level.parse(text) orelse return null;
+    return switch (lvl) {
+        .off => .off,
+        .err => .err,
+        .warn => .warn,
+        .info => .info,
+        .debug => .debug,
+        .trace => .trace,
+    };
+}
+
+/// Per-frame external context combined with `AppState` to construct a `ui_shell.UiView`.
+/// Shared by interactive play (`main.zig`) and `--debug-io` so UI state cannot drift.
+pub const UiViewContext = struct {
+    snapshot: *const gravity_sniper.RenderSnapshot,
+    bindings: *const ui_shell.ActionKeyNames,
+    display_metrics: ui_display.DisplayMetrics,
+    monitor_resolution: ui_display.Resolution,
+    available_resolutions: []const ui_display.Resolution,
+    fps: i32 = 60,
+    ui_time: f32 = 0.0,
+    allow_gravity_window: bool = false,
+};
+
 pub const DisplayConfirmState = struct {
     previous_mode: ui_display.WindowMode,
     previous_resolution: ui_display.Resolution,
@@ -63,6 +89,29 @@ pub const AppState = struct {
     pub fn confirmView(self: *const AppState) ?ui_shell.DisplayConfirmView {
         const c = self.display_confirm orelse return null;
         return c.toView();
+    }
+
+    /// Assembles a read-only `ui_shell.UiView` from `AppState` and per-frame shell context.
+    pub fn buildUiView(self: *const AppState, ctx: UiViewContext) ui_shell.UiView {
+        return .{
+            .snapshot = ctx.snapshot,
+            .bindings = ctx.bindings,
+            .leaderboard = &self.leaderboard,
+            .leaderboard_tab = self.leaderboard_tab,
+            .player_name = self.playerName(),
+            .capturing_action = self.capturing_action,
+            .settings_tab = self.settings_tab,
+            .display_config = self.display,
+            .display_draft = self.display_draft,
+            .display_metrics = ctx.display_metrics,
+            .monitor_resolution = ctx.monitor_resolution,
+            .available_resolutions = ctx.available_resolutions,
+            .display_confirm = self.confirmView(),
+            .fps = ctx.fps,
+            .ui_time = ctx.ui_time,
+            .perf_metrics = if (self.show_perf) &self.perf_metrics else null,
+            .show_gravity_window = ctx.allow_gravity_window and self.show_gravity,
+        };
     }
 
     /// Advances the 10-second Keep/Revert timer. Automatically reverts window mode and
@@ -595,4 +644,38 @@ test "emitExternalLog captures external platform messages inside active capture 
         "[raylib][warn] SHADER: failed to compile fragment shader",
         cap.lineAt(0),
     );
+}
+
+test "AppState.buildUiView shares display/monitor view and respects allow_gravity_window policy" {
+    var app: AppState = .{ .show_perf = true, .show_gravity = true };
+    const snap: gravity_sniper.RenderSnapshot = .{};
+    const kb = ui_shell.ActionKeyNames.defaults();
+    var res_buf: [ui_display.STANDARD_RESOLUTIONS.len]ui_display.Resolution = undefined;
+    const avail = ui_display.filterResolutionsForMonitor(2560, 1440, &res_buf);
+    const metrics = ui_display.resolveDisplayMetrics(2560, 1440, 1.0, app.display);
+
+    const desktop_view = app.buildUiView(.{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .display_metrics = metrics,
+        .monitor_resolution = .{ .width = 2560, .height = 1440 },
+        .available_resolutions = avail,
+        .allow_gravity_window = false,
+    });
+    try testing.expect(desktop_view.perf_metrics != null);
+    try testing.expect(!desktop_view.show_gravity_window);
+    try testing.expectEqual(@as(u32, 2560), desktop_view.monitor_resolution.width);
+    try testing.expectEqual(avail.len, desktop_view.available_resolutions.len);
+
+    const debug_view = app.buildUiView(.{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .display_metrics = metrics,
+        .monitor_resolution = .{ .width = 2560, .height = 1440 },
+        .available_resolutions = avail,
+        .allow_gravity_window = true,
+    });
+    try testing.expect(debug_view.show_gravity_window);
+    try testing.expectEqual(ecs.LogLevel.warn, parseEcsLevel("warning").?);
+    try testing.expect(parseEcsLevel("bogus") == null);
 }

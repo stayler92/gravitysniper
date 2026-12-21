@@ -47,6 +47,13 @@ pub const DisplayConfirmView = struct {
     previous_resolution: ui_display.Resolution,
 };
 
+/// Physical surface dimensions and logical UI scale factor passed to `UiShell.buildFrame`.
+pub const LayoutSurface = struct {
+    width: f32,
+    height: f32,
+    scale: f32 = 1.0,
+};
+
 pub const UiEvent = union(enum) {
     start_course,
     open_practice_select,
@@ -390,32 +397,27 @@ pub const UiShell = struct {
         return self.error_stats.count;
     }
 
-    /// Runs one complete Clay layout pass at `1.0` scale (physical == logical pixels).
-    pub fn buildFrame(
-        self: *UiShell,
-        screen_dims: clay.Dimensions,
-        input: UiInput,
-        view: UiView,
-    ) void {
-        self.buildFrameScaled(screen_dims, 1.0, input, view);
+    /// Invalidates Clay's cached text measurements after font atlases are re-rasterized.
+    pub fn invalidateTextCache(self: *UiShell) void {
+        clay.setCurrentContext(self.ctx);
+        clay.resetMeasureTextCache();
     }
 
-    /// Runs one complete Clay layout pass in logical UI space (`physical_dims / ui_scale`),
-    /// dividing physical pointer coordinates by `ui_scale` so hitboxes, sliders, floating
+    /// Runs one complete Clay layout pass in logical UI space (`surface / surface.scale`),
+    /// dividing physical pointer coordinates by `surface.scale` so hitboxes, sliders, floating
     /// windows, and spatial focus stay aligned with `ClayUiPass`'s scaled output.
-    pub fn buildFrameScaled(
+    pub fn buildFrame(
         self: *UiShell,
-        physical_dims: clay.Dimensions,
-        ui_scale: f32,
+        surface: LayoutSurface,
         input: UiInput,
         view: UiView,
     ) void {
-        const s: f32 = if (std.math.isFinite(ui_scale) and ui_scale > 1e-3) ui_scale else 1.0;
+        const s: f32 = if (std.math.isFinite(surface.scale) and surface.scale > 1e-3) surface.scale else 1.0;
         self.ui_scale = s;
 
         const logical_dims: clay.Dimensions = .{
-            .width = @max(1.0, physical_dims.width / s),
-            .height = @max(1.0, physical_dims.height / s),
+            .width = @max(1.0, surface.width / s),
+            .height = @max(1.0, surface.height / s),
         };
         const logical_mouse: clay.Vector2 = .{
             .x = input.mouse_pos.x / s,
@@ -669,7 +671,7 @@ pub const UiShell = struct {
 const testing = std.testing;
 
 test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and valid playfield_slot" {
-    var font_set = try ui_fonts.FontSet.initMonospace(testing.allocator, @fromBackingInt(@intCast(1)));
+    var font_set = try ui_fonts.FontSet.initMonospace(testing.allocator, @fromBackingInt(@intCast(1)), 1.0);
     defer font_set.deinit(testing.allocator, null);
     ui_fonts.setActiveFonts(&font_set);
     defer ui_fonts.setActiveFonts(null);
@@ -759,7 +761,7 @@ test "UiShell - pointer clicks emit UiEvents and window resizes reflow cleanly" 
     try testing.expectEqual(UiEvent.start_course, ui.eventsSlice()[0]);
 
     snap.phase = .playing;
-    for ([_]clay.Dimensions{
+    for ([_]LayoutSurface{
         .{ .width = 1920, .height = 1080 },
         .{ .width = 960, .height = 600 },
     }) |dims| {
@@ -1233,7 +1235,7 @@ test "UiShell - scaled logical layout maps physical clicks, slider drags, floati
     const scale: f32 = 2.0;
 
     // 1. Physical click at (logical_center * scale) activates Title primary button cleanly.
-    ui.buildFrameScaled(.{ .width = 2560, .height = 1440 }, scale, .{}, .{
+    ui.buildFrame(.{ .width = 2560, .height = 1440, .scale = scale }, .{}, .{
         .snapshot = &snap,
         .bindings = &kb,
     });
@@ -1247,7 +1249,7 @@ test "UiShell - scaled logical layout maps physical clicks, slider drags, floati
     try testing.expectApproxEqAbs(pf_log.height * scale, pf_phys.height, 1e-3);
 
     const start_box = clay.getElementData(clay.ElementId.initStatic("title_play_course")).bounding_box;
-    ui.buildFrameScaled(.{ .width = 2560, .height = 1440 }, scale, .{
+    ui.buildFrame(.{ .width = 2560, .height = 1440, .scale = scale }, .{
         .mouse_pos = .{
             .x = (start_box.x + start_box.width * 0.5) * scale,
             .y = (start_box.y + start_box.height * 0.5) * scale,
@@ -1260,7 +1262,7 @@ test "UiShell - scaled logical layout maps physical clicks, slider drags, floati
     // 2. Slider drag at 1.5x scale maps physical pointer into logical slider endpoints accurately.
     snap.phase = .playing;
     const scale15: f32 = 1.5;
-    ui.buildFrameScaled(.{ .width = 1920, .height = 1080 }, scale15, .{}, .{
+    ui.buildFrame(.{ .width = 1920, .height = 1080, .scale = scale15 }, .{}, .{
         .snapshot = &snap,
         .bindings = &kb,
         .show_gravity_window = true,
@@ -1268,7 +1270,7 @@ test "UiShell - scaled logical layout maps physical clicks, slider drags, floati
     const slider_g = clay.getElementData(clay.ElementId.initStatic(gravity_window.SLIDER_GRAVITY_G_ID)).bounding_box;
     const right_end_phys_x = (slider_g.x + slider_g.width - widgets.SLIDER_PAD_X) * scale15;
     const slider_phys_y = (slider_g.y + slider_g.height * 0.5) * scale15;
-    ui.buildFrameScaled(.{ .width = 1920, .height = 1080 }, scale15, .{
+    ui.buildFrame(.{ .width = 1920, .height = 1080, .scale = scale15 }, .{
         .mouse_pos = .{ .x = right_end_phys_x, .y = slider_phys_y },
         .mouse_pressed = true,
         .mouse_down = true,
@@ -1281,11 +1283,11 @@ test "UiShell - scaled logical layout maps physical clicks, slider drags, floati
     }
 
     // 3. Settings screen renders both Display and Controls tabs plus Keep/Revert modal at 2.5x on 4K with zero errors,
-    //    and every emitted text command slice remains valid after `buildFrameScaled` returns (no dangling stack buffers).
+    //    and every emitted text command slice remains valid after `buildFrame` returns (no dangling stack buffers).
     snap.phase = .settings;
     const cfg4k: ui_display.DisplayConfig = .{ .ui_scale = .p250 };
     const m4k = ui_display.resolveDisplayMetrics(3840, 2160, 1.0, cfg4k);
-    ui.buildFrameScaled(.{ .width = 3840, .height = 2160 }, m4k.effective_ui_scale, .{}, .{
+    ui.buildFrame(.{ .width = 3840, .height = 2160, .scale = m4k.effective_ui_scale }, .{}, .{
         .snapshot = &snap,
         .bindings = &kb,
         .settings_tab = .display,
@@ -1315,7 +1317,7 @@ test "UiShell - scaled logical layout maps physical clicks, slider drags, floati
     }
     try testing.expect(saw_resolution_label);
 
-    ui.buildFrameScaled(.{ .width = 3840, .height = 2160 }, m4k.effective_ui_scale, .{}, .{
+    ui.buildFrame(.{ .width = 3840, .height = 2160, .scale = m4k.effective_ui_scale }, .{}, .{
         .snapshot = &snap,
         .bindings = &kb,
         .display_confirm = .{

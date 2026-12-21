@@ -515,35 +515,7 @@ fn footerButton(
     variant: widgets.ButtonVariant,
     opts: shell.FocusOpts,
 ) bool {
-    const elem_id = clay.ElementId.initStatic(id_label);
-    const it = ui.interact(elem_id, opts);
-    const lit = if (opts.focusable) it.focused else it.hovered;
-    const bg = switch (variant) {
-        .primary => if (lit) colors.primary_hover else colors.primary,
-        .secondary => if (lit) colors.surface_hover else colors.surface,
-        .danger => if (lit) colors.danger_hover else colors.danger,
-        .ghost => if (lit) colors.surface else colors.transparent,
-    };
-    const border_col = if (it.focused)
-        colors.focus_ring
-    else if (variant == .primary)
-        colors.border_accent
-    else
-        colors.border_subtle;
-
-    clay.open(elem_id, .{
-        .layout = .{
-            .sizing = .{ .width = clay.SizingAxis.fixed(140), .height = clay.SizingAxis.fixed(38) },
-            .child_alignment = .{ .x = .center, .y = .center },
-        },
-        .background_color = bg,
-        .corner_radius = clay.CornerRadius.all(radius.md),
-        .border = .{ .color = border_col, .width = clay.BorderWidth.outside(if (it.focused) 2 else 1) },
-    });
-    defer clay.close();
-
-    clay.text(label, theme.labelText());
-    return it.activated;
+    return widgets.sizedButton(ui, id_label, label, 140, 38, variant, opts);
 }
 
 /// Focusable horizontal stepper row with Left/Right keyboard stepping and clickable `<` / `>` controls.

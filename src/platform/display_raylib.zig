@@ -36,14 +36,7 @@ pub fn queryCurrentMonitor() MonitorInfo {
 
 /// Pure helper clamping a requested resolution safely within monitor bounds.
 pub fn clampResolutionToMonitor(requested: Resolution, monitor_w: u32, monitor_h: u32) Resolution {
-    const min_w: u32 = 640;
-    const min_h: u32 = 480;
-    const max_w = if (monitor_w >= min_w) monitor_w else 7680;
-    const max_h = if (monitor_h >= min_h) monitor_h else 4320;
-    return .{
-        .width = std.math.clamp(requested.width, min_w, max_w),
-        .height = std.math.clamp(requested.height, min_h, max_h),
-    };
+    return requested.clampedToMonitor(monitor_w, monitor_h);
 }
 
 pub const DisplayManager = struct {
@@ -122,27 +115,31 @@ pub const DisplayManager = struct {
     }
 
     /// Synchronizes manual user window-border resizes back into `DisplayConfig` while in Windowed mode.
+    /// Returns `true` when the active windowed resolution actually changed.
     pub fn syncFromWindow(
         self: *DisplayManager,
         active_cfg: *DisplayConfig,
         draft_cfg: *DisplayConfig,
         confirm_active: bool,
-    ) void {
-        if (confirm_active) return;
-        if (active_cfg.window_mode != .windowed) return;
-        if (!rl.IsWindowResized()) return;
+    ) bool {
+        if (confirm_active) return false;
+        if (active_cfg.window_mode != .windowed) return false;
+        if (!rl.IsWindowResized()) return false;
 
         const w = rl.GetScreenWidth();
         const h = rl.GetScreenHeight();
-        if (w < 640 or h < 480) return;
+        if (w < ui_display.MIN_WINDOW_WIDTH or h < ui_display.MIN_WINDOW_HEIGHT) return false;
 
         const res: Resolution = .{ .width = @intCast(w), .height = @intCast(h) };
+        if (res.eql(active_cfg.window_resolution)) return false;
+
         const draft_matched = draft_cfg.window_resolution.eql(active_cfg.window_resolution);
         self.last_windowed_res = res;
         active_cfg.window_resolution = res;
         if (draft_matched) {
             draft_cfg.window_resolution = res;
         }
+        return true;
     }
 };
 

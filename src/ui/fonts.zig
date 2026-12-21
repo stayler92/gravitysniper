@@ -45,13 +45,8 @@ pub const FontSet = struct {
     raster_scale: f32 = 1.0,
     initialized: bool = false,
 
-    /// Build a deterministic monospace `FontSet` at `1.0` scale in pure Zig for headless tests.
-    pub fn initMonospace(allocator: std.mem.Allocator, texture: zrend.TextureHandle) !FontSet {
-        return initMonospaceScaled(allocator, texture, 1.0);
-    }
-
     /// Build a deterministic monospace `FontSet` rasterized at `raster_scale` for headless tests.
-    pub fn initMonospaceScaled(
+    pub fn initMonospace(
         allocator: std.mem.Allocator,
         texture: zrend.TextureHandle,
         raster_scale: f32,
@@ -179,7 +174,7 @@ test "ui_codepoints covers ASCII, Latin-1, and UI typographic symbols" {
 
 test "FontSet monospace measurement works headlessly with zero leaks" {
     const allocator = std.testing.allocator;
-    var fs = try FontSet.initMonospace(allocator, @fromBackingInt(@intCast(1)));
+    var fs = try FontSet.initMonospace(allocator, @fromBackingInt(@intCast(1)), 1.0);
     defer fs.deinit(allocator, null);
 
     var cfg = theme.bodyText();
@@ -188,7 +183,7 @@ test "FontSet monospace measurement works headlessly with zero leaks" {
     try std.testing.expect(dim.height >= @as(f32, @floatFromInt(cfg.font_size)));
 
     // Scaled FontSet returns consistent logical dimensions while storing physical raster_scale.
-    var fs2 = try FontSet.initMonospaceScaled(allocator, @fromBackingInt(@intCast(1)), 2.5);
+    var fs2 = try FontSet.initMonospace(allocator, @fromBackingInt(@intCast(1)), 2.5);
     defer fs2.deinit(allocator, null);
     try std.testing.expectApproxEqAbs(@as(f32, 2.5), fs2.raster_scale, 1e-5);
     const dim2 = fs2.measureText("Stage 1 — Ready • ‹GO›", &cfg);

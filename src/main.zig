@@ -4,10 +4,8 @@
 const std = @import("std");
 const assets = @import("assets");
 const app_build_options = @import("app_build_options");
-const clay = @import("clay");
 const ecs = @import("ecs");
 const gravity_sniper = @import("gravity_sniper");
-const zrend = @import("zrend");
 
 const rl = @import("platform/c.zig").rl;
 const app_shell = @import("app_shell.zig");
@@ -18,7 +16,6 @@ const storage = @import("platform/storage.zig");
 const game_render = @import("game_render/root.zig");
 const ui_display = @import("ui/display.zig");
 const ui_fonts = @import("ui/fonts.zig");
-const ui_hud = @import("ui/screens/hud.zig");
 const ui_perf = @import("ui/perf.zig");
 const ui_shell = @import("ui/shell.zig");
 
@@ -38,18 +35,6 @@ pub const std_options: std.Options = .{
     .logFn = app_shell.logFn,
 };
 
-fn parseEcsLevel(text: []const u8) ?ecs.LogLevel {
-    const lvl = sim_log.Level.parse(text) orelse return null;
-    return switch (lvl) {
-        .off => .off,
-        .err => .err,
-        .warn => .warn,
-        .info => .info,
-        .debug => .debug,
-        .trace => .trace,
-    };
-}
-
 fn applyCliFlag(flag: []const u8, value: []const u8) void {
     if (std.mem.eql(u8, flag, "--log-level")) {
         if (sim_log.Level.parse(value)) |lvl| {
@@ -64,7 +49,7 @@ fn applyCliFlag(flag: []const u8, value: []const u8) void {
             sim_log.warn(.stage, "invalid_cli_arg flag=--log-categories value={s}", .{value});
         }
     } else if (std.mem.eql(u8, flag, "--ecs-log-level")) {
-        if (parseEcsLevel(value)) |lvl| {
+        if (app_shell.parseEcsLevel(value)) |lvl| {
             ecs.log.setLevel(lvl);
         } else {
             sim_log.warn(.stage, "invalid_cli_arg flag=--ecs-log-level value={s}", .{value});
@@ -179,8 +164,9 @@ pub fn main(init: std.process.Init) !void {
     });
 
     const loaded_settings = storage.loadSettings(init.io, gpa, storage.DEFAULT_SETTINGS_FILENAME);
-    const win_w: i32 = @intCast(std.math.clamp(loaded_settings.display.window_resolution.width, 640, 7680));
-    const win_h: i32 = @intCast(std.math.clamp(loaded_settings.display.window_resolution.height, 480, 4320));
+    const init_res = loaded_settings.display.window_resolution.clamped();
+    const win_w: i32 = @intCast(init_res.width);
+    const win_h: i32 = @intCast(init_res.height);
 
     rl.SetConfigFlags(rl.FLAG_WINDOW_RESIZABLE | rl.FLAG_MSAA_4X_HINT);
     rl.InitWindow(win_w, win_h, "Gravity Sniper");
@@ -285,7 +271,9 @@ pub fn main(init: std.process.Init) !void {
             app.display_apply_requested = false;
             display_mgr.applyConfig(app.display);
         }
-        display_mgr.syncFromWindow(&app.display, &app.display_draft, app.display_confirm != null);
+        if (display_mgr.syncFromWindow(&app.display, &app.display_draft, app.display_confirm != null)) {
+            app.settings_dirty = true;
+        }
 
         const raw_w = rl.GetScreenWidth();
         const raw_h = rl.GetScreenHeight();
@@ -305,8 +293,7 @@ pub fn main(init: std.process.Init) !void {
                 fonts.deinit(gpa, &backend);
                 fonts = new_fonts;
                 ui_fonts.setActiveFonts(&fonts);
-                clay.setCurrentContext(ui.ctx);
-                clay.resetMeasureTextCache();
+                ui.invalidateTextCache();
             } else |_| {}
         }
 
@@ -329,9 +316,8 @@ pub fn main(init: std.process.Init) !void {
         else
             .{};
         const key_names = app.bindings.keyNames();
-        ui.buildFrameScaled(
-            .{ .width = screen_w, .height = screen_h },
-            metrics.effective_ui_scale,
+        ui.buildFrame(
+            .{ .width = screen_w, .height = screen_h, .scale = metrics.effective_ui_scale },
             .{
                 .mouse_pos = .{ .x = mouse.x, .y = mouse.y },
                 .mouse_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT),
@@ -339,33 +325,21 @@ pub fn main(init: std.process.Init) !void {
                 .mouse_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_LEFT),
                 .nav = nav_input,
             },
-            .{
+            app.buildUiView(.{
                 .snapshot = game.renderSnapshot(),
                 .bindings = &key_names,
-                .leaderboard = &app.leaderboard,
-                .leaderboard_tab = app.leaderboard_tab,
-                .player_name = app.playerName(),
-                .capturing_action = app.capturing_action,
-                .settings_tab = app.settings_tab,
-                .display_config = app.display,
-                .display_draft = app.display_draft,
                 .display_metrics = metrics,
                 .monitor_resolution = .{ .width = mon_info.width, .height = mon_info.height },
                 .available_resolutions = avail_res,
-                .display_confirm = app.confirmView(),
                 .fps = rl.GetFPS(),
                 .ui_time = vfx_state.elapsed_time,
-                .perf_metrics = if (app.show_perf) &app.perf_metrics else null,
-                .show_gravity_window = false,
-            },
+            }),
         );
 
         // 4. Dispatch UI events collected from widgets this frame and persist leaderboard/settings updates.
+        // Note: any `display_apply_requested` flag raised by UI events applies cleanly at the top
+        // of the next frame before surface dimensions, fonts, and Clay layout are resolved.
         try app_shell.handleUiEvents(&app, &game, ui.eventsSlice());
-        if (app.display_apply_requested) {
-            app.display_apply_requested = false;
-            display_mgr.applyConfig(app.display);
-        }
         if (app.leaderboard_dirty) {
             storage.saveLeaderboard(init.io, gpa, storage.DEFAULT_LEADERBOARD_FILENAME, &app.leaderboard) catch {};
             app.leaderboard_dirty = false;
@@ -381,35 +355,17 @@ pub fn main(init: std.process.Init) !void {
         const t_ui_end = rl.GetTime();
 
         // 5. Resize dynamic offscreen `.scene` target and execute the 4-pass zrend pipeline.
-        const ui_scale = metrics.effective_ui_scale;
-        const playfield_slot = game_render.toZrendRect(ui.playfieldBoxPhysical()) orelse zrend.Rect{
-            .x = 0,
-            .y = ui_hud.TOP_BAR_HEIGHT * ui_scale,
-            .width = screen_w,
-            .height = @max(@as(f32, 1.0), screen_h - (ui_hud.TOP_BAR_HEIGHT + ui_hud.BOTTOM_BAR_HEIGHT) * ui_scale),
-        };
-        const scene_res = app.display.render_scale.resolve(
-            @intFromFloat(@max(1.0, @round(playfield_slot.width))),
-            @intFromFloat(@max(1.0, @round(playfield_slot.height))),
-        );
-        try pipeline.resizeTarget(&backend, .scene, scene_res.width, scene_res.height);
-
-        const frame_ctx: game_render.FrameCtx = .{
+        try game_render.renderGameFrame(&pipeline, &backend, .{
+            .surface_width = surf_w,
+            .surface_height = surf_h,
+            .ui_scale = metrics.effective_ui_scale,
+            .render_scale = app.display.render_scale,
+            .playfield_box_physical = ui.playfieldBoxPhysical(),
             .snapshot = game.renderSnapshot(),
-            .playfield_slot = playfield_slot,
-            .ui_scale = ui_scale,
-            .shake_offset = vfx_state.shakeOffset(),
-            .display_time = vfx_state.elapsed_time,
             .clay_commands = ui.renderCommands(),
             .fonts = &fonts,
             .vfx = &vfx_state,
-        };
-        try pipeline.renderFrame(
-            &backend,
-            surf_w,
-            surf_h,
-            &frame_ctx,
-        );
+        });
 
         // 6. Record per-frame timing & CPU phase breakdown for the F3 performance window.
         if (raw_frame_dt > 0.0) {

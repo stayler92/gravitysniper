@@ -93,6 +93,35 @@ pub fn fullButton(ui: *UiShell, comptime id_label: []const u8, label: []const u8
     return it.activated;
 }
 
+/// Fixed-size button for modal footers and toolbars sharing the canonical `buttonStyle`.
+pub fn sizedButton(
+    ui: *UiShell,
+    comptime id_label: []const u8,
+    label: []const u8,
+    width: f32,
+    height: f32,
+    variant: ButtonVariant,
+    opts: FocusOpts,
+) bool {
+    const elem_id = clay.ElementId.initStatic(id_label);
+    const it = ui.interact(elem_id, opts);
+    const style = buttonStyle(variant, it, opts);
+
+    clay.open(elem_id, .{
+        .layout = .{
+            .sizing = clay.Sizing.fixed(width, height),
+            .child_alignment = .{ .x = .center, .y = .center },
+        },
+        .background_color = style.bg,
+        .corner_radius = clay.CornerRadius.all(radius.md),
+        .border = .{ .color = style.border, .width = clay.BorderWidth.outside(style.border_w) },
+    });
+    defer clay.close();
+
+    clay.text(label, theme.labelText());
+    return it.activated;
+}
+
 /// Opens a focusable picker row containing `segmentedOption` pills. While focused,
 /// Left/Right are reported via the returned `Interaction.delta`. Pair with `closePicker`.
 pub fn openPicker(ui: *UiShell, comptime id_label: []const u8) Interaction {
