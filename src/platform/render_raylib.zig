@@ -67,6 +67,11 @@ fn raylibTraceCallback(log_level: c_int, text: [*c]const u8, args: VaListArg) ca
     if (trimmed.len > 0) sink(level, trimmed);
 }
 
+const BoundShaderTexture = struct {
+    loc: c_int,
+    tex: rl.Texture2D,
+};
+
 const TextureEntry = struct {
     tex: rl.Texture2D,
     owned: bool,
@@ -164,6 +169,8 @@ pub const RaylibBackend = struct {
     active_scissor: bool = false,
     active_blend: BlendMode = .alpha,
     active_shader: ?ShaderHandle = null,
+    active_shader_textures: [4]BoundShaderTexture = undefined,
+    active_shader_texture_count: usize = 0,
 
     capture_rt: ?rl.RenderTexture2D = null,
     capture_width: u32 = 0,
@@ -270,6 +277,7 @@ pub const RaylibBackend = struct {
         const rt = rl.LoadRenderTexture(w, h);
         if (rt.id == 0) return error.TargetCreationFailed;
         rl.SetTextureFilter(rt.texture, toRlFilter(desc.filter));
+        rl.SetTextureWrap(rt.texture, rl.TEXTURE_WRAP_CLAMP);
 
         const tex_handle = try self.registerTexture(rt.texture, false);
         errdefer _ = self.textures.remove(tex_handle);
@@ -293,6 +301,7 @@ pub const RaylibBackend = struct {
         const new_rt = rl.LoadRenderTexture(w, h);
         if (new_rt.id == 0) return error.TargetResizeFailed;
         rl.SetTextureFilter(new_rt.texture, toRlFilter(entry.filter));
+        rl.SetTextureWrap(new_rt.texture, rl.TEXTURE_WRAP_CLAMP);
 
         rl.UnloadRenderTexture(entry.rt);
         entry.rt = new_rt;
@@ -425,6 +434,7 @@ pub const RaylibBackend = struct {
         if (self.active_shader != null) {
             rl.EndShaderMode();
             self.active_shader = null;
+            self.active_shader_texture_count = 0;
         }
         if (self.active_blend != .alpha) {
             rl.EndBlendMode();
@@ -476,12 +486,15 @@ pub const RaylibBackend = struct {
                 rl.EndShaderMode();
                 self.active_shader = null;
             }
+            self.active_shader_texture_count = 0;
             if (shader) |sid| {
                 if (self.shaders.getPtr(sid)) |entry| {
                     rl.BeginShaderMode(entry.shader);
                     self.active_shader = sid;
                 }
             }
+        } else {
+            self.active_shader_texture_count = 0;
         }
 
         if (self.active_shader) |sid| {
@@ -514,6 +527,13 @@ pub const RaylibBackend = struct {
                         .texture => |th| {
                             if (self.textures.get(th)) |entry| {
                                 rl.SetShaderValueTexture(sh, loc, entry.tex);
+                                if (self.active_shader_texture_count < self.active_shader_textures.len) {
+                                    self.active_shader_textures[self.active_shader_texture_count] = .{
+                                        .loc = loc,
+                                        .tex = entry.tex,
+                                    };
+                                    self.active_shader_texture_count += 1;
+                                }
                             }
                         },
                     }
@@ -544,6 +564,15 @@ pub const RaylibBackend = struct {
             const chunk = @min(remaining, max_chunk_verts);
 
             _ = rlgl.rlCheckRenderBatchLimit(@intCast(chunk));
+            if (self.active_shader) |sid| {
+                if (self.active_shader_texture_count > 0) {
+                    if (self.shaders.get(sid)) |sh_entry| {
+                        for (self.active_shader_textures[0..self.active_shader_texture_count]) |bound| {
+                            rl.SetShaderValueTexture(sh_entry.shader, bound.loc, bound.tex);
+                        }
+                    }
+                }
+            }
             rlgl.rlSetTexture(tex_id);
             rlgl.rlBegin(rlgl.RL_TRIANGLES);
             for (indices[offset .. offset + chunk]) |idx| {

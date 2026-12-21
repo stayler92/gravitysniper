@@ -227,7 +227,8 @@ pub fn build(ui: *UiShell, metrics: *const PerfMetrics) void {
                         },
                     },
                     .background_color = colors.perf_graph_bg,
-                    .corner_radius = clay.CornerRadius.all(3),
+                    .corner_radius = clay.CornerRadius.all(radius.sm),
+                    .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
                     .custom = .{
                         .custom_data = ui.allocCustom(.{
                             .perf_phase_bar = .{
@@ -291,7 +292,7 @@ fn phaseRow(ui: *UiShell, label: []const u8, ms: f32, share: f32, accent: clay.C
         clay.openAuto(.{
             .layout = .{ .sizing = clay.Sizing.fixed(8, 8) },
             .background_color = accent,
-            .corner_radius = clay.CornerRadius.all(2),
+            .corner_radius = clay.CornerRadius.all(radius.sm),
         });
         defer clay.close();
     }
@@ -316,7 +317,8 @@ fn phaseRow(ui: *UiShell, label: []const u8, ms: f32, share: f32, accent: clay.C
                 .child_alignment = .{ .x = .left, .y = .center },
             },
             .background_color = colors.perf_graph_bg,
-            .corner_radius = clay.CornerRadius.all(3),
+            .corner_radius = clay.CornerRadius.all(radius.sm),
+            .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
         });
         defer clay.close();
 
@@ -324,7 +326,7 @@ fn phaseRow(ui: *UiShell, label: []const u8, ms: f32, share: f32, accent: clay.C
             clay.openAuto(.{
                 .layout = .{ .sizing = clay.Sizing.fixed(fill_w, 6) },
                 .background_color = accent,
-                .corner_radius = clay.CornerRadius.all(3),
+                .corner_radius = clay.CornerRadius.all(radius.sm),
             });
             defer clay.close();
         }

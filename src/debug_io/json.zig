@@ -26,7 +26,7 @@ pub fn unionTagNames(comptime T: type) []const []const u8 {
 
 pub const gravity_preset_names = [_][]const u8{ "defaults", "classic", "hyper" };
 pub const inspect_target_names = [_][]const u8{ "snapshot", "ui", "render", "world" };
-pub const shader_id_names = [_][]const u8{"black_hole"};
+pub const shader_id_names = [_][]const u8{ "black_hole", "bloom_extract", "bloom_blur", "present" };
 
 pub const gravity_obj_fields: []const []const u8 = &(.{"preset"} ++ @typeInfo(types.GravityParams).@"struct".field_names.*);
 pub const sim_input_fields: []const []const u8 = structFieldNames(components.SimInput);

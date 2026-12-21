@@ -1,32 +1,37 @@
-//! Centralized UI design tokens for Gravity Sniper.
-//! Edit colors, spacing, radii, and font sizes here to restyle every screen consistently.
+//! Centralized ENCOM / Grid HUD UI design tokens for Gravity Sniper.
+//! Aligned with `game_render/style.zig`'s Tron: Legacy neon-on-obsidian color system.
 const clay = @import("clay");
 
 pub const colors = struct {
-    pub const bg_backdrop = clay.Color.rgba(6, 9, 20, 210);
-    pub const bar_bg = clay.Color.rgba(12, 18, 36, 245);
-    pub const card_bg = clay.Color.rgba(15, 22, 42, 248);
-    pub const surface = clay.Color.rgba(22, 32, 58, 235);
-    pub const surface_hover = clay.Color.rgba(34, 52, 92, 255);
+    // Deep obsidian-glass surfaces
+    pub const bg_backdrop = clay.Color.rgba(2, 5, 11, 188);
+    pub const bar_bg = clay.Color.rgba(4, 10, 20, 246);
+    pub const card_bg = clay.Color.rgba(5, 13, 25, 248);
+    pub const surface = clay.Color.rgba(8, 22, 40, 236);
+    pub const surface_hover = clay.Color.rgba(12, 42, 72, 252);
 
-    pub const border_subtle = clay.Color.rgba(56, 84, 138, 165);
-    pub const border_accent = clay.Color.rgba(82, 214, 255, 225);
+    // Crisp neon circuit borders
+    pub const border_subtle = clay.Color.rgba(0, 152, 208, 128);
+    pub const border_accent = clay.Color.rgba(0, 232, 255, 242);
 
-    pub const primary = clay.Color.rgba(44, 132, 240, 245);
-    pub const primary_hover = clay.Color.rgba(72, 162, 255, 255);
-    pub const danger = clay.Color.rgba(196, 54, 72, 240);
-    pub const danger_hover = clay.Color.rgba(228, 76, 94, 255);
+    // Interactive action fills (high contrast with crisp light text)
+    pub const primary = clay.Color.rgba(0, 132, 186, 238);
+    pub const primary_hover = clay.Color.rgba(0, 178, 226, 255);
+    pub const danger = clay.Color.rgba(182, 42, 12, 238);
+    pub const danger_hover = clay.Color.rgba(228, 68, 22, 255);
 
-    pub const text_primary = clay.Color.rgb(242, 247, 255);
-    pub const text_muted = clay.Color.rgb(148, 168, 204);
-    pub const accent_cyan = clay.Color.rgb(92, 222, 255);
-    pub const accent_green = clay.Color.rgb(86, 246, 164);
-    pub const accent_gold = clay.Color.rgb(255, 210, 92);
-    pub const accent_coral = clay.Color.rgb(255, 114, 126);
-    pub const accent_violet = clay.Color.rgb(186, 134, 255);
+    // Semantic neon text & telemetry accents
+    pub const text_primary = clay.Color.rgb(234, 250, 255);
+    pub const text_muted = clay.Color.rgb(112, 168, 202);
+    pub const accent_cyan = clay.Color.rgb(0, 232, 255);
+    pub const accent_green = clay.Color.rgb(25, 255, 155);
+    pub const accent_gold = clay.Color.rgb(255, 184, 48);
+    pub const accent_coral = clay.Color.rgb(255, 77, 16);
+    pub const accent_violet = clay.Color.rgb(212, 43, 255);
 
-    pub const perf_window_bg = clay.Color.rgba(12, 18, 34, 238);
-    pub const perf_graph_bg = clay.Color.rgba(7, 11, 22, 245);
+    // Telemetry windows & oscilloscope surfaces
+    pub const perf_window_bg = clay.Color.rgba(4, 10, 20, 244);
+    pub const perf_graph_bg = clay.Color.rgba(2, 6, 14, 252);
     pub const perf_sim = accent_cyan;
     pub const perf_vfx = accent_gold;
     pub const perf_ui = accent_green;
@@ -34,10 +39,10 @@ pub const colors = struct {
 
     pub const transparent = clay.Color.rgba(0, 0, 0, 0);
 
-    /// Keyboard focus ring: bright and distinct from `border_accent`.
-    pub const focus_ring = clay.Color.rgb(200, 244, 255);
+    /// Keyboard focus ring: blazing white-hot cyan distinct from `border_accent`.
+    pub const focus_ring = clay.Color.rgb(230, 252, 255);
     /// Key-cap hint badge background.
-    pub const keycap_bg = clay.Color.rgba(34, 50, 86, 255);
+    pub const keycap_bg = clay.Color.rgba(7, 26, 48, 255);
 };
 
 pub const space = struct {
@@ -47,10 +52,11 @@ pub const space = struct {
     pub const lg: u16 = 22;
 };
 
+/// Sharp architectural ENCOM / Grid geometry (0px–2px crisp edges).
 pub const radius = struct {
-    pub const sm: f32 = 5.0;
-    pub const md: f32 = 8.0;
-    pub const lg: f32 = 12.0;
+    pub const sm: f32 = 0.0;
+    pub const md: f32 = 1.0;
+    pub const lg: f32 = 2.0;
 };
 
 pub const font = struct {
@@ -72,11 +78,11 @@ pub const font_weight = struct {
 pub const font_weight_count = 2;
 
 pub fn titleText() clay.TextElementConfig {
-    return .{ .font_id = font_weight.semibold, .font_size = font.title, .letter_spacing = 2, .text_color = colors.text_primary };
+    return .{ .font_id = font_weight.semibold, .font_size = font.title, .letter_spacing = 3, .text_color = colors.text_primary };
 }
 
 pub fn headingText() clay.TextElementConfig {
-    return .{ .font_id = font_weight.semibold, .font_size = font.heading, .text_color = colors.text_primary };
+    return .{ .font_id = font_weight.semibold, .font_size = font.heading, .letter_spacing = 2, .text_color = colors.text_primary };
 }
 
 pub fn bodyText() clay.TextElementConfig {
@@ -85,7 +91,7 @@ pub fn bodyText() clay.TextElementConfig {
 
 /// SemiBold body-size text for button labels.
 pub fn labelText() clay.TextElementConfig {
-    return .{ .font_id = font_weight.semibold, .font_size = font.body, .text_color = colors.text_primary };
+    return .{ .font_id = font_weight.semibold, .font_size = font.body, .letter_spacing = 1, .text_color = colors.text_primary };
 }
 
 pub fn mutedText() clay.TextElementConfig {
@@ -96,12 +102,12 @@ pub fn coloredText(size: u16, color: clay.Color) clay.TextElementConfig {
     return .{ .font_size = size, .text_color = color };
 }
 
-/// SemiBold colored text (headlines, title logo).
+/// SemiBold colored text with wider architectural tracking on headers and title logos.
 pub fn strongText(size: u16, color: clay.Color) clay.TextElementConfig {
     return .{
         .font_id = font_weight.semibold,
         .font_size = size,
-        .letter_spacing = if (size >= font.title) 2 else 0,
+        .letter_spacing = if (size >= font.title) 3 else if (size >= font.heading) 2 else 1,
         .text_color = color,
     };
 }

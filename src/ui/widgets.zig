@@ -211,7 +211,7 @@ pub fn statBadge(label: []const u8, value: []const u8, value_color: clay.Color) 
     });
     defer clay.close();
 
-    clay.text(label, theme.mutedText());
+    clay.text(label, theme.strongText(theme.font.small, colors.text_muted));
     clay.text(value, theme.strongText(theme.font.body, value_color));
 }
 
@@ -238,7 +238,7 @@ pub fn powerBar(ui: *UiShell, ratio: f32) void {
     });
     defer clay.close();
 
-    clay.textStatic("PWR", theme.mutedText());
+    clay.textStatic("PWR", theme.strongText(theme.font.small, colors.text_muted));
 
     // Bar track
     {
@@ -247,20 +247,21 @@ pub fn powerBar(ui: *UiShell, ratio: f32) void {
                 .sizing = clay.Sizing.fixed(track_w, 12),
                 .child_alignment = .{ .x = .left, .y = .center },
             },
-            .background_color = colors.bar_bg,
-            .corner_radius = clay.CornerRadius.all(4),
+            .background_color = colors.perf_graph_bg,
+            .corner_radius = clay.CornerRadius.all(radius.sm),
+            .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
         });
         defer clay.close();
 
         clay.openAuto(.{
-            .layout = .{ .sizing = clay.Sizing.fixed(fill_w, 12) },
+            .layout = .{ .sizing = clay.Sizing.fixed(fill_w, 10) },
             .background_color = colors.accent_gold,
-            .corner_radius = clay.CornerRadius.all(4),
+            .corner_radius = clay.CornerRadius.all(radius.sm),
         });
         defer clay.close();
     }
 
-    clay.text(ui.fmt("{d}%", .{pct}), theme.coloredText(theme.font.small, colors.accent_gold));
+    clay.text(ui.fmt("{d}%", .{pct}), theme.strongText(theme.font.small, colors.accent_gold));
 }
 
 /// Interactive two-column row for the Controls screen. Returns `true` when clicked or
@@ -587,7 +588,7 @@ pub fn openFloatingWindow(ui: *UiShell, state: *FloatingWindowState, opts: Float
                 .bottom_right = 0,
             },
             .border = .{
-                .color = colors.border_subtle,
+                .color = colors.border_accent,
                 .width = .{ .bottom = 1 },
             },
         });
@@ -597,7 +598,7 @@ pub fn openFloatingWindow(ui: *UiShell, state: *FloatingWindowState, opts: Float
             clay.openAuto(.{
                 .layout = .{ .sizing = clay.Sizing.fixed(7, 7) },
                 .background_color = opts.accent,
-                .corner_radius = clay.CornerRadius.all(4),
+                .corner_radius = clay.CornerRadius.all(radius.sm),
             });
             defer clay.close();
         }
@@ -618,7 +619,11 @@ pub fn openFloatingWindow(ui: *UiShell, state: *FloatingWindowState, opts: Float
                     .child_alignment = .{ .x = .center, .y = .center },
                 },
                 .background_color = if (close_it.hovered) colors.danger else colors.transparent,
-                .corner_radius = clay.CornerRadius.all(4),
+                .corner_radius = clay.CornerRadius.all(radius.sm),
+                .border = .{
+                    .color = if (close_it.hovered) colors.accent_coral else colors.border_subtle,
+                    .width = clay.BorderWidth.outside(1),
+                },
             });
             defer clay.close();
 

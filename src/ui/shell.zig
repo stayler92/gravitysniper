@@ -110,7 +110,7 @@ pub const UiCustomPayload = union(enum) {
     slider: struct {
         ratio: f32 = 0.0,
         default_ratio: f32 = 0.5,
-        accent: clay.Color = .{ .r = 92, .g = 222, .b = 255, .a = 255 },
+        accent: clay.Color = .{ .r = 0, .g = 232, .b = 255, .a = 255 },
         hovered: bool = false,
         dragging: bool = false,
     },

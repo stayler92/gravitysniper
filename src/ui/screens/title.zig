@@ -49,7 +49,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
                             .sprite = .{
                                 .id = .title_emblem,
                                 .anim_time = view.ui_time,
-                                .tint = zrend.Color.rgb(92, 222, 255),
+                                .tint = zrend.Color.rgb(0, 232, 255),
                             },
                         }),
                     },

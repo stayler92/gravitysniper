@@ -120,7 +120,7 @@ pub fn drawClayCommands(
                         try drawPerfGraph(batch, rect, toColor(data.background_color), toCornerRadiusScaled(data.corner_radius, s), pg.metrics, pg.ceiling_ms, s);
                     },
                     .perf_phase_bar => |pb| {
-                        try drawPerfPhaseBar(batch, rect, toColor(data.background_color), toCornerRadiusScaled(data.corner_radius, s), pb.sim_ms, pb.vfx_ms, pb.ui_ms, pb.render_ms);
+                        try drawPerfPhaseBar(batch, rect, toColor(data.background_color), toCornerRadiusScaled(data.corner_radius, s), pb.sim_ms, pb.vfx_ms, pb.ui_ms, pb.render_ms, s);
                     },
                     .slider => |sl| {
                         try drawSlider(batch, rect, sl.ratio, sl.default_ratio, toColor(sl.accent), sl.hovered, sl.dragging, s);
@@ -170,21 +170,23 @@ fn drawPerfGraph(
     const thin_line = @max(@as(f32, 1.0), 1.0 * ui_scale);
     const curve_line = @max(@as(f32, 1.5), 1.5 * ui_scale);
 
-    // Subtle horizontal grid lines (25%, 50%, 75%)
-    const grid_col = Color.rgba(56, 84, 138, 70);
+    // Subtle Tron oscilloscope grid lines (horizontal 25%/50%/75% + vertical quarter divisions)
+    const grid_col = Color.rgba(0, 174, 224, 52);
     inline for ([_]f32{ 0.25, 0.5, 0.75 }) |frac| {
         const gy = inner.y + inner.height * frac;
         try batch.drawLine(.{ .x = inner.x, .y = gy }, .{ .x = inner.x + inner.width, .y = gy }, thin_line, grid_col);
+        const gx = inner.x + inner.width * frac;
+        try batch.drawLine(.{ .x = gx, .y = inner.y }, .{ .x = gx, .y = inner.y + inner.height }, thin_line, grid_col.mulAlpha(0.65));
     }
 
-    // 60 FPS (16.67 ms) reference line when it falls visibly inside the chart range.
+    // 60 FPS (16.67 ms) reference line in neon emerald when inside chart range.
     if (ceil > 17.5) {
         const y60 = inner.y + inner.height * (1.0 - (16.667 / ceil));
         try batch.drawLine(
             .{ .x = inner.x, .y = y60 },
             .{ .x = inner.x + inner.width, .y = y60 },
             thin_line,
-            Color.rgba(86, 246, 164, 110),
+            Color.rgba(25, 255, 155, 130),
         );
     }
 
@@ -198,6 +200,7 @@ fn drawPerfGraph(
 
     var prev_x: f32 = 0.0;
     var prev_y: f32 = 0.0;
+    var last_col: Color = toColor(ui_theme.colors.accent_cyan);
 
     for (0..count) |i| {
         const sample = metrics.sampleAt(i);
@@ -214,8 +217,9 @@ fn drawPerfGraph(
             .warn => toColor(ui_theme.colors.accent_gold),
             .slow => toColor(ui_theme.colors.accent_coral),
         };
+        last_col = base_col;
 
-        const fill_col: Color = .{ .r = base_col.r, .g = base_col.g, .b = base_col.b, .a = 64 };
+        const fill_col: Color = .{ .r = base_col.r, .g = base_col.g, .b = base_col.b, .a = 48 };
         try batch.drawRect(.{ .x = bx, .y = top_y, .width = bar_w, .height = bar_h }, fill_col);
 
         // Overlay active CPU work height at the bottom so CPU time vs VSync wait is visible.
@@ -225,7 +229,7 @@ fn drawPerfGraph(
             const cpu_h = @max(1.0, norm_cpu * inner.height);
             try batch.drawRect(
                 .{ .x = bx, .y = inner.y + inner.height - cpu_h, .width = bar_w, .height = cpu_h },
-                Color.rgba(92, 222, 255, 130),
+                Color.rgba(0, 232, 255, 138),
             );
         }
 
@@ -236,6 +240,10 @@ fn drawPerfGraph(
         prev_x = cx;
         prev_y = top_y;
     }
+
+    // Crisp glowing telemetry head diamond on the latest oscilloscope sample.
+    try batch.drawCircle(.{ .x = prev_x, .y = prev_y }, 2.6 * ui_scale, last_col, 4);
+    try batch.drawCircle(.{ .x = prev_x, .y = prev_y }, 1.3 * ui_scale, toColor(ui_theme.colors.text_primary), 4);
 }
 
 fn drawPerfPhaseBar(
@@ -247,6 +255,7 @@ fn drawPerfPhaseBar(
     vfx_ms: f32,
     ui_ms: f32,
     render_ms: f32,
+    ui_scale: f32,
 ) !void {
     if (rect.width <= 1.0 or rect.height <= 1.0) return;
 
@@ -271,8 +280,10 @@ fn drawPerfPhaseBar(
         .{ .ms = render_ms, .col = toColor(ui_theme.colors.perf_render) },
     };
 
+    const div_w = @max(@as(f32, 1.0), 1.0 * ui_scale);
     var cursor_x = rect.x;
     const right_edge = rect.x + rect.width;
+    var emitted: usize = 0;
     for (segments, 0..) |seg, idx| {
         if (seg.ms <= 0.0001) continue;
         const w = if (idx == segments.len - 1)
@@ -280,8 +291,16 @@ fn drawPerfPhaseBar(
         else
             @min(right_edge - cursor_x, rect.width * (seg.ms / total));
         if (w > 0.0) {
-            try batch.drawRect(.{ .x = cursor_x, .y = rect.y, .width = w, .height = rect.height }, seg.col);
+            if (emitted > 0) {
+                try batch.drawRect(.{ .x = cursor_x, .y = rect.y, .width = div_w, .height = rect.height }, bg_color);
+            }
+            const seg_x = if (emitted > 0) cursor_x + div_w else cursor_x;
+            const seg_w = @max(0.0, w - (if (emitted > 0) div_w else 0.0));
+            if (seg_w > 0.0) {
+                try batch.drawRect(.{ .x = seg_x, .y = rect.y, .width = seg_w, .height = rect.height }, seg.col);
+            }
             cursor_x += w;
+            emitted += 1;
         }
     }
 }
@@ -306,28 +325,34 @@ fn drawSlider(
     const cy = rect.y + rect.height * 0.5;
     const track_y = cy - track_h * 0.5;
     const track_rect: Rect = .{ .x = track_x, .y = track_y, .width = track_w, .height = track_h };
-    const track_r = CornerRadius.uniform(3.0 * s);
 
-    // Base track + subtle border
-    try batch.drawRoundedRect(track_rect, track_r, toColor(ui_theme.colors.perf_graph_bg));
-    try batch.drawRoundedBorder(
+    // Sharp recessed ENCOM calibration rail + crisp neon border
+    try batch.drawRect(track_rect, toColor(ui_theme.colors.perf_graph_bg));
+    try batch.drawRectOutline(
         track_rect,
-        BorderWidth.uniform(1.0 * s),
-        track_r,
+        @max(@as(f32, 1.0), 1.0 * s),
         if (dragging or hovered) toColor(ui_theme.colors.border_accent) else toColor(ui_theme.colors.border_subtle),
     );
 
-    // Default value tick mark
+    // Subtle quarter calibration graduation ticks along the rail
+    const grad_col = Color.rgba(0, 168, 224, 72);
+    inline for ([_]f32{ 0.25, 0.5, 0.75 }) |g_t| {
+        const gx = track_x + track_w * g_t;
+        try batch.drawLine(.{ .x = gx, .y = track_y - 2.0 * s }, .{ .x = gx, .y = track_y }, 1.0 * s, grad_col);
+        try batch.drawLine(.{ .x = gx, .y = track_y + track_h }, .{ .x = gx, .y = track_y + track_h + 2.0 * s }, 1.0 * s, grad_col);
+    }
+
+    // Default value reticle tick mark
     const def_t = std.math.clamp(default_ratio, 0.0, 1.0);
     const def_x = track_x + track_w * def_t;
     try batch.drawLine(
-        .{ .x = def_x, .y = track_y - 3.0 * s },
-        .{ .x = def_x, .y = track_y + track_h + 3.0 * s },
-        1.25 * s,
-        Color.rgba(148, 168, 204, 120),
+        .{ .x = def_x, .y = track_y - 3.5 * s },
+        .{ .x = def_x, .y = track_y + track_h + 3.5 * s },
+        1.4 * s,
+        Color.rgba(234, 250, 255, 135),
     );
 
-    // Active filled portion
+    // Active neon calibration bar fill + razor top highlight
     const t = std.math.clamp(ratio, 0.0, 1.0);
     const knob_x = track_x + track_w * t;
     const fill_w = knob_x - track_x;
@@ -336,31 +361,32 @@ fn drawSlider(
             .r = accent.r,
             .g = accent.g,
             .b = accent.b,
-            .a = if (dragging) 255 else if (hovered) 235 else 210,
+            .a = if (dragging) 255 else if (hovered) 240 else 215,
         };
-        try batch.drawRoundedRect(
-            .{ .x = track_x, .y = track_y, .width = fill_w, .height = track_h },
-            track_r,
-            fill_col,
+        try batch.drawRect(.{ .x = track_x, .y = track_y, .width = fill_w, .height = track_h }, fill_col);
+        try batch.drawRect(
+            .{ .x = track_x, .y = track_y, .width = fill_w, .height = @max(@as(f32, 1.0), 1.5 * s) },
+            Color.rgba(234, 250, 255, if (dragging) 190 else 130),
         );
     }
 
-    // Hover/drag halo around thumb
+    // Hover/drag geometric diamond aura around calibration cursor
     if (dragging or hovered) {
-        const halo_r: f32 = (if (dragging) @as(f32, 10.5) else @as(f32, 9.0)) * s;
-        const halo_a: u8 = if (dragging) 85 else 50;
+        const halo_r: f32 = (if (dragging) @as(f32, 11.0) else @as(f32, 9.5)) * s;
+        const halo_a: u8 = if (dragging) 95 else 55;
         try batch.drawCircle(
             .{ .x = knob_x, .y = cy },
             halo_r,
             .{ .r = accent.r, .g = accent.g, .b = accent.b, .a = halo_a },
-            20,
+            4,
         );
     }
 
-    // Crisp circular thumb knob
-    const knob_r: f32 = (if (dragging) @as(f32, 6.5) else @as(f32, 6.0)) * s;
-    try batch.drawCircle(.{ .x = knob_x, .y = cy }, knob_r, toColor(ui_theme.colors.text_primary), 20);
-    try batch.drawRing(.{ .x = knob_x, .y = cy }, knob_r - 1.5 * s, knob_r + 0.5 * s, 0.0, std.math.tau, 20, accent);
+    // Precision geometric diamond calibration cursor (obsidian core + glowing neon frame + white core pip)
+    const knob_r: f32 = (if (dragging) @as(f32, 7.2) else @as(f32, 6.4)) * s;
+    try batch.drawCircle(.{ .x = knob_x, .y = cy }, knob_r, accent, 4);
+    try batch.drawCircle(.{ .x = knob_x, .y = cy }, knob_r * 0.62, toColor(ui_theme.colors.perf_graph_bg), 4);
+    try batch.drawCircle(.{ .x = knob_x, .y = cy }, knob_r * 0.34, toColor(ui_theme.colors.text_primary), 4);
 }
 
 /// Comptime-typed Clay UI render pass parameterized by `FrameCtx` and `Schema`.

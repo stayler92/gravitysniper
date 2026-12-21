@@ -26,6 +26,9 @@ const types = gravity_sniper.types;
 const sim_log = gravity_sniper.log;
 
 pub const DEFAULT_BLACK_HOLE_SHADER_PATH = "assets/shaders/black_hole.fs";
+pub const DEFAULT_BLOOM_EXTRACT_SHADER_PATH = "assets/shaders/bloom_extract.fs";
+pub const DEFAULT_BLOOM_BLUR_SHADER_PATH = "assets/shaders/bloom_blur.fs";
+pub const DEFAULT_PRESENT_SHADER_PATH = "assets/shaders/present.fs";
 pub const readFileZ = debug_json.readFileZ;
 
 pub const InitOptions = struct {
@@ -148,21 +151,24 @@ pub fn DebugSession(comptime Backend: type) type {
             var proc_atlas = try game_render.ProceduralAtlas.init(allocator);
             errdefer proc_atlas.deinit(allocator);
 
-            const shader_src: zrend.ShaderSource = if (comptime is_graphical)
-                .{ .fragment_src = assets.black_hole_fs }
-            else
-                .{};
+            const shaders_init: game_render.GameRenderSchema.ShadersInit = if (comptime is_graphical) .{
+                .black_hole = .{ .fragment_src = assets.black_hole_fs },
+                .bloom_extract = .{ .fragment_src = assets.bloom_extract_fs },
+                .bloom_blur = .{ .fragment_src = assets.bloom_blur_fs },
+                .present = .{ .fragment_src = assets.present_fs },
+            } else game_render.headlessShaders();
 
             var pipeline = try PipelineType.init(allocator, &backend, .{
                 .initial_width = w,
                 .initial_height = h,
                 .atlases = .{ .vfx = proc_atlas.textureDesc() },
-                .shaders = .{ .black_hole = shader_src },
+                .shaders = shaders_init,
             }, .{
                 .sorted = .{ .initial_verts = 16384, .initial_indices = 32768, .initial_items = 4096 },
                 .ordered = .{ .initial_verts = 4096, .initial_indices = 8192, .initial_runs = 512 },
             });
             errdefer pipeline.deinit(&backend);
+            try game_render.resizeSceneTargets(&pipeline, &backend, w, h);
 
             var ui = try ui_shell.UiShell.init(
                 allocator,
@@ -1048,9 +1054,17 @@ pub fn DebugSession(comptime Backend: type) type {
             var ferr: []const u8 = "invalid field";
 
             const shader_id = (debug_json.optString(arena, root, "id", &ferr) catch return .{ .err = ferr }) orelse "black_hole";
-            if (!std.mem.eql(u8, shader_id, "black_hole")) {
-                return .{ .err = "unknown shader id (expected 'black_hole')" };
-            }
+            const default_path: []const u8 = if (std.mem.eql(u8, shader_id, "black_hole"))
+                DEFAULT_BLACK_HOLE_SHADER_PATH
+            else if (std.mem.eql(u8, shader_id, "bloom_extract"))
+                DEFAULT_BLOOM_EXTRACT_SHADER_PATH
+            else if (std.mem.eql(u8, shader_id, "bloom_blur"))
+                DEFAULT_BLOOM_BLUR_SHADER_PATH
+            else if (std.mem.eql(u8, shader_id, "present"))
+                DEFAULT_PRESENT_SHADER_PATH
+            else
+                return .{ .err = "unknown shader id (expected 'black_hole'|'bloom_extract'|'bloom_blur'|'present')" };
+
             const maybe_source = debug_json.optString(arena, root, "source", &ferr) catch return .{ .err = ferr };
             const maybe_path = debug_json.optString(arena, root, "path", &ferr) catch return .{ .err = ferr };
             if (maybe_source != null and maybe_path != null) {
@@ -1061,13 +1075,22 @@ pub fn DebugSession(comptime Backend: type) type {
             const src_z: [:0]const u8 = if (maybe_source) |inline_src|
                 debug_json.dupeZ(arena, inline_src) catch return .{ .err = "out of memory" }
             else blk: {
-                const file_path = maybe_path orelse DEFAULT_BLACK_HOLE_SHADER_PATH;
+                const file_path = maybe_path orelse default_path;
                 origin = file_path;
                 break :blk debug_json.readFileZ(self.io, arena, file_path) catch
                     return .{ .err = "failed to read shader source file" };
             };
 
-            self.pipeline.reloadShader(&self.backend, .black_hole, .{ .fragment_src = src_z }) catch {
+            const reload_res = if (std.mem.eql(u8, shader_id, "black_hole"))
+                self.pipeline.reloadShader(&self.backend, .black_hole, .{ .fragment_src = src_z })
+            else if (std.mem.eql(u8, shader_id, "bloom_extract"))
+                self.pipeline.reloadShader(&self.backend, .bloom_extract, .{ .fragment_src = src_z })
+            else if (std.mem.eql(u8, shader_id, "bloom_blur"))
+                self.pipeline.reloadShader(&self.backend, .bloom_blur, .{ .fragment_src = src_z })
+            else
+                self.pipeline.reloadShader(&self.backend, .present, .{ .fragment_src = src_z });
+
+            reload_res catch {
                 return .{ .err = "shader compilation failed; previous shader preserved" };
             };
 
@@ -1337,7 +1360,7 @@ test "DebugSession(NullBackend) - ui_event, ui_input, and inspect(snapshot|ui|re
         defer p.deinit();
         const robj = p.value.object.get("render").?.object;
         try testing.expectEqualStrings("headless", robj.get("backend").?.string);
-        try testing.expectEqual(@as(i64, 4), robj.get("stats").?.object.get("pass_count").?.integer);
+        try testing.expectEqual(@as(i64, game_render.PIPELINE_PASS_COUNT), robj.get("stats").?.object.get("pass_count").?.integer);
         try testing.expectEqual(@as(i64, 0), robj.get("invalid_handle_uses").?.integer);
         try testing.expectEqual(@as(i64, 0), robj.get("unbalanced_scissor_passes").?.integer);
     }

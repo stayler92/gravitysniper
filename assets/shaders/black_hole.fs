@@ -21,35 +21,12 @@ mat2 rot2(float a) {
     return mat2(c, -s, s, c);
 }
 
-float hash21(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-}
-
-float vnoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-
-    float a = hash21(i);
-    float b = hash21(i + vec2(1.0, 0.0));
-    float c = hash21(i + vec2(0.0, 1.0));
-    float d = hash21(i + vec2(1.0, 1.0));
-
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-float fbm(vec2 p) {
-    const mat2 octRot = mat2(0.80, 0.60, -0.60, 0.80);
-    float val = 0.0;
-    float amp = 0.54;
-    for (int i = 0; i < 3; i++) {
-        val += amp * vnoise(p);
-        p = octRot * p * 2.05 + vec2(11.3, 7.1);
-        amp *= 0.5;
-    }
-    return val;
+// Crisp segmented angular arc mask with clean anti-aliased gaps.
+float segmentedArc(float ang, float segCount, float duty, float spinOffset) {
+    float a = fract((ang + spinOffset) / TAU * segCount);
+    float edge = 0.045;
+    float inDuty = smoothstep(0.0, edge, a) * (1.0 - smoothstep(duty - edge, duty, a));
+    return inDuty;
 }
 
 void main() {
@@ -65,101 +42,115 @@ void main() {
 
     float spin = (seed >= 0.5) ? 1.0 : -1.0;
     float phase = fract(seed * 7.13) * TAU;
-    float t = u_time * (0.78 + strength * 0.56) + phase * 1.6;
+    float t = u_time * (0.85 + strength * 0.55) + phase * 1.4;
     float ang = atan(p.y, p.x);
 
     // ------------------------------------------------------------------
-    // 1. Differential Keplerian swirl (seam-free rotated Cartesian FBM)
+    // 1. Cybernetic vortex: precision concentric circuit rings & data arcs
     // ------------------------------------------------------------------
-    float rSafe = max(r, 0.16);
-    float innerTwist = spin * (t * 1.45 + 3.35 / (rSafe + 0.28));
-    vec2 qInner = rot2(innerTwist) * (p * (1.22 + 0.06 * sin(t * 0.7 + phase)));
-    float nInner = fbm(qInner * 1.7 + vec2(phase * 1.3, -t * 0.20));
+    float outsideMask = smoothstep(0.96, 1.03, r);
+    float outerFade = smoothstep(2.94, 1.85, r);
 
-    float outerTwist = spin * (t * 0.62 + 1.95 / (rSafe + 0.55));
-    vec2 qOuter = rot2(outerTwist) * p;
-    float nOuter = fbm(qOuter * 1.15 - vec2(t * 0.11, phase * 0.9));
+    // Inner segmented data rail (r ~ 1.26)
+    float rail1Dist = r - 1.26;
+    float rail1Line = exp(-(rail1Dist * rail1Dist) / 0.0022);
+    float rail1Segs = segmentedArc(ang, 6.0, 0.72, -spin * t * 1.65 + phase);
 
-    // Periodic logarithmic spiral arms (integer angular harmonics -> zero seam).
-    float logR = log(max(r, 0.22));
-    float spiral2 = 0.5 + 0.5 * cos(2.0 * ang - spin * (4.8 * logR - t * 2.15) + phase);
-    float spiral3 = 0.5 + 0.5 * cos(3.0 * ang - spin * (6.4 * logR - t * 2.90) + phase * 1.7);
+    // Mid counter-rotating precision circuit rail (r ~ 1.62)
+    float rail2Dist = r - 1.62;
+    float rail2Line = exp(-(rail2Dist * rail2Dist) / 0.0026);
+    float rail2Segs = segmentedArc(ang, 4.0, 0.64, spin * t * 1.15 - phase * 0.7);
 
-    float filaments = mix(nInner, nOuter, smoothstep(1.08, 2.35, r));
-    float wisps = smoothstep(0.20, 0.84, filaments * 0.68 + spiral2 * 0.26 + spiral3 * 0.15);
+    // Outer containment calibration ring (r ~ 2.08)
+    float rail3Dist = r - 2.08;
+    float rail3Line = exp(-(rail3Dist * rail3Dist) / 0.0032);
+    float rail3Segs = segmentedArc(ang, 8.0, 0.44, -spin * t * 0.62 + phase * 1.3);
 
-    // Subtle rotating Doppler brightening for 3D relativistic depth.
-    float doppler = 0.80 + 0.26 * cos(ang - spin * t * 0.48 + phase);
+    // Fine 24-tick radial reticle band between r = 1.38 and r = 1.50
+    float tickBand = smoothstep(1.36, 1.39, r) * (1.0 - smoothstep(1.48, 1.52, r));
+    float tickWave = pow(max(0.0, cos(24.0 * (ang + spin * t * 0.25))), 14.0);
+    float radialTicks = tickBand * tickWave;
 
-    // ------------------------------------------------------------------
-    // 2. Radial accretion disk & outer gravitational corona
-    // ------------------------------------------------------------------
-    float outsideMask = smoothstep(0.955, 1.055, r);
-    float outerEdgeFade = smoothstep(2.92, 1.92, r);
-    float radialDecay = exp(-max(r - 1.0, 0.0) * (1.58 - strength * 0.28));
+    // Clean logarithmic energy conduit spirals (integer angular harmonics -> zero seam)
+    float logR = log(max(r, 0.25));
+    float spiralA = pow(0.5 + 0.5 * cos(3.0 * ang - spin * (7.2 * logR - t * 2.6) + phase), 5.0);
+    float spiralB = pow(0.5 + 0.5 * cos(5.0 * ang - spin * (9.5 * logR - t * 3.4) - phase), 6.0);
+    float spiralDecay = outsideMask * exp(-max(r - 1.0, 0.0) * (1.65 - strength * 0.25)) * outerFade;
+    float spiralArcs = (spiralA * 0.68 + spiralB * 0.36) * spiralDecay;
 
-    float diskDensity = outsideMask * radialDecay * outerEdgeFade * (0.34 + 0.86 * wisps) * doppler;
-    float corona = outsideMask * exp(-max(r - 1.0, 0.0) * (2.25 - strength * 0.35)) * outerEdgeFade;
+    // Smooth atmospheric CLU crimson-orange corona around the singularity
+    float corona = outsideMask * exp(-max(r - 1.0, 0.0) * (2.05 - strength * 0.35)) * outerFade;
 
-    // ------------------------------------------------------------------
-    // 3. Razor-sharp cyan-white photon sphere hugging exact r = 1.0
-    // ------------------------------------------------------------------
-    float pulse = 0.94 + 0.06 * sin(t * 3.1 + phase);
-    float ringDist = r - 1.01;
-    float photonCore = exp(-(ringDist * ringDist) / (0.0028 + strength * 0.0014));
-    float photonHalo = exp(-(ringDist * ringDist) / (0.022 + strength * 0.010));
-    float rimSpark = 0.78
-        + 0.20 * cos(4.0 * ang - spin * t * 4.2 + phase)
-        + 0.12 * cos(7.0 * ang - spin * t * 6.5 + nInner * 3.8);
-    float photon = (photonCore * 1.18 + photonHalo * 0.40) * rimSpark * pulse;
+    float ringsCombined =
+        rail1Line * (0.20 + 0.85 * rail1Segs) * 0.95 +
+        rail2Line * (0.14 + 0.80 * rail2Segs) * 0.78 +
+        rail3Line * (0.08 + 0.72 * rail3Segs) * 0.56 +
+        radialTicks * 0.45;
 
     // ------------------------------------------------------------------
-    // 4. Deep space violet/indigo & cyan-white palette
+    // 2. Razor-sharp segmented photon ring hugging exact r = 1.0
     // ------------------------------------------------------------------
-    vec3 colOuterIndigo = vec3(0.17, 0.14, 0.56);
-    vec3 colMidViolet   = mix(vec3(0.45, 0.30, 0.96), vec3(0.68, 0.28, 1.00), strength);
-    vec3 colHotOrchid   = mix(vec3(0.58, 0.50, 1.00), vec3(0.86, 0.45, 1.00), strength);
-    vec3 colPhotonCyan  = vec3(0.54, 0.92, 1.00);
-    vec3 colPhotonWhite = vec3(0.93, 0.98, 1.00);
-
-    float radialT = clamp((r - 1.0) / 1.55, 0.0, 1.0);
-    vec3 diskCol = mix(colHotOrchid, colMidViolet, smoothstep(0.0, 0.45, radialT));
-    diskCol = mix(diskCol, colOuterIndigo, smoothstep(0.35, 1.0, radialT));
-
-    float innerHeat = exp(-max(r - 1.0, 0.0) * 3.4) * wisps;
-    diskCol = mix(diskCol, colPhotonCyan, clamp(innerHeat * 0.68, 0.0, 0.78));
-
-    vec3 photonCol = mix(colMidViolet, colPhotonCyan, smoothstep(0.12, 0.62, photon));
-    photonCol = mix(photonCol, colPhotonWhite, smoothstep(0.55, 1.15, photon));
+    float pulse = 0.94 + 0.06 * sin(t * 3.8 + phase);
+    float ringDist = r - 1.015;
+    float photonCore = exp(-(ringDist * ringDist) / (0.0018 + strength * 0.0008));
+    float photonHalo = exp(-(ringDist * ringDist) / (0.018 + strength * 0.008));
+    float rimSegments = 0.72 + 0.28 * segmentedArc(ang, 12.0, 0.78, -spin * t * 2.8 + phase);
+    float photon = (photonCore * 1.32 + photonHalo * 0.42) * rimSegments * pulse;
 
     // ------------------------------------------------------------------
-    // 5. Pitch-black event horizon void + moving-well amber core beacon
+    // 3. Tron CLU Orange-Red hazard palette (#FF4D00 -> white-hot amber)
     // ------------------------------------------------------------------
-    float coreMask = 1.0 - smoothstep(0.955, 1.015, r);
-    float abyssNoise = fbm(rot2(spin * t * 0.45) * p * 2.3 + vec2(phase));
-    vec3 voidCol = vec3(0.012, 0.010, 0.028)
-        + vec3(0.032, 0.016, 0.072) * (1.0 - smoothstep(0.0, 0.85, r)) * abyssNoise;
+    vec3 colDeepCrimson = vec3(0.54, 0.06, 0.02);
+    vec3 colCluOrange   = mix(vec3(1.00, 0.26, 0.04), vec3(1.00, 0.38, 0.06), strength);
+    vec3 colHotAmber    = vec3(1.00, 0.64, 0.22);
+    vec3 colWhiteHot    = vec3(1.00, 0.94, 0.84);
+
+    float radialT = clamp((r - 1.0) / 1.6, 0.0, 1.0);
+    vec3 arcCol = mix(colHotAmber, colCluOrange, smoothstep(0.0, 0.42, radialT));
+    arcCol = mix(arcCol, colDeepCrimson, smoothstep(0.55, 1.0, radialT));
+
+    vec3 photonCol = mix(colCluOrange, colHotAmber, smoothstep(0.18, 0.65, photon));
+    photonCol = mix(photonCol, colWhiteHot, smoothstep(0.65, 1.25, photon));
+
+    // ------------------------------------------------------------------
+    // 4. Pitch-black event horizon void + sharp geometric moving-well reticle
+    // ------------------------------------------------------------------
+    float coreMask = 1.0 - smoothstep(0.96, 1.01, r);
+
+    // Subtle dark obsidian interior grid-ring shimmer (nearly pitch black)
+    float innerRing1 = exp(-pow(r - 0.68, 2.0) / 0.0012) * 0.14;
+    float innerRing2 = exp(-pow(r - 0.42, 2.0) / 0.0010) * 0.10;
+    vec3 voidCol = vec3(0.006, 0.009, 0.018)
+        + colCluOrange * (innerRing1 + innerRing2);
 
     vec3 movingGlow = vec3(0.0);
     if (isMoving > 0.5) {
-        float mPulse = 0.88 + 0.12 * sin(u_time * 4.6 + phase);
-        float mDot = exp(-(r * r) / 0.030) * mPulse;
-        float mRingDist = r - 0.36;
-        float mArcs = 0.5 + 0.5 * cos(2.0 * (ang - spin * u_time * 1.9) + phase);
-        float mRing = exp(-(mRingDist * mRingDist) / 0.0022) * (0.42 + 0.58 * smoothstep(0.25, 0.85, mArcs));
-        vec3 amber = vec3(1.00, 0.77, 0.36);
-        vec3 amberHot = vec3(1.00, 0.94, 0.78);
-        movingGlow = mix(amber, amberHot, clamp(mDot * 0.8, 0.0, 1.0)) * (mDot * 0.95 + mRing * 0.75);
+        // Rotating crisp geometric diamond + crosshair reticle inside core
+        float mPulse = 0.88 + 0.12 * sin(u_time * 5.2 + phase);
+        vec2 mp = rot2(spin * u_time * 1.4 + phase) * p;
+        float diamondD = abs(mp.x) + abs(mp.y);
+        float diamondRing = exp(-pow(diamondD - 0.42, 2.0) / 0.0018);
+        float centerDiamond = 1.0 - smoothstep(0.08, 0.14, diamondD);
+
+        // 4 razor crosshair ticks on rotated axes
+        float axisTick = (smoothstep(0.18, 0.22, abs(mp.x)) * (1.0 - smoothstep(0.52, 0.56, abs(mp.x))) * exp(-pow(mp.y, 2.0) / 0.0014))
+            + (smoothstep(0.18, 0.22, abs(mp.y)) * (1.0 - smoothstep(0.52, 0.56, abs(mp.y))) * exp(-pow(mp.x, 2.0) / 0.0014));
+
+        vec3 indicatorCol = vec3(1.00, 0.78, 0.28);
+        vec3 indicatorHot = vec3(1.00, 0.96, 0.85);
+        float mVal = (diamondRing * 1.15 + centerDiamond * 0.95 + axisTick * 0.85) * mPulse;
+        movingGlow = mix(indicatorCol, indicatorHot, clamp(centerDiamond + diamondRing * 0.4, 0.0, 1.0)) * mVal;
     }
 
     // ------------------------------------------------------------------
-    // 6. Clean alpha compositing over the warped gravity grid
+    // 5. Crisp compositing over the warped Tron Grid
     // ------------------------------------------------------------------
-    vec3 outerEmission = diskCol * (diskDensity * 1.25)
-        + colOuterIndigo * (corona * 0.48)
-        + photonCol * (photon * 1.12);
-    float outerAlpha = clamp(diskDensity * 0.92 + corona * 0.42 + photon * 0.95, 0.0, 1.0);
+    vec3 outerEmission = arcCol * (ringsCombined * 1.15 + spiralArcs * 0.95)
+        + colDeepCrimson * (corona * 0.55)
+        + colCluOrange * (corona * 0.28)
+        + photonCol * (photon * 1.18);
 
+    float outerAlpha = clamp(ringsCombined * 0.92 + spiralArcs * 0.78 + corona * 0.46 + photon * 0.96, 0.0, 1.0);
     float alpha = clamp(max(coreMask, outerAlpha), 0.0, 1.0);
     if (alpha < 0.003) discard;
 
@@ -167,7 +158,7 @@ void main() {
     vec3 coreRgb = voidCol + movingGlow;
 
     vec3 col = mix(outerRgb, coreRgb, coreMask);
-    col += photonCol * photon * (0.52 + 0.48 * coreMask);
+    col += photonCol * photon * (0.50 + 0.50 * coreMask);
     col = clamp(col, 0.0, 1.0);
 
     finalColor = vec4(col * fragColor.rgb, alpha * fragColor.a);

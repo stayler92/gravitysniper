@@ -56,7 +56,7 @@ fn buildTopBar(ui: *UiShell, view: UiView) void {
         },
         .background_color = colors.bar_bg,
         .border = .{
-            .color = colors.border_subtle,
+            .color = colors.border_accent,
             .width = .{ .bottom = 1 },
         },
     });
@@ -117,7 +117,7 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
         },
         .background_color = colors.bar_bg,
         .border = .{
-            .color = colors.border_subtle,
+            .color = colors.border_accent,
             .width = .{ .top = 1 },
         },
         .floating = .{

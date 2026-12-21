@@ -201,12 +201,18 @@ pub fn main(init: std.process.Init) !void {
         .initial_width = init_scene_res.width,
         .initial_height = init_scene_res.height,
         .atlases = .{ .vfx = proc_atlas.textureDesc() },
-        .shaders = .{ .black_hole = .{ .fragment_src = assets.black_hole_fs } },
+        .shaders = .{
+            .black_hole = .{ .fragment_src = assets.black_hole_fs },
+            .bloom_extract = .{ .fragment_src = assets.bloom_extract_fs },
+            .bloom_blur = .{ .fragment_src = assets.bloom_blur_fs },
+            .present = .{ .fragment_src = assets.present_fs },
+        },
     }, .{
         .sorted = .{ .initial_verts = 16384, .initial_indices = 32768, .initial_items = 4096 },
         .ordered = .{ .initial_verts = 4096, .initial_indices = 8192, .initial_runs = 512 },
     });
     defer pipeline.deinit(&backend);
+    try game_render.resizeSceneTargets(&pipeline, &backend, init_scene_res.width, init_scene_res.height);
 
     var ui = try UiShell.init(
         gpa,
@@ -354,7 +360,7 @@ pub fn main(init: std.process.Init) !void {
         }
         const t_ui_end = rl.GetTime();
 
-        // 5. Resize dynamic offscreen `.scene` target and execute the 4-pass zrend pipeline.
+        // 5. Resize dynamic offscreen `.scene` + bloom targets and execute the zrend pipeline.
         try game_render.renderGameFrame(&pipeline, &backend, .{
             .surface_width = surf_w,
             .surface_height = surf_h,

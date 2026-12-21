@@ -1,9 +1,10 @@
-//! Pure-Zig warped spacetime grid projection and depth shading math.
-//! Supports both attractive Black Holes (`mass > 0`: inward pinch & funnel sink)
-//! and repulsive White Holes (`mass < 0`: outward push & luminous dome elevation).
+//! Pure-Zig warped spacetime grid projection and Tron thermal/energy depth shading math.
+//! Supports both attractive Black Holes (`mass > 0`: inward pinch & CLU orange-red funnel sink)
+//! and repulsive White Holes (`mass < 0`: outward push & crystalline ice-cyan/white dome).
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
+const style = @import("style.zig");
 
 const types = gravity_sniper.types;
 const WellView = gravity_sniper.snapshot.WellView;
@@ -19,7 +20,7 @@ pub const GRID_SOFTENING_SQ: f32 = 3600.0; // 60^2 smooths funnel throats near w
 pub const GRID_MAX_SINK_DEPTH: f32 = 300.0;
 pub const GRID_DEPTH_KNEE: f32 = 0.72;
 pub const GRID_CAMERA_HEIGHT: f32 = 1350.0;
-pub const GRID_COLOR_REF_DEPTH: f32 = 220.0;
+pub const GRID_COLOR_REF_DEPTH: f32 = 210.0;
 pub const GRID_MAX_PINCH_FRAC: f32 = 0.36;
 pub const GRID_PINCH_KNEE: f32 = 0.90;
 
@@ -92,38 +93,46 @@ pub fn projectGridVertex(p: WorldPos, wells: []const WellView, params: types.Gra
     };
 }
 
-/// Signed depth-level color ramp:
-/// - Flat space (`depth == 0`): calm dim navy
-/// - Black Hole funnels (`depth > 0`): cool steel-blue -> electric indigo -> luminous violet
-/// - White Hole domes (`depth < 0`): frosty teal -> bright cyan -> radiant pearl-gold
-pub fn gridDepthColor(depth: f32) Color {
-    const flat_col = Color.rgba(22, 32, 58, 135);
-    if (depth < 0.0) {
-        const mild_wh = Color.rgba(52, 152, 186, 175);
-        const mid_wh = Color.rgba(104, 224, 245, 215);
-        const peak_wh = Color.rgba(220, 248, 255, 240);
-        const t = std.math.clamp((-depth) / GRID_COLOR_REF_DEPTH, 0.0, 1.0);
-        if (t < 0.35) {
-            return Color.lerp(flat_col, mild_wh, t / 0.35);
-        } else if (t < 0.70) {
-            return Color.lerp(mild_wh, mid_wh, (t - 0.35) / 0.35);
-        } else {
-            return Color.lerp(mid_wh, peak_wh, (t - 0.70) / 0.30);
-        }
-    }
+/// Signed Tron thermal/energy depth color ramp parameterized by `GridStyle` and major/minor tier:
+/// - Flat space (`depth == 0`): calm dim electric blue (brighter on major sector lines)
+/// - Black Hole funnels (`depth > 0`): electric blue -> deep crimson -> blazing CLU orange-red
+/// - White Hole domes (`depth < 0`): electric blue -> bright neon cyan -> crisp icy white
+pub fn gridDepthColorStyled(depth: f32, is_major: bool, gs: *const style.GridStyle) Color {
+    const flat_col = if (is_major) gs.flat_major else gs.flat_minor;
+    const alpha_scale: f32 = if (is_major) 1.0 else 0.78;
 
-    const mild_col = Color.rgba(48, 84, 168, 175);
-    const mid_col = Color.rgba(106, 92, 232, 210);
-    const deep_col = Color.rgba(168, 114, 255, 235);
+    if (depth < 0.0) {
+        const t = std.math.clamp((-depth) / GRID_COLOR_REF_DEPTH, 0.0, 1.0);
+        const col = if (t < 0.34)
+            Color.lerp(flat_col, gs.wh_mild, t / 0.34)
+        else if (t < 0.70)
+            Color.lerp(gs.wh_mild, gs.wh_mid, (t - 0.34) / 0.36)
+        else
+            Color.lerp(gs.wh_mid, gs.wh_peak, (t - 0.70) / 0.30);
+        return if (is_major) col else col.mulAlpha(alpha_scale + 0.22 * t);
+    }
 
     const t = std.math.clamp(depth / GRID_COLOR_REF_DEPTH, 0.0, 1.0);
-    if (t < 0.35) {
-        return Color.lerp(flat_col, mild_col, t / 0.35);
-    } else if (t < 0.70) {
-        return Color.lerp(mild_col, mid_col, (t - 0.35) / 0.35);
-    } else {
-        return Color.lerp(mid_col, deep_col, (t - 0.70) / 0.30);
-    }
+    const col = if (t < 0.34)
+        Color.lerp(flat_col, gs.bh_mild, t / 0.34)
+    else if (t < 0.70)
+        Color.lerp(gs.bh_mild, gs.bh_mid, (t - 0.34) / 0.36)
+    else
+        Color.lerp(gs.bh_mid, gs.bh_deep, (t - 0.70) / 0.30);
+    return if (is_major) col else col.mulAlpha(alpha_scale + 0.22 * t);
+}
+
+/// Default Tron major-line depth color helper.
+pub fn gridDepthColor(depth: f32) Color {
+    return gridDepthColorStyled(depth, true, &style.tron.grid);
+}
+
+/// Luminous intersection node color at major Tron grid crossings.
+pub fn gridNodeColor(depth: f32, gs: *const style.GridStyle) Color {
+    const abs_t = std.math.clamp(@abs(depth) / GRID_COLOR_REF_DEPTH, 0.0, 1.0);
+    if (abs_t <= 0.02) return gs.flat_node;
+    const base = gridDepthColorStyled(depth, true, gs);
+    return Color.lerp(gs.flat_node, base, std.math.clamp(abs_t * 1.15, 0.0, 1.0));
 }
 
 fn worldDist(a: WorldPos, b: WorldPos) f32 {
@@ -164,4 +173,18 @@ test "projectGridVertex - black holes sink inward while white holes dome outward
     const classic_bh = projectGridVertex(p, &bh, types.GravityParams.classic);
     try testing.expect(hyper_bh.depth > bh_sample.depth);
     try testing.expect(classic_bh.depth < bh_sample.depth);
+}
+
+test "gridDepthColorStyled distinguishes major/minor hierarchy and BH orange-red vs WH icy-white polarity" {
+    const gs = &style.tron.grid;
+    const flat_minor = gridDepthColorStyled(0.0, false, gs);
+    const flat_major = gridDepthColorStyled(0.0, true, gs);
+    try testing.expect(flat_major.b > flat_minor.b);
+    try testing.expect(flat_major.a > flat_minor.a);
+
+    const bh_deep = gridDepthColorStyled(220.0, true, gs);
+    const wh_peak = gridDepthColorStyled(-220.0, true, gs);
+    // Black hole funnel runs hot CLU orange-red (R dominant); white hole dome runs icy cyan-white (B/G high).
+    try testing.expect(bh_deep.r > bh_deep.b);
+    try testing.expect(wh_peak.b > 240 and wh_peak.g > 240);
 }
