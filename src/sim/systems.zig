@@ -1,4 +1,4 @@
-//! Orthogonal, single-responsibility ECS systems for Gravity Sniper:
+//! Orthogonal, single-responsibility ECS systems for Cosmic Golf:
 //! - `SniperControlSystem` (.input)
 //! - `ProjectilePhysicsSystem` (.projectile)
 //! - `MotionSystem` (.motion)
@@ -19,6 +19,9 @@ const Velocity = components.Velocity;
 const Motion = components.Motion;
 const Collider = components.Collider;
 const GravitySource = components.GravitySource;
+const Reflector = components.Reflector;
+const SpeedZone = components.SpeedZone;
+const Wormhole = components.Wormhole;
 const Health = components.Health;
 const Objective = components.Objective;
 const Projectile = components.Projectile;
@@ -42,23 +45,18 @@ const ProjectileSpawnStores = struct {
     projectile: ecs.SparseSet(Projectile),
 };
 
-/// Optional damage/objective stores passed when packing bodies for preview classification.
-pub const PreviewStores = struct {
-    healths: *const ecs.SparseSet(Health),
-    objectives: *const ecs.SparseSet(Objective),
-};
-
-/// Packs live ECS `GravitySource` and `Collider` entities into stack buffers so
-/// live projectile physics and trajectory previews share bit-for-bit identical math.
+/// Packs live ECS obstacle and collider entities into stack buffers so
+/// live projectile physics and headless course verification share bit-for-bit identical math.
 pub fn packLiveWorldBodies(
     positions: *const ecs.SparseSet(Position),
     motions: *const ecs.SparseSet(Motion),
     colliders: *const ecs.SparseSet(Collider),
     gravities: *const ecs.SparseSet(GravitySource),
-    preview_stores: ?PreviewStores,
+    reflectors: *const ecs.SparseSet(Reflector),
+    speed_zones: *const ecs.SparseSet(SpeedZone),
+    wormholes: *const ecs.SparseSet(Wormhole),
     params: types.GravityParams,
-    gravity_buf: *[types.MAX_WELLS]physics.GravityBody,
-    collider_buf: *[types.MAX_COLLIDERS]physics.ColliderBody,
+    bufs: *physics.FieldBuffers,
 ) physics.FieldView {
     var g_count: usize = 0;
     for (gravities.entities(), gravities.values()) |eid, g| {
@@ -69,7 +67,7 @@ pub fn packLiveWorldBodies(
             .{ .static = p.toVec2() }
         else
             continue;
-        gravity_buf[g_count] = .{
+        bufs.gravity[g_count] = .{
             .mass = g.mass,
             .motion = motion_path,
         };
@@ -86,33 +84,122 @@ pub fn packLiveWorldBodies(
         else
             continue;
 
-        var preview_outcome: types.ShotOutcome = if (gravities.contains(eid)) .hit_well else .hit_solid;
-        if (preview_stores) |ps| {
-            if (ps.objectives.contains(eid)) {
-                preview_outcome = .hit_target;
-            } else if (ps.healths.get(eid)) |hp| {
-                preview_outcome = if (hp.current <= 1) .block_destroyed else .hit_block;
-            }
-        }
-
-        collider_buf[c_count] = .{
+        bufs.colliders[c_count] = .{
             .entity_id = @intCast(eid),
             .shape = c.shape,
             .motion = motion_path,
-            .preview_outcome = preview_outcome,
+            .preview_outcome = if (gravities.contains(eid)) .hit_well else .hit_solid,
         };
         c_count += 1;
     }
 
+    var r_count: usize = 0;
+    for (reflectors.entities(), reflectors.values()) |eid, r| {
+        if (r_count >= types.MAX_REFLECTORS) break;
+        const motion_path: types.MotionPath = if (motions.get(eid)) |m|
+            m.path
+        else if (positions.get(eid)) |p|
+            .{ .static = p.toVec2() }
+        else
+            continue;
+        bufs.reflectors[r_count] = .{
+            .half_length = r.half_length,
+            .angle = r.angle,
+            .thickness = r.thickness,
+            .motion = motion_path,
+        };
+        r_count += 1;
+    }
+
+    var z_count: usize = 0;
+    for (speed_zones.entities(), speed_zones.values()) |eid, z| {
+        if (z_count >= types.MAX_SPEED_ZONES) break;
+        const motion_path: types.MotionPath = if (motions.get(eid)) |m|
+            m.path
+        else if (positions.get(eid)) |p|
+            .{ .static = p.toVec2() }
+        else
+            continue;
+        bufs.speed_zones[z_count] = .{
+            .kind = z.kind,
+            .shape = z.shape,
+            .rate = z.rate,
+            .motion = motion_path,
+        };
+        z_count += 1;
+    }
+
+    // Group Wormhole entities by `pair_id` into paired bodies.
+    var w_count: usize = 0;
+    var has_a: [types.MAX_WORMHOLE_PAIRS]bool = @splat(false);
+    var has_b: [types.MAX_WORMHOLE_PAIRS]bool = @splat(false);
+    var pair_ids: [types.MAX_WORMHOLE_PAIRS]u8 = @splat(0);
+    var radii: [types.MAX_WORMHOLE_PAIRS]f32 = @splat(22.0);
+    var motions_a: [types.MAX_WORMHOLE_PAIRS]types.MotionPath = undefined;
+    var motions_b: [types.MAX_WORMHOLE_PAIRS]types.MotionPath = undefined;
+    var slot_count: usize = 0;
+
+    for (wormholes.entities(), wormholes.values()) |eid, wh| {
+        const motion_path: types.MotionPath = if (motions.get(eid)) |m|
+            m.path
+        else if (positions.get(eid)) |p|
+            .{ .static = p.toVec2() }
+        else
+            continue;
+
+        var slot: ?usize = null;
+        for (0..slot_count) |si| {
+            if (pair_ids[si] == wh.pair_id) {
+                slot = si;
+                break;
+            }
+        }
+        if (slot == null) {
+            if (slot_count >= types.MAX_WORMHOLE_PAIRS) continue;
+            slot = slot_count;
+            pair_ids[slot_count] = wh.pair_id;
+            radii[slot_count] = wh.radius;
+            slot_count += 1;
+        }
+        const si = slot.?;
+        radii[si] = wh.radius;
+        switch (wh.endpoint) {
+            .a => {
+                motions_a[si] = motion_path;
+                has_a[si] = true;
+            },
+            .b => {
+                motions_b[si] = motion_path;
+                has_b[si] = true;
+            },
+        }
+    }
+
+    for (0..slot_count) |si| {
+        if (has_a[si] and has_b[si] and w_count < types.MAX_WORMHOLE_PAIRS) {
+            bufs.wormholes[w_count] = .{
+                .pair_id = pair_ids[si],
+                .radius = radii[si],
+                .motion_a = motions_a[si],
+                .motion_b = motions_b[si],
+            };
+            w_count += 1;
+        }
+    }
+
     return .{
-        .gravity = gravity_buf[0..g_count],
-        .colliders = collider_buf[0..c_count],
+        .gravity = bufs.gravity[0..g_count],
+        .colliders = bufs.colliders[0..c_count],
+        .reflectors = bufs.reflectors[0..r_count],
+        .speed_zones = bufs.speed_zones[0..z_count],
+        .wormholes = bufs.wormholes[0..w_count],
         .params = params,
     };
 }
 
-/// Applies vertical rail movement, aim rotation, persistent pre-set power adjustment,
-/// instant firing, and active projectile abort during `.playing`.
+/// Applies aim rotation, persistent pre-set power adjustment, instant firing,
+/// and active projectile abort during `.playing`. Strictly locks the player to the
+/// hole's predetermined fixed left-boundary tee (`SNIPER_RAIL_X`, `sniper.tee_y`).
 pub const SniperControlSystem = struct {
     pub fn run(
         ctx: SimCtx,
@@ -129,7 +216,6 @@ pub const SniperControlSystem = struct {
     ) !void {
         const inp_ptr = input_s.getMut();
         const inp = inp_ptr.*;
-        // Always consume one-shot edge triggers so stale clicks never fire across phases.
         inp_ptr.fire = false;
         inp_ptr.abort_shot = false;
 
@@ -138,7 +224,7 @@ pub const SniperControlSystem = struct {
 
         var has_projectile = projectiles.entities().len > 0;
 
-        // Abort active projectile early if requested.
+        // Abort active projectile early if requested (still counts as the fired stroke).
         if (has_projectile and inp.abort_shot) {
             for (projectiles.entities()) |peid| {
                 const abort_pos = if (positions.get(peid)) |p| p.toVec2() else types.Vec2{};
@@ -165,16 +251,9 @@ pub const SniperControlSystem = struct {
             pos.snapshotPrev();
             sniper.prev_aim_angle = sniper.aim_angle;
 
-            // Vertical movement along the fixed left launch rail.
-            var move_dir: f32 = 0.0;
-            if (inp.move_up) move_dir -= 1.0;
-            if (inp.move_down) move_dir += 1.0;
+            // Player is strictly locked to the hole's predetermined tee along the left boundary.
             pos.x = types.SNIPER_RAIL_X;
-            pos.y = std.math.clamp(
-                pos.y + move_dir * types.SNIPER_MOVE_SPEED * ctx.dt,
-                types.SNIPER_MIN_Y,
-                types.SNIPER_MAX_Y,
-            );
+            pos.y = std.math.clamp(sniper.tee_y, types.SNIPER_MIN_Y, types.SNIPER_MAX_Y);
 
             // Aim angle rotation clamped to forward-facing arc.
             var aim_dir: f32 = 0.0;
@@ -186,7 +265,7 @@ pub const SniperControlSystem = struct {
                 types.AIM_MAX_ANGLE,
             );
 
-            // Explicit pre-set power adjustment (persists across shots).
+            // Explicit pre-set power adjustment (persists across shots on the hole).
             var power_dir: f32 = 0.0;
             if (inp.power_down) power_dir -= 1.0;
             if (inp.power_up) power_dir += 1.0;
@@ -205,7 +284,7 @@ pub const SniperControlSystem = struct {
                 }
             }
 
-            if (move_dir != 0.0 or aim_dir != 0.0) {
+            if (aim_dir != 0.0) {
                 sim_log.trace(.sniper, "pose y={d:.1} angle={d:.3} power={d:.3}", .{
                     pos.y,
                     sniper.aim_angle,
@@ -222,7 +301,7 @@ pub const SniperControlSystem = struct {
                 const ref = try cmds.spawn();
                 try cmds.add(ref, .pos, Position.fromVec2(muzzle));
                 try cmds.add(ref, .vel, Velocity.fromVec2(launch_vel));
-                try cmds.add(ref, .projectile, Projectile{ .flight_time = 0.0, .sample_tick = 0 });
+                try cmds.add(ref, .projectile, Projectile{});
 
                 const active_trail = trail_s.getMut();
                 active_trail.clear();
@@ -234,13 +313,13 @@ pub const SniperControlSystem = struct {
                     .power = sniper.power,
                 } });
 
-                run_state.shots_this_stage += 1;
-                run_state.total_shots += 1;
+                run_state.strokes_this_hole += 1;
+                run_state.total_strokes += 1;
                 run_state.last_outcome = .in_flight;
 
-                sim_log.info(.sniper, "shot_fired stage={d} shot={d} x={d:.1} y={d:.1} angle={d:.3} power={d:.3} speed={d:.1}", .{
-                    run_state.stage_index,
-                    run_state.shots_this_stage,
+                sim_log.info(.sniper, "shot_fired hole={d} stroke={d} x={d:.1} y={d:.1} angle={d:.3} power={d:.3} speed={d:.1}", .{
+                    run_state.hole_index,
+                    run_state.strokes_this_hole,
                     muzzle.x,
                     muzzle.y,
                     sniper.aim_angle,
@@ -252,8 +331,9 @@ pub const SniperControlSystem = struct {
     }
 };
 
-/// Integrates active projectiles under live `GravitySource` entities and runs swept
-/// earliest-`t` collision queries against all active `Collider` entities, emitting `HitEvent`s.
+/// Integrates active projectiles under all live obstacles (Black/White Holes, Reflectors,
+/// Accelerator/Decelerator Speed Zones, Wormhole Pairs, and Colliders), emitting
+/// `.reflected` / `.warped` render events and terminal `HitEvent`s.
 pub const ProjectilePhysicsSystem = struct {
     pub fn run(
         ctx: SimCtx,
@@ -261,6 +341,7 @@ pub const ProjectilePhysicsSystem = struct {
         clock_s: ecs.ReadSingleton(StageClock),
         run_s: ecs.ReadSingleton(RunState),
         trail_s: ecs.WriteSingleton(TrailBuffer),
+        events_s: ecs.WriteSingleton(RenderEvents),
         hits_w: ecs.EventWriter(HitEvent),
         projectiles: ecs.Write(Projectile),
         positions: ecs.Write(Position),
@@ -268,6 +349,9 @@ pub const ProjectilePhysicsSystem = struct {
         motions: ecs.Read(Motion),
         colliders: ecs.Read(Collider),
         gravities: ecs.Read(GravitySource),
+        reflectors: ecs.Read(Reflector),
+        speed_zones: ecs.Read(SpeedZone),
+        wormholes: ecs.Read(Wormhole),
     ) !void {
         const run_state = run_s.get();
         if (run_state.phase != .playing) return;
@@ -276,20 +360,21 @@ pub const ProjectilePhysicsSystem = struct {
         const sim_cfg = config_s.get();
         const clock = clock_s.get();
 
-        var g_buf: [types.MAX_WELLS]physics.GravityBody = undefined;
-        var c_buf: [types.MAX_COLLIDERS]physics.ColliderBody = undefined;
+        var bufs: physics.FieldBuffers = .{};
         const field = packLiveWorldBodies(
             positions.store,
             motions.store,
             colliders.store,
             gravities.store,
-            null,
+            reflectors.store,
+            speed_zones.store,
+            wormholes.store,
             sim_cfg.gravity,
-            &g_buf,
-            &c_buf,
+            &bufs,
         );
 
         const active_trail = trail_s.getMut();
+        const render_events = events_s.getMut();
 
         for (projectiles.entities(), projectiles.valuesMut()) |peid, *proj| {
             const p_comp = positions.getMut(peid) orelse continue;
@@ -300,6 +385,8 @@ pub const ProjectilePhysicsSystem = struct {
                 .pos = p_comp.toVec2(),
                 .vel = v_comp.toVec2(),
                 .flight_time = proj.flight_time,
+                .ignore_wormhole_pair = proj.ignore_wormhole_pair,
+                .ignore_wormhole_endpoint = proj.ignore_wormhole_endpoint,
             };
             const step = physics.stepProjectileTick(
                 &state,
@@ -309,9 +396,32 @@ pub const ProjectilePhysicsSystem = struct {
                 types.MAX_FLIGHT_SECONDS,
             );
 
+            // Emit non-terminal reflection and wormhole warp events & trail markers.
+            for (step.bounceSlice()) |b| {
+                active_trail.push(b.pos);
+                _ = render_events.push(.{ .reflected = .{
+                    .pos = b.pos,
+                    .normal = b.normal,
+                } });
+            }
+            for (step.warpSlice()) |w| {
+                active_trail.push(w.from_pos);
+                active_trail.pushBreak(w.to_pos);
+                // Prevent interpolation streaking across the map on warp tick.
+                p_comp.prev_x = w.to_pos.x;
+                p_comp.prev_y = w.to_pos.y;
+                _ = render_events.push(.{ .warped = .{
+                    .from_pos = w.from_pos,
+                    .to_pos = w.to_pos,
+                    .pair_id = w.pair_id,
+                } });
+            }
+
             p_comp.setVec2(state.pos);
             v_comp.* = Velocity.fromVec2(state.vel);
             proj.flight_time = state.flight_time;
+            proj.ignore_wormhole_pair = state.ignore_wormhole_pair;
+            proj.ignore_wormhole_endpoint = state.ignore_wormhole_endpoint;
             proj.sample_tick += 1;
 
             sim_log.trace(.physics, "step proj={d} t={d:.3} x={d:.1} y={d:.1} vx={d:.1} vy={d:.1}", .{
@@ -359,7 +469,7 @@ pub const ProjectilePhysicsSystem = struct {
 };
 
 /// Advances continuous stage time and updates `Position` for every entity carrying `Motion`
-/// (wells, moving blocks, and moving targets alike) in one uniform pass.
+/// (wells, reflectors, speed zones, wormholes, solids, and moving goals) in one uniform pass.
 pub const MotionSystem = struct {
     pub fn run(
         ctx: SimCtx,
@@ -389,8 +499,8 @@ pub const MotionSystem = struct {
     }
 };
 
-/// Consumes `HitEvent`s and decrements `Health` on any hit entity possessing a `Health` component,
-/// scheduling destruction via `Commands` when HP reaches 0 and emitting damage/destruction events.
+/// Consumes `HitEvent`s and decrements `Health` on any hit entity possessing `Health`,
+/// scheduling destruction via `Commands` when HP reaches 0 and emitting impact events.
 pub const DamageSystem = struct {
     pub fn run(
         run_s: ecs.WriteSingleton(RunState),
@@ -439,26 +549,15 @@ pub const DamageSystem = struct {
                     ev.pos.x,
                     ev.pos.y,
                 });
-            } else {
-                sim_log.debug(.damage, "damaged entity={d} objective={} hp={d}/{d} outcome={s} x={d:.1} y={d:.1}", .{
-                    target_eid,
-                    is_objective,
-                    hp.current,
-                    hp.max,
-                    @tagName(outcome),
-                    ev.pos.x,
-                    ev.pos.y,
-                });
             }
         }
     }
 };
 
 /// Consumes `HitEvent`s to destroy terminated projectiles, archive the single previous
-/// ghost trail (when difficulty permits), and emit impact render events for non-health hits.
+/// ghost trail for calibration, and emit impact render events for non-health hits.
 pub const ProjectileImpactSystem = struct {
     pub fn run(
-        config_s: ecs.ReadSingleton(SimConfig),
         run_s: ecs.WriteSingleton(RunState),
         trail_s: ecs.ReadSingleton(TrailBuffer),
         ghosts_s: ecs.WriteSingleton(GhostTrails),
@@ -471,7 +570,6 @@ pub const ProjectileImpactSystem = struct {
     ) !void {
         if (hits_r.isEmpty()) return;
 
-        const sim_cfg = config_s.get();
         const run_state = run_s.getMut();
         const ghosts = ghosts_s.getMut();
         const render_events = events_s.getMut();
@@ -481,7 +579,8 @@ pub const ProjectileImpactSystem = struct {
                 try cmds.destroy(ref);
             }
 
-            ghosts.record(trail_s.get(), sim_cfg.difficulty.maxGhostTrails());
+            // Always record the single previous completed shot trail for dial-in calibration.
+            ghosts.record(trail_s.get(), types.MAX_GHOST_TRAILS);
 
             const hit_has_health = if (ev.hit_entity) |eid| healths.contains(eid) else false;
             if (!hit_has_health) {
@@ -506,21 +605,14 @@ pub const ProjectileImpactSystem = struct {
                     ev.pos.x,
                     ev.pos.y,
                 });
-            } else {
-                sim_log.debug(.impact, "resolved proj={d} outcome={s} ghosts={d} x={d:.1} y={d:.1}", .{
-                    ev.projectile,
-                    @tagName(run_state.last_outcome),
-                    ghosts.count,
-                    ev.pos.x,
-                    ev.pos.y,
-                });
             }
         }
     }
 };
 
-/// Runs after `.resolve` flushes deferred entity destructions; clears the `HitEvent` queue
-/// and transitions the stage to `.stage_clear` as soon as zero `Objective` entities remain.
+/// Runs after `.resolve` flushes deferred entity destructions; clears `HitEvent` queue
+/// and transitions to `.hole_clear` (or `.course_complete` after Hole 10 in Course Mode)
+/// as soon as zero `Objective` entities remain.
 pub const ObjectiveSystem = struct {
     pub fn run(
         run_s: ecs.WriteSingleton(RunState),
@@ -535,41 +627,45 @@ pub const ObjectiveSystem = struct {
 
         const remaining = objectives.entities().len;
         if (remaining == 0) {
-            run_state.stages_cleared += 1;
-            run_state.phase = .stage_clear;
-            sim_log.info(.objective, "stage_clear stage={d} shots={d} total_shots={d}", .{
-                run_state.stage_index,
-                run_state.shots_this_stage,
-                run_state.total_shots,
+            if (run_state.play_mode == .course) {
+                const idx = std.math.clamp(run_state.hole_index, 1, @as(u32, types.COURSE_HOLE_COUNT)) - 1;
+                run_state.hole_strokes[idx] = run_state.strokes_this_hole;
+                run_state.holes_completed += 1;
+                run_state.course_par_completed += run_state.hole_spec.par;
+                if (run_state.hole_index >= types.COURSE_HOLE_COUNT) {
+                    run_state.phase = .course_complete;
+                } else {
+                    run_state.phase = .hole_clear;
+                }
+            } else {
+                run_state.phase = .hole_clear;
+            }
+            sim_log.info(.objective, "hole_clear mode={s} hole={d} strokes={d} par={d} total_strokes={d}", .{
+                @tagName(run_state.play_mode),
+                run_state.hole_index,
+                run_state.strokes_this_hole,
+                run_state.hole_spec.par,
+                run_state.total_strokes,
             });
         } else if (had_hits) {
-            sim_log.debug(.objective, "remaining={d} stage={d}", .{
+            sim_log.debug(.objective, "remaining={d} hole={d}", .{
                 remaining,
-                run_state.stage_index,
+                run_state.hole_index,
             });
         }
     }
 };
 
-/// Computes the live difficulty-scaled trajectory preview from live ECS `GravitySource`,
-/// `Collider`, and `Motion` entities so destroyed blocks immediately open the preview arc.
+/// Computes the universal straight, gravity-free, power-scaled aim ray while aiming.
+/// Never evaluates gravity wells or predicts shot outcomes.
 pub const PreviewSystem = struct {
     pub fn run(
-        config_s: ecs.ReadSingleton(SimConfig),
-        clock_s: ecs.ReadSingleton(StageClock),
         run_s: ecs.ReadSingleton(RunState),
         preview_s: ecs.WriteSingleton(PreviewCache),
         snipers: ecs.Read(Sniper),
         positions: ecs.Read(Position),
-        motions: ecs.Read(Motion),
-        colliders: ecs.Read(Collider),
-        gravities: ecs.Read(GravitySource),
-        healths: ecs.Read(Health),
-        objectives: ecs.Read(Objective),
         projectiles: ecs.Read(Projectile),
     ) void {
-        const sim_cfg = config_s.get();
-        const clock = clock_s.get();
         const run_state = run_s.get();
         const cache = preview_s.getMut();
 
@@ -578,46 +674,14 @@ pub const PreviewSystem = struct {
             return;
         }
 
-        var g_buf: [types.MAX_WELLS]physics.GravityBody = undefined;
-        var c_buf: [types.MAX_COLLIDERS]physics.ColliderBody = undefined;
-        const field = packLiveWorldBodies(
-            positions.store,
-            motions.store,
-            colliders.store,
-            gravities.store,
-            .{ .healths = healths.store, .objectives = objectives.store },
-            sim_cfg.gravity,
-            &g_buf,
-            &c_buf,
-        );
-
         for (snipers.entities(), snipers.values()) |seid, sniper| {
             const p = positions.get(seid) orelse continue;
-            const prev_outcome = cache.outcome;
-            const sim = physics.buildPreview(
-                sim_cfg.difficulty,
-                p.toVec2(),
-                sniper.aim_angle,
-                sniper.power,
-                clock.stage_time,
-                field,
-            );
-            cache.count = sim.point_count;
-            cache.outcome = sim.outcome;
-            if (sim.point_count > 0) {
-                @memcpy(cache.points[0..sim.point_count], sim.points[0..sim.point_count]);
+            const ray = physics.buildAimRay(p.toVec2(), sniper.aim_angle, sniper.power);
+            cache.count = ray.point_count;
+            cache.outcome = .in_flight;
+            if (ray.point_count > 0) {
+                @memcpy(cache.points[0..ray.point_count], ray.points[0..ray.point_count]);
             }
-            if (prev_outcome != sim.outcome) {
-                sim_log.debug(.preview, "outcome_changed prev={s} next={s} points={d}", .{
-                    @tagName(prev_outcome),
-                    @tagName(sim.outcome),
-                    sim.point_count,
-                });
-            }
-            sim_log.trace(.preview, "updated outcome={s} points={d}", .{
-                @tagName(sim.outcome),
-                sim.point_count,
-            });
             return;
         }
 
@@ -643,6 +707,9 @@ pub const RenderSystem = struct {
         motions: ecs.Read(Motion),
         colliders: ecs.Read(Collider),
         gravities: ecs.Read(GravitySource),
+        reflectors: ecs.Read(Reflector),
+        speed_zones: ecs.Read(SpeedZone),
+        wormholes: ecs.Read(Wormhole),
         healths: ecs.Read(Health),
         objectives: ecs.Read(Objective),
         snipers: ecs.Read(Sniper),
@@ -656,16 +723,20 @@ pub const RenderSystem = struct {
         const rs = run_s.get();
         snap.tick = clock.tick;
         snap.stage_time = clock.stage_time;
-        snap.difficulty = sim_cfg.difficulty;
         snap.phase = rs.phase;
-        snap.run_seed = rs.run_seed;
-        snap.stage_index = rs.stage_index;
-        snap.template_kind = rs.stage_spec.template_kind;
-        snap.shots_this_stage = rs.shots_this_stage;
-        snap.total_shots = rs.total_shots;
-        snap.stages_cleared = rs.stages_cleared;
+        snap.play_mode = rs.play_mode;
+        snap.hole_index = rs.hole_index;
+        snap.hole_name = rs.hole_spec.name;
+        snap.hole_par = rs.hole_spec.par;
+        snap.strokes_this_hole = rs.strokes_this_hole;
+        snap.total_strokes = rs.total_strokes;
+        snap.holes_completed = rs.holes_completed;
+        snap.hole_strokes = rs.hole_strokes;
+        snap.course_par_completed = rs.course_par_completed;
+        snap.course_total_par = rs.course_total_par;
         snap.remaining_objectives = @intCast(objectives.entities().len);
         snap.last_outcome = rs.last_outcome;
+        snap.score_submitted = rs.score_submitted;
         snap.gravity = sim_cfg.gravity;
 
         const interpolate = rs.phase == .playing;
@@ -685,6 +756,7 @@ pub const RenderSystem = struct {
             snap.sniper = .{
                 .present = true,
                 .pos = sniper_pos,
+                .tee_y = s.tee_y,
                 .aim_angle = sniper_angle,
                 .power = s.power,
             };
@@ -711,6 +783,97 @@ pub const RenderSystem = struct {
                 .is_moving = if (m_opt) |m| m.path.isMoving() else false,
             };
             snap.well_count += 1;
+        }
+
+        for (reflectors.entities(), reflectors.values()) |eid, r| {
+            if (snap.reflector_count >= types.MAX_REFLECTORS) break;
+            const p = positions.get(eid) orelse continue;
+            const m_opt = motions.get(eid);
+            const rpos = if (interpolate and m_opt != null)
+                m_opt.?.path.positionAt(interp_stage_time)
+            else
+                p.toVec2();
+            snap.reflectors[snap.reflector_count] = .{
+                .pos = rpos,
+                .half_length = r.half_length,
+                .angle = r.angle,
+                .thickness = r.thickness,
+                .is_moving = if (m_opt) |m| m.path.isMoving() else false,
+            };
+            snap.reflector_count += 1;
+        }
+
+        for (speed_zones.entities(), speed_zones.values()) |eid, z| {
+            if (snap.speed_zone_count >= types.MAX_SPEED_ZONES) break;
+            const p = positions.get(eid) orelse continue;
+            const m_opt = motions.get(eid);
+            const zpos = if (interpolate and m_opt != null)
+                m_opt.?.path.positionAt(interp_stage_time)
+            else
+                p.toVec2();
+            snap.speed_zones[snap.speed_zone_count] = .{
+                .pos = zpos,
+                .kind = z.kind,
+                .shape = z.shape,
+                .rate = z.rate,
+                .is_moving = if (m_opt) |m| m.path.isMoving() else false,
+            };
+            snap.speed_zone_count += 1;
+        }
+
+        // Pair up Wormhole endpoints by `pair_id`.
+        var wh_has_a: [types.MAX_WORMHOLE_PAIRS]bool = @splat(false);
+        var wh_has_b: [types.MAX_WORMHOLE_PAIRS]bool = @splat(false);
+        var wh_pairs: [types.MAX_WORMHOLE_PAIRS]snapshot_pair = @splat(.{});
+        var wh_slots: usize = 0;
+
+        for (wormholes.entities(), wormholes.values()) |eid, wh| {
+            const p = positions.get(eid) orelse continue;
+            const m_opt = motions.get(eid);
+            const wpos = if (interpolate and m_opt != null)
+                m_opt.?.path.positionAt(interp_stage_time)
+            else
+                p.toVec2();
+            const moving = if (m_opt) |m| m.path.isMoving() else false;
+
+            var slot: ?usize = null;
+            for (0..wh_slots) |si| {
+                if (wh_pairs[si].pair_id == wh.pair_id) {
+                    slot = si;
+                    break;
+                }
+            }
+            if (slot == null) {
+                if (wh_slots >= types.MAX_WORMHOLE_PAIRS) continue;
+                slot = wh_slots;
+                wh_pairs[wh_slots].pair_id = wh.pair_id;
+                wh_slots += 1;
+            }
+            const si = slot.?;
+            wh_pairs[si].radius = wh.radius;
+            wh_pairs[si].is_moving = wh_pairs[si].is_moving or moving;
+            switch (wh.endpoint) {
+                .a => {
+                    wh_pairs[si].pos_a = wpos;
+                    wh_has_a[si] = true;
+                },
+                .b => {
+                    wh_pairs[si].pos_b = wpos;
+                    wh_has_b[si] = true;
+                },
+            }
+        }
+        for (0..wh_slots) |si| {
+            if (wh_has_a[si] and wh_has_b[si] and snap.wormhole_count < types.MAX_WORMHOLE_PAIRS) {
+                snap.wormholes[snap.wormhole_count] = .{
+                    .pair_id = wh_pairs[si].pair_id,
+                    .pos_a = wh_pairs[si].pos_a,
+                    .pos_b = wh_pairs[si].pos_b,
+                    .radius = wh_pairs[si].radius,
+                    .is_moving = wh_pairs[si].is_moving,
+                };
+                snap.wormhole_count += 1;
+            }
         }
 
         for (objectives.entities()) |eid| {
@@ -783,7 +946,7 @@ pub const RenderSystem = struct {
         snap.active_trail = trail_s.get().*;
 
         const ghosts = ghosts_s.get();
-        const max_g = @min(ghosts.count, sim_cfg.difficulty.maxGhostTrails());
+        const max_g = @min(ghosts.count, types.MAX_GHOST_TRAILS);
         snap.ghost_count = max_g;
         for (0..max_g) |i| {
             snap.ghost_trails[i] = ghosts.trails[i];
@@ -795,13 +958,23 @@ pub const RenderSystem = struct {
             @memcpy(snap.events[0..ev_slice.len], ev_slice);
         }
 
-        sim_log.trace(.render, "snapshot tick={d} alpha={d:.2} wells={d} blocks={d} targets={d} proj={}", .{
+        sim_log.trace(.render, "snapshot tick={d} alpha={d:.2} wells={d} refs={d} zones={d} wh={d} blocks={d} targets={d}", .{
             snap.tick,
             alpha,
             snap.well_count,
+            snap.reflector_count,
+            snap.speed_zone_count,
+            snap.wormhole_count,
             snap.block_count,
             snap.target_count,
-            snap.projectile.active,
         });
     }
+};
+
+const snapshot_pair = struct {
+    pair_id: u8 = 0,
+    pos_a: types.Vec2 = .{},
+    pos_b: types.Vec2 = .{},
+    radius: f32 = 22.0,
+    is_moving: bool = false,
 };

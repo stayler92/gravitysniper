@@ -78,10 +78,10 @@ const sim_input_fields: []const []const u8 = structFieldNames(components.SimInpu
 const ui_nav_fields: []const []const u8 = structFieldNames(ui_shell.NavInput);
 
 const schema_fields = [_][]const u8{"cmd"};
-const load_stage_fields = [_][]const u8{ "cmd", "seed", "stage", "difficulty", "gravity", "phase" };
-const set_sniper_fields = [_][]const u8{ "cmd", "y", "aim_rad", "aim_deg", "power" };
+const load_stage_fields = [_][]const u8{ "cmd", "hole", "mode", "gravity", "phase" };
+const set_sniper_fields = [_][]const u8{ "cmd", "aim_rad", "aim_deg", "power" };
 const set_gravity_fields: []const []const u8 = &(.{ "cmd", "preset" } ++ @typeInfo(types.GravityParams).@"struct".field_names.*);
-const ui_event_fields = [_][]const u8{ "cmd", "event", "difficulty", "action", "gravity", "render" };
+const ui_event_fields = [_][]const u8{ "cmd", "event", "hole", "tab", "action", "gravity", "render" };
 const ui_input_fields = [_][]const u8{ "cmd", "width", "height", "mouse_x", "mouse_y", "mouse_pressed", "mouse_down", "mouse_released", "nav", "render" };
 const step_fields = [_][]const u8{ "cmd", "ticks", "input", "render" };
 const step_until_fields = [_][]const u8{ "cmd", "outcome", "phase", "projectile_inactive", "max_ticks", "input", "render" };
@@ -218,7 +218,7 @@ pub fn DebugSession(comptime Backend: type) type {
             );
             errdefer ui.deinit();
 
-            var game = try Game.init(allocator, .{ .initial_seed = opts.initial_seed });
+            var game = try Game.init(allocator, .{});
             errdefer game.deinit();
 
             return .{
@@ -230,7 +230,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 .proc_atlas = proc_atlas,
                 .pipeline = pipeline,
                 .ui = ui,
-                .app = .{ .seed_counter = opts.initial_seed },
+                .app = .{},
                 .game = game,
                 .vfx_state = game_render.VfxState.init(),
                 .width = w,
@@ -450,6 +450,9 @@ pub fn DebugSession(comptime Backend: type) type {
                 .{
                     .snapshot = self.game.renderSnapshot(),
                     .bindings = &key_names,
+                    .leaderboard = &self.app.leaderboard,
+                    .leaderboard_tab = self.app.leaderboard_tab,
+                    .player_name = self.app.playerName(),
                     .capturing_action = self.app.capturing_action,
                     .fps = 60,
                     .ui_time = self.vfx_state.elapsed_time,
@@ -508,10 +511,10 @@ pub fn DebugSession(comptime Backend: type) type {
             };
             const commands_meta = [_]CommandMeta{
                 .{ .name = "schema", .params = "{}", .fields = &schema_fields, .description = "Describe active backend mode, all supported commands, and reflected field/enum types" },
-                .{ .name = "load_stage", .params = "{ seed?, stage?, difficulty?, gravity?, phase? }", .fields = &load_stage_fields, .description = "Jump directly to a deterministic stage with optional gravity/phase" },
-                .{ .name = "set_sniper", .params = "{ y?, aim_rad? | aim_deg?, power? }", .fields = &set_sniper_fields, .description = "Clamp and set sniper pose and refresh preview immediately" },
-                .{ .name = "set_gravity", .params = "{ preset? | gravity_g?, softening_radius?, min_accel?, max_accel?, mass_scale? }", .fields = set_gravity_fields, .description = "Update runtime GravityParams and refresh preview" },
-                .{ .name = "ui_event", .params = "{ event, difficulty?, action?, gravity?, render? }", .fields = &ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
+                .{ .name = "load_stage", .params = "{ hole?, mode?, gravity?, phase? }", .fields = &load_stage_fields, .description = "Jump directly to a shipped Cosmic Golf hole (1..10) with optional mode/gravity/phase" },
+                .{ .name = "set_sniper", .params = "{ aim_rad? | aim_deg?, power? }", .fields = &set_sniper_fields, .description = "Clamp and set aim angle / power on the fixed tee and refresh aim ray" },
+                .{ .name = "set_gravity", .params = "{ preset? | gravity_g?, softening_radius?, min_accel?, max_accel?, mass_scale? }", .fields = set_gravity_fields, .description = "Update runtime GravityParams for physics testing" },
+                .{ .name = "ui_event", .params = "{ event, hole?, tab?, action?, gravity?, render? }", .fields = &ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
                 .{ .name = "ui_input", .params = "{ width?, height?, mouse_x?, mouse_y?, mouse_pressed?, mouse_down?, mouse_released?, nav?, render? }", .fields = &ui_input_fields, .description = "Inject synthetic pointer/navigation input into UiShell" },
                 .{ .name = "step", .params = "{ ticks?, input?, render? }", .fields = &step_fields, .description = "Advance fixed simulation ticks with optional SimInput" },
                 .{ .name = "step_until", .params = "{ outcome?, phase?, projectile_inactive?, max_ticks?, input?, render? }", .fields = &step_until_fields, .description = "Step fixed ticks until stop condition or bounded max_ticks" },
@@ -532,7 +535,7 @@ pub fn DebugSession(comptime Backend: type) type {
                     .presets = &gravity_preset_names,
                 },
                 .ui_events = unionTagNames(ui_shell.UiEvent),
-                .difficulties = enumTagNames(types.Difficulty),
+                .play_modes = enumTagNames(types.PlayMode),
                 .phases = enumTagNames(types.RunPhase),
                 .shot_outcomes = enumTagNames(types.ShotOutcome),
                 .game_actions = enumTagNames(app_shell.GameAction),
@@ -567,20 +570,26 @@ pub fn DebugSession(comptime Backend: type) type {
             else
                 null;
 
-            const seed: u64 = (optU64(arena, root, "seed", &ferr) catch return .{ .err = ferr }) orelse self.game.runState().run_seed;
-            const stage_index: u32 = (optU32(arena, root, "stage", &ferr) catch return .{ .err = ferr }) orelse 1;
-            const diff: types.Difficulty = if (optString(arena, root, "difficulty", &ferr) catch return .{ .err = ferr }) |ds|
-                std.meta.stringToEnum(types.Difficulty, ds) orelse return .{ .err = "invalid difficulty (expected cadet|sniper|master|blind)" }
+            const hole_index: u32 = (optU32(arena, root, "hole", &ferr) catch return .{ .err = ferr }) orelse 1;
+            const mode: types.PlayMode = if (optString(arena, root, "mode", &ferr) catch return .{ .err = ferr }) |ms|
+                std.meta.stringToEnum(types.PlayMode, ms) orelse return .{ .err = "invalid mode (expected course|practice)" }
             else
-                self.game.simConfig().difficulty;
+                .practice;
             const maybe_phase: ?types.RunPhase = if (optString(arena, root, "phase", &ferr) catch return .{ .err = ferr }) |ps|
                 std.meta.stringToEnum(types.RunPhase, ps) orelse
-                    return .{ .err = "invalid phase (expected title|playing|stage_clear|paused|controls)" }
+                    return .{ .err = "invalid phase" }
             else
                 null;
 
+            if (mode == .course and hole_index == 1) {
+                self.game.startCourse() catch return .{ .err = "failed to start course" };
+            } else {
+                self.game.startPractice(hole_index) catch return .{ .err = "failed to load hole" };
+                if (mode == .course) {
+                    self.game.world.stores.run.getMut().play_mode = .course;
+                }
+            }
             if (maybe_gravity) |g| self.game.setGravityParams(g);
-            self.game.startAtStage(diff, seed, stage_index) catch return .{ .err = "failed to load stage" };
 
             if (maybe_phase) |target_phase| {
                 self.game.world.stores.run.getMut().phase = target_phase;
@@ -590,20 +599,24 @@ pub fn DebugSession(comptime Backend: type) type {
             self.vfx_state.update(self.game.renderSnapshot(), 0.0);
             const snap = self.game.renderSnapshot();
 
-            jw.objectField("seed") catch return .{ .err = "write failed" };
-            jw.write(snap.run_seed) catch return .{ .err = "write failed" };
-            jw.objectField("stage") catch return .{ .err = "write failed" };
-            jw.write(snap.stage_index) catch return .{ .err = "write failed" };
-            jw.objectField("difficulty") catch return .{ .err = "write failed" };
-            jw.write(@tagName(snap.difficulty)) catch return .{ .err = "write failed" };
+            jw.objectField("hole") catch return .{ .err = "write failed" };
+            jw.write(snap.hole_index) catch return .{ .err = "write failed" };
+            jw.objectField("name") catch return .{ .err = "write failed" };
+            jw.write(snap.hole_name) catch return .{ .err = "write failed" };
+            jw.objectField("par") catch return .{ .err = "write failed" };
+            jw.write(snap.hole_par) catch return .{ .err = "write failed" };
+            jw.objectField("mode") catch return .{ .err = "write failed" };
+            jw.write(@tagName(snap.play_mode)) catch return .{ .err = "write failed" };
             jw.objectField("phase") catch return .{ .err = "write failed" };
             jw.write(@tagName(snap.phase)) catch return .{ .err = "write failed" };
-            jw.objectField("template") catch return .{ .err = "write failed" };
-            jw.write(@tagName(snap.template_kind)) catch return .{ .err = "write failed" };
             jw.objectField("wells") catch return .{ .err = "write failed" };
             jw.write(snap.well_count) catch return .{ .err = "write failed" };
-            jw.objectField("blocks") catch return .{ .err = "write failed" };
-            jw.write(snap.block_count) catch return .{ .err = "write failed" };
+            jw.objectField("reflectors") catch return .{ .err = "write failed" };
+            jw.write(snap.reflector_count) catch return .{ .err = "write failed" };
+            jw.objectField("speed_zones") catch return .{ .err = "write failed" };
+            jw.write(snap.speed_zone_count) catch return .{ .err = "write failed" };
+            jw.objectField("wormholes") catch return .{ .err = "write failed" };
+            jw.write(snap.wormhole_count) catch return .{ .err = "write failed" };
             jw.objectField("targets") catch return .{ .err = "write failed" };
             jw.write(snap.target_count) catch return .{ .err = "write failed" };
             jw.objectField("tick") catch return .{ .err = "write failed" };
@@ -623,7 +636,6 @@ pub fn DebugSession(comptime Backend: type) type {
             const aim_rad: ?f32 = maybe_rad orelse if (maybe_deg) |deg| std.math.degreesToRadians(deg) else null;
 
             const pose: gravity_sniper.SniperPose = .{
-                .y = optF32(arena, root, "y", &ferr) catch return .{ .err = ferr },
                 .aim_angle = aim_rad,
                 .power = optF32(arena, root, "power", &ferr) catch return .{ .err = ferr },
             };
@@ -668,16 +680,22 @@ pub fn DebugSession(comptime Backend: type) type {
             const ev_name = reqString(arena, root, "event", &ferr) catch return .{ .err = ferr };
             const do_render = (optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
             const ev: ui_shell.UiEvent = blk: {
-                if (std.mem.eql(u8, ev_name, "select_difficulty")) {
-                    const ds = reqString(arena, root, "difficulty", &ferr) catch return .{ .err = "select_difficulty requires string 'difficulty'" };
-                    const d = std.meta.stringToEnum(types.Difficulty, ds) orelse return .{ .err = "invalid difficulty" };
-                    break :blk .{ .select_difficulty = d };
-                } else if (std.mem.eql(u8, ev_name, "start_match")) {
-                    break :blk .start_match;
-                } else if (std.mem.eql(u8, ev_name, "restart_match")) {
-                    break :blk .restart_match;
-                } else if (std.mem.eql(u8, ev_name, "replay_stage")) {
-                    break :blk .replay_stage;
+                if (std.mem.eql(u8, ev_name, "start_course")) {
+                    break :blk .start_course;
+                } else if (std.mem.eql(u8, ev_name, "open_practice_select")) {
+                    break :blk .open_practice_select;
+                } else if (std.mem.eql(u8, ev_name, "start_practice")) {
+                    const hole = (optU32(arena, root, "hole", &ferr) catch return .{ .err = ferr }) orelse 1;
+                    break :blk .{ .start_practice = hole };
+                } else if (std.mem.eql(u8, ev_name, "open_leaderboard")) {
+                    break :blk .open_leaderboard;
+                } else if (std.mem.eql(u8, ev_name, "select_leaderboard_tab")) {
+                    const tab = (optU32(arena, root, "tab", &ferr) catch return .{ .err = ferr }) orelse 0;
+                    break :blk .{ .select_leaderboard_tab = tab };
+                } else if (std.mem.eql(u8, ev_name, "restart_course")) {
+                    break :blk .restart_course;
+                } else if (std.mem.eql(u8, ev_name, "replay_hole")) {
+                    break :blk .replay_hole;
                 } else if (std.mem.eql(u8, ev_name, "toggle_pause")) {
                     break :blk .toggle_pause;
                 } else if (std.mem.eql(u8, ev_name, "open_controls")) {
@@ -692,6 +710,8 @@ pub fn DebugSession(comptime Backend: type) type {
                     break :blk .reset_bindings;
                 } else if (std.mem.eql(u8, ev_name, "continue_summary")) {
                     break :blk .continue_summary;
+                } else if (std.mem.eql(u8, ev_name, "submit_course_score")) {
+                    break :blk .submit_course_score;
                 } else if (std.mem.eql(u8, ev_name, "return_to_title")) {
                     break :blk .return_to_title;
                 } else if (std.mem.eql(u8, ev_name, "toggle_perf")) {
@@ -859,7 +879,7 @@ pub fn DebugSession(comptime Backend: type) type {
             held_inp.fire = false;
             held_inp.abort_shot = false;
 
-            const start_shots = self.game.runState().shots_this_stage;
+            const start_shots = self.game.runState().strokes_this_hole;
             var elapsed: u32 = 0;
             var reached = false;
 
@@ -873,7 +893,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 const outcome_hit = if (target_outcome) |want| blk: {
                     if (want == .in_flight) break :blk snap.projectile.active;
                     const shot_finished = !snap.projectile.active and
-                        (snap.shots_this_stage > start_shots or !inp.fire);
+                        (snap.strokes_this_hole > start_shots or !inp.fire);
                     break :blk shot_finished and snap.last_outcome == want;
                 } else false;
 
@@ -953,8 +973,8 @@ pub fn DebugSession(comptime Backend: type) type {
             jw.write(rs.tick) catch return .{ .err = "write failed" };
             jw.objectField("phase") catch return .{ .err = "write failed" };
             jw.write(@tagName(rs.phase)) catch return .{ .err = "write failed" };
-            jw.objectField("stage") catch return .{ .err = "write failed" };
-            jw.write(rs.stage_index) catch return .{ .err = "write failed" };
+            jw.objectField("hole") catch return .{ .err = "write failed" };
+            jw.write(rs.hole_index) catch return .{ .err = "write failed" };
             return .ok;
         }
 
@@ -1105,22 +1125,22 @@ pub fn DebugSession(comptime Backend: type) type {
             try jw.write(s.tick);
             try jw.objectField("stage_time");
             try jw.write(s.stage_time);
-            try jw.objectField("difficulty");
-            try jw.write(@tagName(s.difficulty));
             try jw.objectField("phase");
             try jw.write(@tagName(s.phase));
-            try jw.objectField("run_seed");
-            try jw.write(s.run_seed);
-            try jw.objectField("stage_index");
-            try jw.write(s.stage_index);
-            try jw.objectField("template_kind");
-            try jw.write(@tagName(s.template_kind));
-            try jw.objectField("shots_this_stage");
-            try jw.write(s.shots_this_stage);
-            try jw.objectField("total_shots");
-            try jw.write(s.total_shots);
-            try jw.objectField("stages_cleared");
-            try jw.write(s.stages_cleared);
+            try jw.objectField("play_mode");
+            try jw.write(@tagName(s.play_mode));
+            try jw.objectField("hole_index");
+            try jw.write(s.hole_index);
+            try jw.objectField("hole_name");
+            try jw.write(s.hole_name);
+            try jw.objectField("hole_par");
+            try jw.write(s.hole_par);
+            try jw.objectField("strokes_this_hole");
+            try jw.write(s.strokes_this_hole);
+            try jw.objectField("total_strokes");
+            try jw.write(s.total_strokes);
+            try jw.objectField("holes_completed");
+            try jw.write(s.holes_completed);
             try jw.objectField("remaining_objectives");
             try jw.write(s.remaining_objectives);
             try jw.objectField("last_outcome");
@@ -1133,6 +1153,12 @@ pub fn DebugSession(comptime Backend: type) type {
             try jw.write(s.projectile);
             try jw.objectField("wells");
             try jw.write(s.wellSlice());
+            try jw.objectField("reflectors");
+            try jw.write(s.reflectorSlice());
+            try jw.objectField("speed_zones");
+            try jw.write(s.speedZoneSlice());
+            try jw.objectField("wormholes");
+            try jw.write(s.wormholeSlice());
             try jw.objectField("blocks");
             try jw.write(s.blockSlice());
             try jw.objectField("targets");
@@ -1161,6 +1187,20 @@ pub fn DebugSession(comptime Backend: type) type {
                         try jw.write(sf.aim_angle);
                         try jw.objectField("power");
                         try jw.write(sf.power);
+                    },
+                    .reflected => |rf| {
+                        try jw.objectField("pos");
+                        try jw.write(rf.pos);
+                        try jw.objectField("normal");
+                        try jw.write(rf.normal);
+                    },
+                    .warped => |wp| {
+                        try jw.objectField("from_pos");
+                        try jw.write(wp.from_pos);
+                        try jw.objectField("to_pos");
+                        try jw.write(wp.to_pos);
+                        try jw.objectField("pair_id");
+                        try jw.write(wp.pair_id);
                     },
                     .impact => |imp| {
                         try jw.objectField("pos");
@@ -1298,16 +1338,16 @@ pub fn DebugSession(comptime Backend: type) type {
             try jw.beginObject();
             try jw.objectField("phase");
             try jw.write(@tagName(rs.phase));
-            try jw.objectField("run_seed");
-            try jw.write(rs.run_seed);
-            try jw.objectField("stage_index");
-            try jw.write(rs.stage_index);
-            try jw.objectField("shots_this_stage");
-            try jw.write(rs.shots_this_stage);
-            try jw.objectField("total_shots");
-            try jw.write(rs.total_shots);
-            try jw.objectField("stages_cleared");
-            try jw.write(rs.stages_cleared);
+            try jw.objectField("play_mode");
+            try jw.write(@tagName(rs.play_mode));
+            try jw.objectField("hole_index");
+            try jw.write(rs.hole_index);
+            try jw.objectField("strokes_this_hole");
+            try jw.write(rs.strokes_this_hole);
+            try jw.objectField("total_strokes");
+            try jw.write(rs.total_strokes);
+            try jw.objectField("holes_completed");
+            try jw.write(rs.holes_completed);
             try jw.objectField("last_outcome");
             try jw.write(@tagName(rs.last_outcome));
             try jw.endObject();
@@ -1332,6 +1372,15 @@ pub fn DebugSession(comptime Backend: type) type {
 
 fn writeComponentValue(jw: *std.json.Stringify, val: anytype) !void {
     const T = @TypeOf(val);
+    if (T == components.SpeedZone) {
+        try jw.beginObject();
+        try jw.objectField("kind");
+        try jw.write(@tagName(val.kind));
+        try jw.objectField("rate");
+        try jw.write(val.rate);
+        try jw.endObject();
+        return;
+    }
     if (T == components.Collider) {
         try jw.beginObject();
         switch (val.shape) {
@@ -1630,8 +1679,6 @@ fn parseSimInput(
         return error.InvalidField;
     }
     return .{
-        .move_up = (try optBool(arena, obj, "move_up", ferr)) orelse false,
-        .move_down = (try optBool(arena, obj, "move_down", ferr)) orelse false,
         .aim_ccw = (try optBool(arena, obj, "aim_ccw", ferr)) orelse false,
         .aim_cw = (try optBool(arena, obj, "aim_cw", ferr)) orelse false,
         .power_down = (try optBool(arena, obj, "power_down", ferr)) orelse false,
@@ -1732,20 +1779,19 @@ test "DebugSession(NullBackend) - load_stage, set_sniper, step_until cutoff, sna
     var session = try DebugSession(zrend.NullBackend).init(allocator, testing.io, .{});
     defer session.deinit();
 
-    // Load stage 3 with seed 2026
+    // Load Hole 3 ("Mirror Bank")
     {
-        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"load_stage\",\"seed\":2026,\"stage\":3,\"difficulty\":\"cadet\"}");
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"load_stage\",\"hole\":3,\"mode\":\"practice\"}");
         defer p.deinit();
         const obj = p.value.object;
         try testing.expect(obj.get("ok").?.bool);
-        try testing.expectEqual(@as(i64, 3), obj.get("stage").?.integer);
-        try testing.expectEqual(@as(i64, 2026), obj.get("seed").?.integer);
+        try testing.expectEqual(@as(i64, 3), obj.get("hole").?.integer);
         try testing.expectEqualStrings("playing", obj.get("phase").?.string);
     }
 
     // Pose sniper and save snapshot "pre_shot"
     {
-        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"set_sniper\",\"y\":300,\"aim_deg\":-10,\"power\":0.75}");
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"set_sniper\",\"aim_deg\":-10,\"power\":0.75}");
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
     }
@@ -1758,7 +1804,7 @@ test "DebugSession(NullBackend) - load_stage, set_sniper, step_until cutoff, sna
 
     // step_until with tiny max_ticks hits cutoff cleanly (reached=false)
     {
-        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"step_until\",\"phase\":\"stage_clear\",\"max_ticks\":3,\"input\":{\"fire\":true}}");
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"step_until\",\"phase\":\"hole_clear\",\"max_ticks\":3,\"input\":{\"fire\":true}}");
         defer p.deinit();
         const obj = p.value.object;
         try testing.expect(obj.get("ok").?.bool);
@@ -1818,7 +1864,7 @@ test "DebugSession(NullBackend) - ui_event, ui_input, and inspect(snapshot|ui|re
     defer session.deinit();
 
     {
-        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"load_stage\",\"seed\":1234,\"stage\":1,\"difficulty\":\"cadet\"}");
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"load_stage\",\"hole\":1,\"mode\":\"course\"}");
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
     }
@@ -1848,7 +1894,7 @@ test "DebugSession(NullBackend) - ui_event, ui_input, and inspect(snapshot|ui|re
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"snapshot\"}");
         defer p.deinit();
         const snap = p.value.object.get("snapshot").?.object;
-        try testing.expectEqual(@as(i64, 1234), snap.get("run_seed").?.integer);
+        try testing.expectEqual(@as(i64, 1), snap.get("hole_index").?.integer);
         try testing.expect(snap.get("sniper").?.object.get("present").?.bool);
     }
 
@@ -1942,7 +1988,7 @@ test "DebugSession(NullBackend) - strict key/type validation and reflected schem
         try testing.expect(types_obj.get("sim_input").?.array.items.len == sim_input_fields.len);
         try testing.expect(types_obj.get("ui_nav").?.array.items.len == ui_nav_fields.len);
         try testing.expect(types_obj.get("ui_events").?.array.items.len == unionTagNames(ui_shell.UiEvent).len);
-        try testing.expect(types_obj.get("difficulties").?.array.items.len == enumTagNames(types.Difficulty).len);
+        try testing.expect(types_obj.get("play_modes").?.array.items.len == enumTagNames(types.PlayMode).len);
         try testing.expect(types_obj.get("phases").?.array.items.len == enumTagNames(types.RunPhase).len);
         try testing.expect(types_obj.get("shot_outcomes").?.array.items.len == enumTagNames(types.ShotOutcome).len);
         try testing.expect(types_obj.get("gravity_params").?.object.get("presets").?.array.items.len == 3);

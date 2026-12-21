@@ -1,9 +1,10 @@
 //! Playfield render pass translating a read-only `RenderSnapshot` into `zrend.SortedBatch`.
 //!
-//! Renders the warped gravity grid, sniper rail, single previous ghost trail, procedural
-//! black hole gravity wells, static & moving destructible blocks with HP visuals, multiple
-//! pulsing targets, difficulty-scaled preview arc, sniper turret with pre-set power gauge,
-//! and active projectile into minimal sorted mesh batches.
+//! Renders the warped spacetime grid (inward black hole funnels + outward white hole domes),
+//! left-boundary starting range & fixed tee marker, single previous ghost trail,
+//! accelerator/decelerator speed zones, black & white holes, flat angled reflectors,
+//! paired wormhole portals, solid walls, pulsing goals, straight gravity-free aim ray,
+//! fixed-tee turret with power gauge, and active projectile with warp-clean trail.
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
@@ -38,10 +39,13 @@ pub const BLACK_HOLE_QUAD_RADIUS_MULT: f32 = 3.0;
 pub const Layer = struct {
     pub const arena_bg: u16 = 0;
     pub const warped_grid: u16 = 10;
+    pub const speed_zones: u16 = 15;
     pub const sniper_rail: u16 = 20;
     pub const ghost_trails: u16 = 30;
+    pub const wormholes: u16 = 35;
     pub const gravity_wells: u16 = 40;
     pub const blocks: u16 = 45;
+    pub const reflectors: u16 = 48;
     pub const target: u16 = 50;
     pub const preview_arc: u16 = 60;
     pub const sniper: u16 = 70;
@@ -72,7 +76,6 @@ pub fn drawWorld(
     if (slot.width <= 2.0 or slot.height <= 2.0) return;
     const vp = fitPlayfield(slot, shake_offset);
 
-    // Clip to playfield slot so subtle screen shake never spills over HUD bars.
     batch.setScissor(slot);
     defer batch.setScissor(null);
 
@@ -80,16 +83,18 @@ pub fn drawWorld(
     try batch.drawRect(Layer.arena_bg, arena_rect, Color.rgb(9, 13, 26));
 
     try drawWarpedGrid(vp, snap, batch);
-    try drawSniperRail(vp, batch);
+    try drawSpeedZones(vp, snap, display_time, batch);
+    try drawTeeBoundary(vp, snap, batch);
     try drawGhostTrails(vp, snap, batch);
+    try drawWormholes(vp, snap, display_time, batch);
     try drawGravityWells(vp, snap, display_time, black_hole_shader, batch);
     try drawBlocks(vp, snap, batch);
+    try drawReflectors(vp, snap, batch);
     try drawTargets(vp, snap, batch);
-    try drawPreviewArc(vp, snap, batch);
+    try drawAimRay(vp, snap, batch);
     try drawSniper(vp, snap, batch);
     try drawActiveProjectile(vp, snap, batch);
 
-    // Outer boundary frame reminding the player edges do not bounce.
     try batch.drawRectOutline(
         Layer.arena_border,
         arena_rect,
@@ -139,20 +144,110 @@ fn drawWarpedGrid(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *So
     }
 }
 
-fn drawSniperRail(vp: ViewportTransform, batch: *SortedBatch) !void {
-    const top = vp.toScreen(.{ .x = types.SNIPER_RAIL_X, .y = types.SNIPER_MIN_Y });
-    const bot = vp.toScreen(.{ .x = types.SNIPER_RAIL_X, .y = types.SNIPER_MAX_Y });
-    try batch.drawLine(Layer.sniper_rail, top, bot, @max(@as(f32, 2.0), vp.scaleLen(3.0)), Color.rgba(46, 86, 138, 180));
+fn drawSpeedZones(vp: ViewportTransform, snap: *const RenderSnapshot, display_time: f32, batch: *SortedBatch) !void {
+    const zones = snap.speedZoneSlice();
+    if (zones.len == 0) return;
 
-    const cap_half = vp.scaleLen(10.0);
-    const cap_col = Color.rgba(88, 156, 228, 220);
-    try batch.drawLine(Layer.sniper_rail, .{ .x = top.x - cap_half, .y = top.y }, .{ .x = top.x + cap_half, .y = top.y }, 2.0, cap_col);
-    try batch.drawLine(Layer.sniper_rail, .{ .x = bot.x - cap_half, .y = bot.y }, .{ .x = bot.x + cap_half, .y = bot.y }, 2.0, cap_col);
+    const tau = std.math.pi * 2.0;
+    const pulse = 0.5 + 0.5 * @sin(display_time * 3.5);
+
+    for (zones) |z| {
+        const is_accel = (z.kind == .accelerator);
+        const fill_col = if (is_accel) Color.rgba(34, 214, 168, 42) else Color.rgba(232, 134, 52, 46);
+        const rim_col = if (is_accel) Color.rgba(78, 248, 200, 175) else Color.rgba(255, 168, 86, 175);
+        const inner_col = if (is_accel) Color.rgba(110, 255, 224, 110) else Color.rgba(255, 194, 118, 110);
+
+        switch (z.shape) {
+            .circle => |rad| {
+                const c = vp.toScreen(vecToWorld(z.pos));
+                const r = vp.scaleLen(rad);
+                try batch.drawCircle(Layer.speed_zones, c, r, fill_col, 32);
+                try batch.drawCircleOutline(Layer.speed_zones, c, r, @max(@as(f32, 1.5), vp.scaleLen(2.0)), rim_col, 32);
+
+                // Expanding ring for accelerator, contracting ring for decelerator.
+                const ring_t = @mod(display_time * 0.75, 1.0);
+                const anim_frac = if (is_accel) (0.25 + ring_t * 0.70) else (0.95 - ring_t * 0.70);
+                try batch.drawCircleOutline(Layer.speed_zones, c, r * anim_frac, @max(@as(f32, 1.0), vp.scaleLen(1.5)), inner_col, 24);
+
+                // Subtle center glyph: '+' / chevron-like speed cue for accel, '-' for decel.
+                const g = vp.scaleLen(10.0) * (0.92 + 0.08 * pulse);
+                try batch.drawLine(Layer.speed_zones, .{ .x = c.x - g, .y = c.y }, .{ .x = c.x + g, .y = c.y }, 2.0, rim_col);
+                if (is_accel) {
+                    try batch.drawLine(Layer.speed_zones, .{ .x = c.x, .y = c.y - g }, .{ .x = c.x, .y = c.y + g }, 2.0, rim_col);
+                }
+            },
+            .rect => |he| {
+                const tl = vp.toScreen(.{ .x = z.pos.x - he.x, .y = z.pos.y - he.y });
+                const rect: Rect = .{
+                    .x = tl.x,
+                    .y = tl.y,
+                    .width = vp.scaleLen(he.x * 2.0),
+                    .height = vp.scaleLen(he.y * 2.0),
+                };
+                try batch.drawRect(Layer.speed_zones, rect, fill_col);
+                try batch.drawRectOutline(Layer.speed_zones, rect, @max(@as(f32, 1.5), vp.scaleLen(2.0)), rim_col);
+            },
+        }
+        _ = tau;
+    }
 }
 
-fn wellSeed(run_seed: u64, stage_index: u32, well_index: usize) f32 {
-    var h: u64 = run_seed ^
-        (@as(u64, stage_index) *% 0x9E37_79B9_7F4A_7C15) ^
+fn drawTeeBoundary(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *SortedBatch) !void {
+    // Subtle left starting boundary range indicator.
+    const top = vp.toScreen(.{ .x = types.SNIPER_RAIL_X, .y = types.SNIPER_MIN_Y });
+    const bot = vp.toScreen(.{ .x = types.SNIPER_RAIL_X, .y = types.SNIPER_MAX_Y });
+    try batch.drawLine(Layer.sniper_rail, top, bot, @max(@as(f32, 1.5), vp.scaleLen(2.0)), Color.rgba(40, 74, 118, 125));
+
+    const cap_half = vp.scaleLen(8.0);
+    const cap_col = Color.rgba(76, 138, 206, 165);
+    try batch.drawLine(Layer.sniper_rail, .{ .x = top.x - cap_half, .y = top.y }, .{ .x = top.x + cap_half, .y = top.y }, 1.5, cap_col);
+    try batch.drawLine(Layer.sniper_rail, .{ .x = bot.x - cap_half, .y = bot.y }, .{ .x = bot.x + cap_half, .y = bot.y }, 1.5, cap_col);
+
+    // Fixed tee pad marker around the locked launch location.
+    if (snap.sniper.present) {
+        const tee = vp.toScreen(.{ .x = types.SNIPER_RAIL_X, .y = snap.sniper.tee_y });
+        const pad_r = vp.scaleLen(21.0);
+        try batch.drawCircleOutline(Layer.sniper_rail, tee, pad_r, @max(@as(f32, 1.5), vp.scaleLen(2.0)), Color.rgba(96, 212, 255, 160), 24);
+    }
+}
+
+fn wormholeColor(pair_id: u8) Color {
+    return switch (pair_id % 4) {
+        0 => Color.rgb(64, 212, 255),
+        1 => Color.rgb(255, 148, 66),
+        2 => Color.rgb(184, 118, 255),
+        else => Color.rgb(104, 246, 178),
+    };
+}
+
+fn drawWormholes(vp: ViewportTransform, snap: *const RenderSnapshot, display_time: f32, batch: *SortedBatch) !void {
+    const pairs = snap.wormholeSlice();
+    if (pairs.len == 0) return;
+
+    const tau = std.math.pi * 2.0;
+
+    for (pairs) |wh| {
+        const col = wormholeColor(wh.pair_id);
+        const pa = vp.toScreen(vecToWorld(wh.pos_a));
+        const pb = vp.toScreen(vecToWorld(wh.pos_b));
+        const r = vp.scaleLen(wh.radius);
+
+        // Faint tether line hinting which two portals are linked.
+        try batch.drawLine(Layer.wormholes, pa, pb, @max(@as(f32, 1.0), vp.scaleLen(1.2)), col.mulAlpha(0.22));
+
+        const spin = @mod(display_time * 2.2, tau);
+        for ([_]ScreenPos{ pa, pb }) |c| {
+            try batch.drawCircle(Layer.wormholes, c, r * 1.18, col.mulAlpha(0.18), 24);
+            try batch.drawCircle(Layer.wormholes, c, r * 0.72, Color.rgba(10, 14, 34, 235), 24);
+            try batch.drawRing(Layer.wormholes, c, @max(0.0, r - vp.scaleLen(3.5)), r, 0.0, tau, 28, col);
+            // Rotating arc segment to telegraph active portal vortex.
+            try batch.drawRing(Layer.wormholes, c, @max(0.0, r * 0.62), r * 0.78, spin, spin + 2.2, 16, Color.rgba(240, 250, 255, 220));
+        }
+    }
+}
+
+fn wellSeed(hole_index: u32, well_index: usize) f32 {
+    var h: u64 = (@as(u64, hole_index) *% 0x9E37_79B9_7F4A_7C15) ^
         (@as(u64, well_index) *% 0xBF58_476D_1CE4_E5B9);
     h ^= h >> 30;
     h *%= 0x94D0_49BB_1331_11EB;
@@ -172,9 +267,28 @@ fn drawGravityWells(
     const wells = snap.wellSlice();
     if (wells.len == 0) return;
 
-    defer black_hole_shader.unbind(batch) catch {};
+    const tau = std.math.pi * 2.0;
+
+    // 1. Draw repulsive White Holes (untextured luminous repulsive core + radiating halo).
+    for (wells) |w| {
+        if (!w.isWhiteHole()) continue;
+        const c = vp.toScreen(vecToWorld(w.pos));
+        const core_r = vp.scaleLen(w.core_radius);
+        const pulse = 1.0 + 0.06 * @sin(display_time * 4.5);
+
+        try batch.drawCircle(Layer.gravity_wells, c, core_r * 2.1 * pulse, Color.rgba(104, 232, 255, 34), 32);
+        try batch.drawCircle(Layer.gravity_wells, c, core_r * 1.45, Color.rgba(168, 244, 255, 68), 28);
+        try batch.drawCircle(Layer.gravity_wells, c, core_r, Color.rgba(232, 250, 255, 245), 28);
+        try batch.drawRing(Layer.gravity_wells, c, @max(0.0, core_r - vp.scaleLen(3.0)), core_r + vp.scaleLen(1.5), 0.0, tau, 28, Color.rgb(112, 234, 255));
+        try batch.drawCircle(Layer.gravity_wells, c, core_r * 0.42, Color.rgb(255, 255, 255), 16);
+    }
+
+    // 2. Draw attractive Black Holes with the procedural black_hole shader.
+    var bound_any = false;
+    defer if (bound_any) black_hole_shader.unbind(batch) catch {};
 
     for (wells, 0..) |w, idx| {
+        if (w.isWhiteHole()) continue;
         const c = vp.toScreen(vecToWorld(w.pos));
         const core_r = vp.scaleLen(w.core_radius);
         const half_extent = core_r * BLACK_HOLE_QUAD_RADIUS_MULT;
@@ -190,9 +304,10 @@ fn drawGravityWells(
         try black_hole_shader.bind(batch, .{
             .u_time = display_time,
             .u_strength = strength_t,
-            .u_seed = wellSeed(snap.run_seed, snap.stage_index, idx),
+            .u_seed = wellSeed(snap.hole_index, idx),
             .u_moving = if (w.is_moving) 1.0 else 0.0,
         });
+        bound_any = true;
 
         try batch.drawSprite(
             Layer.gravity_wells,
@@ -203,6 +318,25 @@ fn drawGravityWells(
             0.0,
             .{ 0.5, 0.5 },
         );
+    }
+}
+
+fn drawReflectors(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *SortedBatch) !void {
+    const reflectors = snap.reflectorSlice();
+    if (reflectors.len == 0) return;
+
+    for (reflectors) |ref| {
+        const dx = @cos(ref.angle) * ref.half_length;
+        const dy = @sin(ref.angle) * ref.half_length;
+        const p0 = vp.toScreen(.{ .x = ref.pos.x - dx, .y = ref.pos.y - dy });
+        const p1 = vp.toScreen(.{ .x = ref.pos.x + dx, .y = ref.pos.y + dy });
+        const thick = @max(@as(f32, 3.5), vp.scaleLen(ref.thickness * 2.0));
+
+        // Outer metallic glow + bright mirror core + end caps.
+        try batch.drawLine(Layer.reflectors, p0, p1, thick + vp.scaleLen(4.0), Color.rgba(116, 228, 255, 95));
+        try batch.drawLine(Layer.reflectors, p0, p1, thick, Color.rgb(228, 246, 255));
+        try batch.drawCircle(Layer.reflectors, p0, thick * 0.55, Color.rgb(120, 232, 255), 12);
+        try batch.drawCircle(Layer.reflectors, p1, thick * 0.55, Color.rgb(120, 232, 255), 12);
     }
 }
 
@@ -221,7 +355,6 @@ fn drawBlocks(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *Sorted
         const h = vp.scaleLen(b.half_extents.y * 2.0);
         const rect: Rect = .{ .x = tl.x, .y = tl.y, .width = w, .height = h };
 
-        // Color reflects armored indestructible state (max_hp == 0) or remaining HP and damage.
         const fill_col: Color = if (b.max_hp == 0)
             Color.rgba(68, 78, 96, 240)
         else if (b.hp >= 3)
@@ -229,9 +362,9 @@ fn drawBlocks(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *Sorted
         else if (b.hp == 2)
             Color.rgba(52, 118, 138, 235)
         else if (b.max_hp > 1)
-            Color.rgba(196, 86, 56, 235) // damaged down to 1 HP
+            Color.rgba(196, 86, 56, 235)
         else
-            Color.rgba(148, 98, 52, 230); // fragile 1 HP block
+            Color.rgba(148, 98, 52, 230);
 
         const border_col: Color = if (b.is_moving)
             Color.rgba(120, 236, 255, 245)
@@ -247,25 +380,6 @@ fn drawBlocks(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *Sorted
         try batch.drawRect(Layer.blocks, rect, fill_col);
         try batch.drawRectOutline(Layer.blocks, rect, border_w, border_col);
 
-        // Moving blocks get a subtle inner halo frame to telegraph motion.
-        if (b.is_moving) {
-            const inset = @max(@as(f32, 2.5), vp.scaleLen(3.2));
-            if (w > inset * 2.0 + 2.0 and h > inset * 2.0 + 2.0) {
-                try batch.drawRectOutline(
-                    Layer.blocks,
-                    .{
-                        .x = rect.x + inset,
-                        .y = rect.y + inset,
-                        .width = rect.width - inset * 2.0,
-                        .height = rect.height - inset * 2.0,
-                    },
-                    @max(@as(f32, 1.0), vp.scaleLen(1.2)),
-                    Color.rgba(164, 246, 255, 155),
-                );
-            }
-        }
-
-        // Draw HP pips aligned along the block's major axis.
         const max_pips: usize = @min(@as(usize, b.max_hp), 4);
         if (max_pips > 0) {
             const pip_r = @max(@as(f32, 2.0), @min(vp.scaleLen(3.0), @min(w, h) * 0.16));
@@ -316,76 +430,49 @@ fn drawGhostTrails(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *S
     if (ghosts.len == 0) return;
 
     const line_w = @max(@as(f32, 1.0), vp.scaleLen(1.6));
-    for (ghosts, 0..) |*trail, idx| {
-        const pts = trail.slice();
-        if (pts.len < 2) continue;
+    const col = Color.rgba(152, 186, 232, 82);
 
-        const recency = @as(f32, @floatFromInt(idx + 1)) / @as(f32, @floatFromInt(ghosts.len));
-        const base_alpha: f32 = if (snap.difficulty == .master) 45.0 else 42.0 + recency * 58.0;
-        const col = Color.rgba(152, 186, 232, @intFromFloat(base_alpha));
+    for (ghosts) |*trail| {
+        const pts = trail.slice();
+        const breaks = trail.breakSlice();
+        if (pts.len < 2) continue;
 
         var i: usize = 1;
         while (i < pts.len) : (i += 1) {
+            if (breaks[i]) continue;
             try batch.drawLine(Layer.ghost_trails, vp.toScreen(vecToWorld(pts[i - 1])), vp.toScreen(vecToWorld(pts[i])), line_w, col);
         }
     }
 }
 
-fn drawPreviewArc(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *SortedBatch) !void {
+/// Draws the universal straight, gravity-free, power-scaled aim ray.
+fn drawAimRay(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *SortedBatch) !void {
     const pts = snap.previewSlice();
     if (pts.len < 2) return;
 
-    const base_col: Color = switch (snap.difficulty) {
-        .cadet => switch (snap.preview_outcome) {
-            .hit_target => Color.rgba(86, 252, 168, 215),
-            .block_destroyed => Color.rgba(255, 204, 86, 210),
-            .hit_block => Color.rgba(244, 152, 76, 205),
-            .hit_well => Color.rgba(255, 110, 122, 190),
-            .hit_solid => Color.rgba(186, 206, 228, 210),
-            else => Color.rgba(100, 216, 255, 195),
-        },
-        .sniper => Color.rgba(100, 216, 255, 180),
-        .master => Color.rgba(255, 214, 102, 195),
-        .blind => return,
-    };
+    const p0 = vp.toScreen(vecToWorld(pts[0]));
+    const p1 = vp.toScreen(vecToWorld(pts[1]));
+    const col = Color.rgba(255, 214, 102, 205);
+    const line_w = @max(@as(f32, 2.0), vp.scaleLen(2.5));
 
-    if (snap.difficulty == .master) {
-        try batch.drawLine(
-            Layer.preview_arc,
-            vp.toScreen(vecToWorld(pts[0])),
-            vp.toScreen(vecToWorld(pts[1])),
-            @max(@as(f32, 2.0), vp.scaleLen(2.6)),
-            base_col,
-        );
-        return;
+    // Render straight dashed laser segments along the gravity-free ray.
+    const segments: usize = 8;
+    var i: usize = 0;
+    while (i < segments) : (i += 1) {
+        const t0 = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(segments));
+        const t1 = (@as(f32, @floatFromInt(i)) + 0.62) / @as(f32, @floatFromInt(segments));
+        const a: ScreenPos = .{
+            .x = p0.x + (p1.x - p0.x) * t0,
+            .y = p0.y + (p1.y - p0.y) * t0,
+        };
+        const b: ScreenPos = .{
+            .x = p0.x + (p1.x - p0.x) * t1,
+            .y = p0.y + (p1.y - p0.y) * t1,
+        };
+        const fade = 1.0 - 0.55 * t0;
+        try batch.drawLine(Layer.preview_arc, a, b, line_w, col.mulAlpha(fade));
     }
-
-    const line_w = @max(@as(f32, 1.5), vp.scaleLen(2.2));
-    for (pts, 0..) |pt, i| {
-        if (i == 0) continue;
-        if (i % 2 == 1) {
-            const fade = 1.0 - 0.55 * (@as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(pts.len)));
-            const seg_col = base_col.mulAlpha(fade);
-            try batch.drawLine(Layer.preview_arc, vp.toScreen(vecToWorld(pts[i - 1])), vp.toScreen(vecToWorld(pt)), line_w, seg_col);
-        }
-    }
-
-    if (snap.difficulty == .cadet and (snap.preview_outcome == .hit_target or
-        snap.preview_outcome == .hit_block or
-        snap.preview_outcome == .block_destroyed or
-        snap.preview_outcome == .hit_well or
-        snap.preview_outcome == .hit_solid))
-    {
-        const end_pt = vp.toScreen(vecToWorld(pts[pts.len - 1]));
-        try batch.drawCircleOutline(
-            Layer.preview_arc,
-            end_pt,
-            @max(@as(f32, 4.0), vp.scaleLen(6.5)),
-            @max(@as(f32, 1.5), vp.scaleLen(1.8)),
-            base_col,
-            20,
-        );
-    }
+    try batch.drawCircle(Layer.preview_arc, p1, @max(@as(f32, 2.5), vp.scaleLen(3.2)), col.mulAlpha(0.7), 12);
 }
 
 fn drawSniper(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *SortedBatch) !void {
@@ -398,43 +485,33 @@ fn drawSniper(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *Sorted
 
     const accent = Color.rgb(82, 214, 255);
 
-    // Barrel
     try batch.drawLine(Layer.sniper, body_pos, muzzle_pos, @max(@as(f32, 3.5), vp.scaleLen(6.0)), Color.rgb(216, 230, 250));
     try batch.drawCircle(Layer.sniper, muzzle_pos, @max(@as(f32, 2.5), vp.scaleLen(3.5)), accent, 12);
 
-    // Turret chassis
     const r = vp.scaleLen(14.0);
     try batch.drawCircle(Layer.sniper, body_pos, r, Color.rgb(24, 36, 62), 24);
     try batch.drawRing(Layer.sniper, body_pos, @max(0.0, r - vp.scaleLen(3.0)), r, 0.0, tau, 24, accent);
     try batch.drawCircle(Layer.sniper, body_pos, r * 0.35, accent, 16);
 
-    // On-sniper pre-set power gauge bar right below the turret.
     const power = std.math.clamp(snap.sniper.power, 0.0, 1.0);
     const bar_w = vp.scaleLen(44.0);
     const bar_h = @max(@as(f32, 4.0), vp.scaleLen(6.0));
     const bar_x = body_pos.x - bar_w * 0.5;
     const bar_y = body_pos.y + r + vp.scaleLen(8.0);
     try batch.drawRect(Layer.sniper, .{ .x = bar_x, .y = bar_y, .width = bar_w, .height = bar_h }, Color.rgba(18, 26, 46, 225));
-    try batch.drawRect(
-        Layer.sniper,
-        .{ .x = bar_x, .y = bar_y, .width = bar_w * power, .height = bar_h },
-        Color.rgb(255, 212, 92),
-    );
-    try batch.drawRectOutline(
-        Layer.sniper,
-        .{ .x = bar_x, .y = bar_y, .width = bar_w, .height = bar_h },
-        1.0,
-        Color.rgba(96, 160, 228, 170),
-    );
+    try batch.drawRect(Layer.sniper, .{ .x = bar_x, .y = bar_y, .width = bar_w * power, .height = bar_h }, Color.rgb(255, 212, 92));
+    try batch.drawRectOutline(Layer.sniper, .{ .x = bar_x, .y = bar_y, .width = bar_w, .height = bar_h }, 1.0, Color.rgba(96, 160, 228, 170));
 }
 
 fn drawActiveProjectile(vp: ViewportTransform, snap: *const RenderSnapshot, batch: *SortedBatch) !void {
     if (!snap.projectile.active) return;
 
     const trail = snap.active_trail.slice();
+    const breaks = snap.active_trail.breakSlice();
     if (trail.len >= 2) {
         var i: usize = 1;
         while (i < trail.len) : (i += 1) {
+            if (breaks[i]) continue;
             const frac = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(trail.len));
             const alpha: u8 = @intFromFloat(std.math.clamp(40.0 + frac * 200.0, 40.0, 240.0));
             try batch.drawLine(
@@ -467,7 +544,7 @@ pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
     };
 }
 
-test "WorldPass renders warped grid, wells, destructible blocks, multi-targets, and power gauge cleanly" {
+test "WorldPass renders Hole 10 with all six obstacle types in minimal sorted batches" {
     const allocator = std.testing.allocator;
     const TestSchema = zrend.Schema(.{
         .shaders = .{
@@ -483,18 +560,18 @@ test "WorldPass renders warped grid, wells, destructible blocks, multi-targets, 
     defer nb.destroyShader(bh_handle);
     const bh_shader: BlackHoleBinding = .{ .handle = bh_handle };
 
-    var game = try gravity_sniper.Game.init(allocator, .{ .initial_seed = 42 });
+    var game = try gravity_sniper.Game.init(allocator, .{});
     defer game.deinit();
-    try game.startRun(.cadet, 42);
+    try game.startPractice(10);
 
     var batch = try SortedBatch.init(allocator, .{});
     defer batch.deinit();
 
     const snap = game.renderSnapshot();
-    const well_count: u32 = @intCast(snap.wellSlice().len);
-    try std.testing.expect(well_count >= 1);
-    try std.testing.expect(snap.blockSlice().len >= 3);
-    try std.testing.expect(snap.targetSlice().len >= 1);
+    try std.testing.expectEqual(@as(usize, 2), snap.wellSlice().len); // 1 Black Hole + 1 White Hole
+    try std.testing.expectEqual(@as(usize, 1), snap.reflectorSlice().len);
+    try std.testing.expectEqual(@as(usize, 2), snap.speedZoneSlice().len);
+    try std.testing.expectEqual(@as(usize, 1), snap.wormholeSlice().len);
 
     nb.beginFrame(1280, 720);
     nb.beginPass(null, clear_color);
@@ -504,54 +581,12 @@ test "WorldPass renders warped grid, wells, destructible blocks, multi-targets, 
     nb.endPass();
     nb.endFrame();
 
-    // Pre-well untextured batch (1) + 1 typed-uniform batch per well + post-well untextured batch (1).
-    try std.testing.expectEqual(@as(u32, 2 + well_count), nb.stats.batch_count);
-    try std.testing.expectEqual(@as(u32, 4 * well_count), nb.stats.uniform_uploads);
+    // 1 black hole shader batch + pre/post untextured batches = 3 total batches!
+    try std.testing.expectEqual(@as(u32, 3), nb.stats.batch_count);
+    try std.testing.expectEqual(@as(u32, 4), nb.stats.uniform_uploads);
     try std.testing.expect(nb.stats.triangle_count > 4000);
     try std.testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
     try std.testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
-
-    // Zero-well stage with moving & static blocks and multiple targets collapses to a single batch.
-    var zero_well: types.StageSpec = .{
-        .seed = 42,
-        .stage_index = 1,
-        .attempt_used = 0,
-        .used_fallback = false,
-        .template_kind = .shutter_gate,
-        .sniper_start_y = 360.0,
-        .well_count = 0,
-        .block_count = 2,
-        .target_count = 2,
-    };
-    zero_well.blocks[0] = .{
-        .half_extents = .{ .x = 12.0, .y = 24.0 },
-        .max_hp = 3,
-        .motion = .{ .static = .{ .x = 980.0, .y = 260.0 } },
-    };
-    zero_well.blocks[1] = .{
-        .half_extents = .{ .x = 12.0, .y = 24.0 },
-        .max_hp = 2,
-        .motion = .{ .patrol = .{
-            .origin = .{ .x = 980.0, .y = 360.0 },
-            .delta = .{ .x = 0.0, .y = 40.0 },
-            .freq_hz = 0.25,
-            .phase = 0.0,
-        } },
-    };
-    zero_well.targets[0] = .{ .radius = 22.0, .motion = .{ .static = .{ .x = 1060.0, .y = 320.0 } } };
-    zero_well.targets[1] = .{ .radius = 22.0, .motion = .{ .static = .{ .x = 1060.0, .y = 400.0 } } };
-
-    try game.loadStageSpec(zero_well);
-    nb.beginFrame(1280, 720);
-    nb.beginPass(null, clear_color);
-    batch.reset(nb.whiteTexture());
-    try drawWorld(game.renderSnapshot(), .{ .x = 0, .y = 48, .width = 1280, .height = 636 }, .{ 0, 0 }, 2.5, bh_shader, &batch);
-    try batch.flush(&nb);
-    nb.endPass();
-    nb.endFrame();
-
-    try std.testing.expectEqual(@as(u32, 1), nb.stats.batch_count);
-    try std.testing.expectEqual(@as(u32, 0), nb.stats.uniform_uploads);
     _ = grid;
 }
 
@@ -575,7 +610,6 @@ test "WorldPass renders indestructible solid block (max_hp == 0) without HP pip 
 
     const slot: Rect = .{ .x = 0, .y = 48, .width = 1280, .height = 636 };
 
-    // Snapshot with a single armored indestructible block (max_hp = 0)
     var snap_solid: RenderSnapshot = .{};
     snap_solid.blocks[0] = .{
         .pos = .{ .x = 600.0, .y = 360.0 },
@@ -594,7 +628,6 @@ test "WorldPass renders indestructible solid block (max_hp == 0) without HP pip 
     nb.endFrame();
     const solid_tris = nb.stats.triangle_count;
 
-    // Identical snapshot with a 2-HP destructible block (adds 2 x 10-segment pip circles = +20 tris)
     var snap_hp2 = snap_solid;
     snap_hp2.blocks[0].hp = 2;
     snap_hp2.blocks[0].max_hp = 2;

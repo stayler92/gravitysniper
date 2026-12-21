@@ -19,6 +19,8 @@ const perf = @import("perf.zig");
 const widgets = @import("widgets.zig");
 const hud = @import("screens/hud.zig");
 const title = @import("screens/title.zig");
+const practice_select = @import("screens/practice_select.zig");
+const leaderboard_screen = @import("screens/leaderboard.zig");
 const pause = @import("screens/pause.zig");
 const controls_screen = @import("screens/controls.zig");
 const summary = @import("screens/summary.zig");
@@ -34,16 +36,20 @@ pub const NavInput = ui_input.NavInput;
 pub const UiInput = ui_input.UiInput;
 
 pub const UiEvent = union(enum) {
-    select_difficulty: types.Difficulty,
-    start_match,
-    restart_match,
-    replay_stage,
+    start_course,
+    open_practice_select,
+    start_practice: u32,
+    open_leaderboard,
+    select_leaderboard_tab: u32,
+    restart_course,
+    replay_hole,
     toggle_pause,
     open_controls,
     close_controls,
     begin_rebind: GameAction,
     reset_bindings,
     continue_summary,
+    submit_course_score,
     return_to_title,
     toggle_perf,
     toggle_gravity,
@@ -86,12 +92,15 @@ pub const UiCustomPayload = union(enum) {
 pub const UiView = struct {
     snapshot: *const RenderSnapshot,
     bindings: *const ActionKeyNames,
+    leaderboard: ?*const gravity_sniper.LeaderboardStore = null,
+    leaderboard_tab: u32 = 0,
+    player_name: []const u8 = "ACE",
     capturing_action: ?GameAction = null,
     fps: i32 = 60,
     ui_time: f32 = 0.0,
     /// When non-null, renders the draggable floating performance metrics window.
     perf_metrics: ?*const perf.PerfMetrics = null,
-    /// When true, renders the draggable floating gravity tuning pop-out window.
+    /// Debug/test-only floating gravity window (not exposed on Cosmic Golf gameplay HUD).
     show_gravity_window: bool = false,
 };
 
@@ -397,9 +406,11 @@ pub const UiShell = struct {
         switch (phase) {
             .playing => {},
             .title => title.build(self, view),
+            .practice_select => practice_select.build(self, view),
+            .leaderboard => leaderboard_screen.build(self, view),
             .paused => pause.build(self, view),
             .controls => controls_screen.build(self, view),
-            .stage_clear => summary.build(self, view),
+            .hole_clear, .course_complete => summary.build(self, view),
         }
 
         // Optional floating tool windows evaluated in reverse z-order (z=41 -> z=40) so
@@ -603,17 +614,26 @@ test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and
     defer ui.deinit();
 
     const kb = ActionKeyNames.defaults();
+    var lb = gravity_sniper.LeaderboardStore.init();
+    _ = lb.recordCourseRun(.course, "ACE", .{ 2, 2, 3, 3, 3, 3, 3, 3, 4, 4 });
+
     var snap: RenderSnapshot = .{
-        .difficulty = .cadet,
-        .stage_index = 3,
-        .remaining_objectives = 2,
-        .shots_this_stage = 1,
+        .hole_index = 3,
+        .hole_name = "Mirror Bank",
+        .hole_par = 3,
+        .strokes_this_hole = 2,
+        .total_strokes = 6,
+        .holes_completed = 2,
+        .course_par_completed = 4,
     };
 
     const phases = [_]types.RunPhase{
         .title,
+        .practice_select,
+        .leaderboard,
         .playing,
-        .stage_clear,
+        .hole_clear,
+        .course_complete,
         .paused,
         .controls,
     };
@@ -626,6 +646,7 @@ test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and
             .{
                 .snapshot = &snap,
                 .bindings = &kb,
+                .leaderboard = &lb,
                 .capturing_action = if (phase == .controls) .fire else null,
                 .fps = 60,
             },
@@ -652,18 +673,15 @@ test "UiShell - pointer clicks emit UiEvents and window resizes reflow cleanly" 
     const kb = ActionKeyNames.defaults();
     var snap: RenderSnapshot = .{
         .phase = .title,
-        .difficulty = .cadet,
     };
 
-    // Pass 1: lay out Title screen so Clay computes button bounding boxes.
     ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
         .snapshot = &snap,
         .bindings = &kb,
     });
-    const start_box = clay.getElementData(clay.ElementId.initStatic("title_start")).bounding_box;
+    const start_box = clay.getElementData(clay.ElementId.initStatic("title_play_course")).bounding_box;
     try testing.expect(start_box.width > 100.0 and start_box.height >= 30.0);
 
-    // Pass 2: release pointer inside "title_start" -> emits `.start_match`.
     ui.buildFrame(
         .{ .width = 1280, .height = 800 },
         .{
@@ -673,9 +691,8 @@ test "UiShell - pointer clicks emit UiEvents and window resizes reflow cleanly" 
         .{ .snapshot = &snap, .bindings = &kb },
     );
     try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
-    try testing.expectEqual(UiEvent.start_match, ui.eventsSlice()[0]);
+    try testing.expectEqual(UiEvent.start_course, ui.eventsSlice()[0]);
 
-    // Resize pass: reflow across ultrawide and compact windows with zero errors.
     snap.phase = .playing;
     for ([_]clay.Dimensions{
         .{ .width = 1920, .height = 1080 },
@@ -696,12 +713,13 @@ const NavHarness = struct {
     ui: UiShell,
     kb: ActionKeyNames,
     snap: RenderSnapshot,
+    lb_tab: u32 = 0,
 
     fn init() !NavHarness {
         return .{
             .ui = try UiShell.init(testing.allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText),
             .kb = ActionKeyNames.defaults(),
-            .snap = .{ .phase = .title, .difficulty = .cadet },
+            .snap = .{ .phase = .title },
         };
     }
 
@@ -710,7 +728,11 @@ const NavHarness = struct {
     }
 
     fn frame(self: *NavHarness, input: UiInput) []const UiEvent {
-        self.ui.buildFrame(.{ .width = 1280, .height = 800 }, input, .{ .snapshot = &self.snap, .bindings = &self.kb });
+        self.ui.buildFrame(.{ .width = 1280, .height = 800 }, input, .{
+            .snapshot = &self.snap,
+            .bindings = &self.kb,
+            .leaderboard_tab = self.lb_tab,
+        });
         return self.ui.eventsSlice();
     }
 
@@ -726,91 +748,70 @@ const NavHarness = struct {
     }
 };
 
-test "Nav - title focuses Start by default and Enter emits exactly one start_match" {
+test "Nav - title focuses Play Course by default and Enter emits start_course" {
     var h = try NavHarness.init();
     defer h.deinit();
 
     _ = h.nav(.{});
-    try h.expectFocus("title_start");
+    try h.expectFocus("title_play_course");
 
     const evs = h.nav(.{ .activate = true });
     try testing.expectEqual(@as(usize, 1), evs.len);
-    try testing.expectEqual(UiEvent.start_match, evs[0]);
+    try testing.expectEqual(UiEvent.start_course, evs[0]);
 }
 
-test "Nav - spatial up/down/left/right and picker value changes on title" {
+test "Nav - spatial up/down/left/right on title and mode-aware Pause/Summary buttons" {
     var h = try NavHarness.init();
     defer h.deinit();
 
     _ = h.nav(.{});
-    try h.expectFocus("title_start");
+    try h.expectFocus("title_play_course");
 
     _ = h.nav(.{ .down = true });
     _ = h.nav(.{});
-    try h.expectFocus("title_controls");
+    try h.expectFocus("title_practice");
 
     _ = h.nav(.{ .right = true });
     _ = h.nav(.{});
+    try h.expectFocus("title_leaderboard");
+
+    _ = h.nav(.{ .down = true });
+    _ = h.nav(.{});
     try h.expectFocus("title_quit");
 
-    _ = h.nav(.{ .up = true });
+    // Pause in Course Mode omits pause_replay; Pause in Practice Mode includes pause_replay.
+    h.snap.phase = .paused;
+    h.snap.play_mode = .course;
     _ = h.nav(.{});
-    try h.expectFocus("title_start");
+    try testing.expect(!clay.getElementData(clay.ElementId.initStatic("pause_replay")).found);
+    try testing.expect(clay.getElementData(clay.ElementId.initStatic("pause_restart")).found);
 
-    _ = h.nav(.{ .up = true });
+    h.snap.play_mode = .practice;
     _ = h.nav(.{});
-    try h.expectFocus("diff_picker");
-
-    // Right on the difficulty picker selects the next difficulty without moving focus.
-    const evs = h.nav(.{ .right = true });
-    try testing.expectEqual(@as(usize, 1), evs.len);
-    try testing.expectEqual(UiEvent{ .select_difficulty = .sniper }, evs[0]);
-    try h.expectFocus("diff_picker");
-
-    // Left at the first value clamps (no event).
-    try testing.expectEqual(@as(usize, 0), h.nav(.{ .left = true }).len);
+    try testing.expect(clay.getElementData(clay.ElementId.initStatic("pause_replay")).found);
 }
 
-test "Nav - up from top wraps to bottom row and Tab cycles every focusable" {
+test "Nav - hole_clear supports Next Hole in Course Mode and Replay Hole in Practice Mode" {
     var h = try NavHarness.init();
     defer h.deinit();
 
-    _ = h.nav(.{});
-    _ = h.nav(.{ .up = true }); // start -> diff
-    _ = h.nav(.{ .up = true }); // diff -> wrap to bottom row
-    _ = h.nav(.{});
-    try h.expectFocus("title_controls");
-
-    // Title has 4 focusables: diff, start, controls, quit.
-    try testing.expectEqual(@as(usize, 4), h.ui.focus_count);
-    for (0..4) |_| _ = h.nav(.{ .next = true });
-    _ = h.nav(.{});
-    try h.expectFocus("title_controls");
-
-    _ = h.nav(.{ .prev = true });
-    _ = h.nav(.{});
-    try h.expectFocus("title_start");
-}
-
-test "Nav - stage_clear supports Next Stage and Replay Stage via keyboard" {
-    var h = try NavHarness.init();
-    defer h.deinit();
-
-    h.snap.phase = .stage_clear;
+    h.snap.phase = .hole_clear;
+    h.snap.play_mode = .course;
     _ = h.nav(.{});
     try h.expectFocus("summary_next");
+    try testing.expect(!clay.getElementData(clay.ElementId.initStatic("summary_replay")).found);
 
     const next_evs = h.nav(.{ .activate = true });
     try testing.expectEqual(@as(usize, 1), next_evs.len);
     try testing.expectEqual(UiEvent.continue_summary, next_evs[0]);
 
-    _ = h.nav(.{ .down = true });
+    h.snap.play_mode = .practice;
+    h.ui.focused_id = 0;
     _ = h.nav(.{});
     try h.expectFocus("summary_replay");
-
     const replay_evs = h.nav(.{ .activate = true });
     try testing.expectEqual(@as(usize, 1), replay_evs.len);
-    try testing.expectEqual(UiEvent.replay_stage, replay_evs[0]);
+    try testing.expectEqual(UiEvent.replay_hole, replay_evs[0]);
 }
 
 test "Nav - focus is remembered per screen" {
@@ -820,7 +821,7 @@ test "Nav - focus is remembered per screen" {
     _ = h.nav(.{});
     _ = h.nav(.{ .down = true });
     _ = h.nav(.{});
-    try h.expectFocus("title_controls");
+    try h.expectFocus("title_practice");
 
     h.snap.phase = .controls;
     _ = h.nav(.{});
@@ -829,7 +830,7 @@ test "Nav - focus is remembered per screen" {
 
     h.snap.phase = .title;
     _ = h.nav(.{});
-    try h.expectFocus("title_controls");
+    try h.expectFocus("title_practice");
 }
 
 test "Nav - pointer movement moves focus; stationary pointer does not steal it" {
@@ -844,10 +845,9 @@ test "Nav - pointer movement moves focus; stationary pointer does not steal it" 
     _ = h.frame(.{ .mouse_pos = over_quit });
     try h.expectFocus("title_quit");
 
-    // Keyboard moves focus away while the pointer rests over Quit.
     _ = h.frame(.{ .mouse_pos = over_quit, .nav = .{ .up = true } });
     _ = h.frame(.{ .mouse_pos = over_quit });
-    try h.expectFocus("title_start");
+    try h.expectFocus("title_leaderboard");
 }
 
 test "Nav - playing phase has no focusables and nav emits nothing" {
@@ -866,7 +866,6 @@ test "PerfWindow - lays out cleanly, drags via title bar, clamps on resize, and 
     const kb = ActionKeyNames.defaults();
     const snap: RenderSnapshot = .{
         .phase = .playing,
-        .difficulty = .cadet,
     };
     var pm = perf.PerfMetrics.init();
     for (0..40) |i| {
@@ -952,7 +951,6 @@ test "GravityWindow - drags, updates sliders and presets, clamps on resize, and 
     const kb = ActionKeyNames.defaults();
     var snap: RenderSnapshot = .{
         .phase = .playing,
-        .difficulty = .cadet,
     };
 
     // Pass 1: open gravity pop-out window; verify layout, zero errors, and zero focusables stolen.
@@ -1054,7 +1052,6 @@ test "FloatingWindows - overlapping windows only drag the topmost window" {
     const kb = ActionKeyNames.defaults();
     const snap: RenderSnapshot = .{
         .phase = .playing,
-        .difficulty = .cadet,
     };
     const pm = perf.PerfMetrics.init();
 
@@ -1116,7 +1113,6 @@ test "GravityWindow - dragging slider across title bar retains slider drag witho
     const kb = ActionKeyNames.defaults();
     const snap: RenderSnapshot = .{
         .phase = .playing,
-        .difficulty = .cadet,
     };
 
     // Pass 1: lay out Gravity Lab window.

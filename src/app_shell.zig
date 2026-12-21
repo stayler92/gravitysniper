@@ -10,16 +10,47 @@ const ui_shell = @import("ui/shell.zig");
 
 const Game = gravity_sniper.Game;
 const sim_log = gravity_sniper.log;
+const leaderboard_mod = gravity_sniper.leaderboard;
 pub const KeyBindings = controls.KeyBindings;
 pub const GameAction = controls.GameAction;
 
 pub const AppState = struct {
-    seed_counter: u64 = 2026_1211,
     bindings: KeyBindings = KeyBindings.defaults(),
     capturing_action: ?GameAction = null,
     perf_metrics: ui_perf.PerfMetrics = ui_perf.PerfMetrics.init(),
     show_perf: bool = false,
     show_gravity: bool = false,
+
+    leaderboard: leaderboard_mod.LeaderboardStore = leaderboard_mod.LeaderboardStore.init(),
+    leaderboard_tab: u32 = 0,
+    leaderboard_dirty: bool = false,
+    player_name_buf: [leaderboard_mod.MAX_NAME_LEN]u8 = initDefaultName(),
+    player_name_len: usize = 3,
+
+    fn initDefaultName() [leaderboard_mod.MAX_NAME_LEN]u8 {
+        var b: [leaderboard_mod.MAX_NAME_LEN]u8 = @splat(0);
+        b[0] = 'A';
+        b[1] = 'C';
+        b[2] = 'E';
+        return b;
+    }
+
+    pub fn playerName(self: *const AppState) []const u8 {
+        return self.player_name_buf[0..self.player_name_len];
+    }
+
+    pub fn pushNameChar(self: *AppState, ch: u8) void {
+        if (self.player_name_len >= leaderboard_mod.MAX_NAME_LEN) return;
+        if (!leaderboard_mod.PlayerName.isAllowedChar(ch)) return;
+        self.player_name_buf[self.player_name_len] = std.ascii.toUpper(ch);
+        self.player_name_len += 1;
+    }
+
+    pub fn popNameChar(self: *AppState) void {
+        if (self.player_name_len > 0) {
+            self.player_name_len -= 1;
+        }
+    }
 };
 
 /// Dispatches a slice of typed `UiEvent`s against `AppState` and `Game`.
@@ -33,16 +64,15 @@ pub fn handleUiEvents(app: *AppState, game: *Game, events: []const ui_shell.UiEv
 /// Dispatches a single typed `UiEvent` against `AppState` and `Game`.
 pub fn handleUiEvent(app: *AppState, game: *Game, ev: ui_shell.UiEvent) !void {
     switch (ev) {
-        .select_difficulty => |d| game.setDifficulty(d),
-        .start_match => {
-            app.seed_counter +%= 1;
-            try game.startRun(game.simConfig().difficulty, app.seed_counter);
+        .start_course => try game.startCourse(),
+        .open_practice_select => game.openPracticeSelect(),
+        .start_practice => |hole_idx| try game.startPractice(hole_idx),
+        .open_leaderboard => game.openLeaderboard(),
+        .select_leaderboard_tab => |tab| {
+            app.leaderboard_tab = @min(tab, @as(u32, gravity_sniper.types.COURSE_HOLE_COUNT));
         },
-        .restart_match => {
-            app.seed_counter +%= 1;
-            try game.restartRun(app.seed_counter);
-        },
-        .replay_stage => try game.replayStage(),
+        .restart_course => try game.restartCourse(),
+        .replay_hole => _ = try game.replayHole(),
         .toggle_pause => game.togglePause(),
         .open_controls => {
             app.capturing_action = null;
@@ -60,6 +90,14 @@ pub fn handleUiEvent(app: *AppState, game: *Game, ev: ui_shell.UiEvent) !void {
             app.bindings.resetDefaults();
         },
         .continue_summary => try game.continueFromSummary(),
+        .submit_course_score => {
+            const rs = game.runState();
+            if (rs.phase == .course_complete and rs.play_mode == .course and !rs.score_submitted) {
+                _ = app.leaderboard.recordCourseRun(.course, app.playerName(), rs.hole_strokes);
+                game.markScoreSubmitted();
+                app.leaderboard_dirty = true;
+            }
+        },
         .return_to_title => {
             app.capturing_action = null;
             game.returnToTitle();
@@ -347,22 +385,24 @@ test "logFn captures scoped .sim logs during capture window and restores default
     try testing.expect(!isDebugIoLogMode());
 }
 
-test "handleUiEvents shares unified dispatch across toggles and simulation commands" {
+test "handleUiEvents shares unified dispatch across Cosmic Golf modes and toggles" {
     var app: AppState = .{};
-    var game = try Game.init(testing.allocator, .{ .initial_seed = 100 });
+    var game = try Game.init(testing.allocator, .{});
     defer game.deinit();
 
     try handleUiEvents(&app, &game, &.{
         .toggle_perf,
-        .toggle_gravity,
-        .{ .select_difficulty = .sniper },
-        .start_match,
+        .{ .start_practice = 5 },
     });
 
     try testing.expect(app.show_perf);
-    try testing.expect(app.show_gravity);
-    try testing.expectEqual(gravity_sniper.types.Difficulty.sniper, game.simConfig().difficulty);
+    try testing.expectEqual(gravity_sniper.types.PlayMode.practice, game.runState().play_mode);
+    try testing.expectEqual(@as(u32, 5), game.runState().hole_index);
     try testing.expectEqual(gravity_sniper.types.RunPhase.playing, game.runState().phase);
+
+    try handleUiEvents(&app, &game, &.{.start_course});
+    try testing.expectEqual(gravity_sniper.types.PlayMode.course, game.runState().play_mode);
+    try testing.expectEqual(@as(u32, 1), game.runState().hole_index);
 }
 
 test "emitExternalLog captures external platform messages inside active capture window" {

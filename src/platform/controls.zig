@@ -1,6 +1,6 @@
 //! Rebindable keyboard control table bridging physical Raylib keys to platform-agnostic
-//! Gravity Sniper actions. Supports conflict-swapping rebinds, reset-to-defaults, and
-//! interactive key capture for the Controls screen.
+//! Gravity Sniper Cosmic Golf actions. Supports conflict-swapping rebinds, reset-to-defaults,
+//! and interactive key capture for the Controls screen.
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const rl = @import("c.zig").rl;
@@ -14,8 +14,6 @@ pub const NavInput = ui_input.NavInput;
 
 pub fn defaultKey(action: GameAction) c_int {
     return switch (action) {
-        .move_up => rl.KEY_W,
-        .move_down => rl.KEY_S,
         .aim_ccw => rl.KEY_A,
         .aim_cw => rl.KEY_D,
         .power_down => rl.KEY_Q,
@@ -97,8 +95,6 @@ pub const KeyBindings = struct {
     /// Reads current Raylib keyboard state into platform-agnostic `SimInput`.
     pub fn pollSimInput(self: *const KeyBindings) SimInput {
         return .{
-            .move_up = self.isDown(.move_up),
-            .move_down = self.isDown(.move_down),
             .aim_ccw = self.isDown(.aim_ccw),
             .aim_cw = self.isDown(.aim_cw),
             .power_down = self.isDown(.power_down),
@@ -108,15 +104,15 @@ pub const KeyBindings = struct {
         };
     }
 
-    /// Polls menu navigation keys (arrow keys + bound movement/aim keys, Tab/Shift+Tab,
+    /// Polls menu navigation keys (arrow keys + W/S + bound aim keys, Tab/Shift+Tab,
     /// Enter/KP-Enter/Space) with hold-to-repeat, plus mouse movement detection.
     pub fn pollNavInput(self: *const KeyBindings) NavInput {
         const shift = rl.IsKeyDown(rl.KEY_LEFT_SHIFT) or rl.IsKeyDown(rl.KEY_RIGHT_SHIFT);
         const alt = rl.IsKeyDown(rl.KEY_LEFT_ALT) or rl.IsKeyDown(rl.KEY_RIGHT_ALT);
         const delta = rl.GetMouseDelta();
         return .{
-            .up = navKey(rl.KEY_UP) or navKey(self.get(.move_up)),
-            .down = navKey(rl.KEY_DOWN) or navKey(self.get(.move_down)),
+            .up = navKey(rl.KEY_UP) or navKey(rl.KEY_W),
+            .down = navKey(rl.KEY_DOWN) or navKey(rl.KEY_S),
             .left = navKey(rl.KEY_LEFT) or navKey(self.get(.aim_ccw)),
             .right = navKey(rl.KEY_RIGHT) or navKey(self.get(.aim_cw)),
             .next = navKey(rl.KEY_TAB) and !shift,
@@ -229,18 +225,14 @@ pub fn formatKeyName(key: c_int) []const u8 {
 
 const testing = std.testing;
 
-test "KeyBindings - defaults match W/S vertical, A/D angle, Q/E power, Space fire" {
+test "KeyBindings - defaults match A/D angle, Q/E power, Space fire, R abort" {
     const kb = KeyBindings.defaults();
-    try testing.expectEqual(@as(c_int, rl.KEY_W), kb.get(.move_up));
-    try testing.expectEqual(@as(c_int, rl.KEY_S), kb.get(.move_down));
     try testing.expectEqual(@as(c_int, rl.KEY_A), kb.get(.aim_ccw));
     try testing.expectEqual(@as(c_int, rl.KEY_D), kb.get(.aim_cw));
     try testing.expectEqual(@as(c_int, rl.KEY_Q), kb.get(.power_down));
     try testing.expectEqual(@as(c_int, rl.KEY_E), kb.get(.power_up));
     try testing.expectEqual(@as(c_int, rl.KEY_SPACE), kb.get(.fire));
-    try testing.expectEqualStrings("Q", kb.keyName(.power_down));
-    try testing.expectEqualStrings("E", kb.keyName(.power_up));
-    try testing.expectEqualStrings("SPACE", kb.keyName(.fire));
+    try testing.expectEqual(@as(c_int, rl.KEY_R), kb.get(.abort_shot));
 
     const names = kb.keyNames();
     const default_names = ActionKeyNames.defaults();
@@ -252,23 +244,18 @@ test "KeyBindings - defaults match W/S vertical, A/D angle, Q/E power, Space fir
 test "KeyBindings - rebind swaps conflicts cleanly and reset restores defaults" {
     var kb = KeyBindings.defaults();
 
-    // Invalid key rejected without mutating existing binding.
-    try testing.expect(!kb.rebind(.move_up, rl.KEY_NULL));
-    try testing.expectEqual(@as(c_int, rl.KEY_W), kb.get(.move_up));
+    try testing.expect(!kb.rebind(.aim_ccw, rl.KEY_NULL));
+    try testing.expectEqual(@as(c_int, rl.KEY_A), kb.get(.aim_ccw));
 
-    // Rebinding to an unbound key updates directly.
-    try testing.expect(kb.rebind(.move_up, rl.KEY_UP));
-    try testing.expectEqual(@as(c_int, rl.KEY_UP), kb.get(.move_up));
+    try testing.expect(kb.rebind(.aim_ccw, rl.KEY_UP));
+    try testing.expectEqual(@as(c_int, rl.KEY_UP), kb.get(.aim_ccw));
 
-    // Rebinding power_up to a key held by power_down swaps the two keys.
     try testing.expect(kb.rebind(.power_up, rl.KEY_Q));
     try testing.expectEqual(@as(c_int, rl.KEY_Q), kb.get(.power_up));
     try testing.expectEqual(@as(c_int, rl.KEY_E), kb.get(.power_down));
 
-    // Reset restores all defaults.
     kb.resetDefaults();
-    try testing.expectEqual(@as(c_int, rl.KEY_W), kb.get(.move_up));
+    try testing.expectEqual(@as(c_int, rl.KEY_A), kb.get(.aim_ccw));
     try testing.expectEqual(@as(c_int, rl.KEY_Q), kb.get(.power_down));
     try testing.expectEqual(@as(c_int, rl.KEY_E), kb.get(.power_up));
-    try testing.expectEqual(@as(c_int, rl.KEY_SPACE), kb.get(.fire));
 }

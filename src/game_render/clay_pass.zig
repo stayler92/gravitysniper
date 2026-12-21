@@ -392,7 +392,6 @@ test "ClayUiPass renders title screen cards, borders, FontAtlas text, and custom
     const kb = ui_shell.ActionKeyNames.defaults();
     const snap: gravity_sniper.RenderSnapshot = .{
         .phase = .title,
-        .difficulty = .cadet,
     };
     ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
         .snapshot = &snap,
@@ -462,7 +461,6 @@ test "ClayUiPass renders floating performance window graph and CPU phase bar wit
     const kb = ui_shell.ActionKeyNames.defaults();
     const snap: gravity_sniper.RenderSnapshot = .{
         .phase = .playing,
-        .difficulty = .cadet,
     };
     ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
         .snapshot = &snap,
@@ -516,7 +514,6 @@ test "ClayUiPass renders floating gravity settings window sliders cleanly" {
     const kb = ui_shell.ActionKeyNames.defaults();
     const snap: gravity_sniper.RenderSnapshot = .{
         .phase = .playing,
-        .difficulty = .cadet,
     };
     ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
         .snapshot = &snap,

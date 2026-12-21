@@ -7,8 +7,6 @@ const std = @import("std");
 const clay = @import("clay");
 
 pub const GameAction = enum {
-    move_up,
-    move_down,
     aim_ccw,
     aim_cw,
     power_down,
@@ -22,8 +20,6 @@ pub const GameAction = enum {
 
     pub fn label(self: GameAction) []const u8 {
         return switch (self) {
-            .move_up => "Move Up",
-            .move_down => "Move Down",
             .aim_ccw => "Aim Up / CCW",
             .aim_cw => "Aim Down / CW",
             .power_down => "Power Down",
@@ -37,8 +33,6 @@ pub const GameAction = enum {
 
     pub fn defaultKeyName(self: GameAction) []const u8 {
         return switch (self) {
-            .move_up => "W",
-            .move_down => "S",
             .aim_ccw => "A",
             .aim_cw => "D",
             .power_down => "Q",
@@ -106,10 +100,8 @@ pub const UiInput = struct {
 
 const testing = std.testing;
 
-test "ActionKeyNames.defaults matches default action labels and key names" {
+test "ActionKeyNames.defaults matches default Cosmic Golf action labels and key names" {
     const names = ActionKeyNames.defaults();
-    try testing.expectEqualStrings("W", names.keyName(.move_up));
-    try testing.expectEqualStrings("S", names.keyName(.move_down));
     try testing.expectEqualStrings("A", names.keyName(.aim_ccw));
     try testing.expectEqualStrings("D", names.keyName(.aim_cw));
     try testing.expectEqualStrings("Q", names.keyName(.power_down));

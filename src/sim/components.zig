@@ -3,11 +3,13 @@ const ecs = @import("ecs");
 const types = @import("types.zig");
 
 const Vec2 = types.Vec2;
-const Difficulty = types.Difficulty;
+const PlayMode = types.PlayMode;
 const RunPhase = types.RunPhase;
 const MotionPath = types.MotionPath;
-const StageSpec = types.StageSpec;
+const HoleSpec = types.HoleSpec;
 const ShotOutcome = types.ShotOutcome;
+const SpeedZoneKind = types.SpeedZoneKind;
+const WormholeEndpoint = types.WormholeEndpoint;
 
 pub const Position = struct {
     x: f32 = 0.0,
@@ -70,12 +72,38 @@ pub const Collider = struct {
     shape: ColliderShape = .{ .circle = 20.0 },
 };
 
-/// Gravitational attractor component (mass only; solid core lives on `Collider`).
+/// Gravitational well component: `mass > 0` is an attractive Black Hole;
+/// `mass < 0` is a repulsive White Hole. Solid lethal core lives on `Collider`.
 pub const GravitySource = struct {
     mass: f32 = 2000.0,
+
+    pub fn isWhiteHole(self: GravitySource) bool {
+        return self.mass < 0.0;
+    }
 };
 
-/// Generic destructibility component (blocks, targets, or any damageable entity).
+/// Flat angled mirror obstacle that elastically reflects projectiles.
+pub const Reflector = struct {
+    half_length: f32 = 44.0,
+    angle: f32 = 0.0,
+    thickness: f32 = 5.0,
+};
+
+/// Scalar velocity-scaling field zone (accelerator boost zone or decelerator drag nebula).
+pub const SpeedZone = struct {
+    kind: SpeedZoneKind = .accelerator,
+    shape: ColliderShape = .{ .circle = 60.0 },
+    rate: f32 = 1.6,
+};
+
+/// One endpoint of a bidirectional paired wormhole.
+pub const Wormhole = struct {
+    pair_id: u8 = 0,
+    endpoint: WormholeEndpoint = .a,
+    radius: f32 = 22.0,
+};
+
+/// Generic destructibility component (goals or optional damageable entities).
 pub const Health = struct {
     current: u8 = 1,
     max: u8 = 1,
@@ -91,24 +119,26 @@ pub const Health = struct {
     }
 };
 
-/// Zero-size tag identifying entities that must all be destroyed to clear a stage.
+/// Zero-size tag identifying entities that must be sunk to clear a hole.
 pub const Objective = struct {};
 
 pub const Projectile = struct {
     flight_time: f32 = 0.0,
     sample_tick: u32 = 0,
+    ignore_wormhole_pair: ?u8 = null,
+    ignore_wormhole_endpoint: WormholeEndpoint = .a,
 };
 
 pub const Sniper = struct {
+    tee_y: f32 = 360.0,
     aim_angle: f32 = 0.0,
     prev_aim_angle: f32 = 0.0,
     power: f32 = types.DEFAULT_POWER,
 };
 
 /// Platform-agnostic gameplay input state fed by any frontend each frame.
+/// Note: player is locked to the hole's predetermined tee (no vertical rail movement).
 pub const SimInput = struct {
-    move_up: bool = false,
-    move_down: bool = false,
     aim_ccw: bool = false,
     aim_cw: bool = false,
     power_down: bool = false,
@@ -134,6 +164,9 @@ pub const HitEvent = struct {
 
 pub const TrailBuffer = struct {
     points: [types.MAX_TRAIL_POINTS]Vec2 = undefined,
+    /// When `breaks[i]` is true, renderers skip drawing a connecting segment from `i - 1` to `i`
+    /// (used for clean visual discontinuities across wormhole teleports).
+    breaks: [types.MAX_TRAIL_POINTS]bool = @splat(false),
     count: usize = 0,
 
     pub fn clear(self: *TrailBuffer) void {
@@ -143,6 +176,15 @@ pub const TrailBuffer = struct {
     pub fn push(self: *TrailBuffer, p: Vec2) void {
         if (self.count < types.MAX_TRAIL_POINTS) {
             self.points[self.count] = p;
+            self.breaks[self.count] = false;
+            self.count += 1;
+        }
+    }
+
+    pub fn pushBreak(self: *TrailBuffer, p: Vec2) void {
+        if (self.count < types.MAX_TRAIL_POINTS) {
+            self.points[self.count] = p;
+            self.breaks[self.count] = true;
             self.count += 1;
         }
     }
@@ -150,9 +192,13 @@ pub const TrailBuffer = struct {
     pub fn slice(self: *const TrailBuffer) []const Vec2 {
         return self.points[0..self.count];
     }
+
+    pub fn breakSlice(self: *const TrailBuffer) []const bool {
+        return self.breaks[0..self.count];
+    }
 };
 
-/// Ring buffer storing the most recent completed shot trail on the current stage.
+/// Ring buffer storing the single most recent completed shot trail on the current hole.
 pub const GhostTrails = struct {
     trails: [types.MAX_GHOST_TRAILS]TrailBuffer = @splat(.{}),
     count: usize = 0,
@@ -178,19 +224,9 @@ pub const GhostTrails = struct {
             self.count = cap;
         }
     }
-
-    pub fn trimTo(self: *GhostTrails, max_keep: usize) void {
-        const cap = @min(max_keep, types.MAX_GHOST_TRAILS);
-        if (self.count <= cap) return;
-        const drop = self.count - cap;
-        var i: usize = 0;
-        while (i < cap) : (i += 1) {
-            self.trails[i] = self.trails[i + drop];
-        }
-        self.count = cap;
-    }
 };
 
+/// Straight gravity-free aim ray cache (never leaks final outcomes).
 pub const PreviewCache = struct {
     points: [types.MAX_PREVIEW_POINTS]Vec2 = undefined,
     count: usize = 0,
@@ -214,6 +250,15 @@ pub const RenderEventPayload = union(enum) {
         aim_angle: f32,
         power: f32,
     },
+    reflected: struct {
+        pos: Vec2,
+        normal: Vec2,
+    },
+    warped: struct {
+        from_pos: Vec2,
+        to_pos: Vec2,
+        pair_id: u8,
+    },
     impact: struct {
         pos: Vec2,
         outcome: ShotOutcome,
@@ -225,7 +270,7 @@ pub const RenderEventPayload = union(enum) {
 
 pub const RenderEvent = struct {
     seq: u64 = 0,
-    payload: RenderEventPayload = .{ .stage_loaded = .{ .stage_index = 0 } },
+    payload: RenderEventPayload = .{ .stage_loaded = .{ .stage_index = 1 } },
 };
 
 /// Fixed-capacity chronological ring of recent simulation events with strictly monotonic `seq`.
@@ -256,38 +301,36 @@ pub const RenderEvents = struct {
     }
 };
 
-/// Tunable runtime simulation configuration (difficulty assistance & gravity tuning parameters).
+/// Universal simulation configuration (no difficulty tiers or handicaps).
 pub const SimConfig = struct {
-    difficulty: Difficulty = .cadet,
     gravity: types.GravityParams = .{},
 };
 
-/// Fixed-timestep simulation timing for the active stage.
+/// Fixed-timestep simulation timing for the active hole.
 pub const StageClock = struct {
     tick: u64 = 0,
     stage_time: f32 = 0.0,
 };
 
-/// Run and stage progression state owned by the headless simulation.
+/// Course & Practice progression state owned by the headless simulation.
 pub const RunState = struct {
     phase: RunPhase = .title,
-    run_seed: u64 = 1,
-    stage_index: u32 = 1,
+    play_mode: PlayMode = .course,
+    hole_index: u32 = 1,
 
-    shots_this_stage: u32 = 0,
-    total_shots: u32 = 0,
-    stages_cleared: u32 = 0,
+    strokes_this_hole: u32 = 0,
+    total_strokes: u32 = 0,
+    holes_completed: u32 = 0,
+    hole_strokes: [types.COURSE_HOLE_COUNT]u32 = @splat(0),
+    course_par_completed: u32 = 0,
+    course_total_par: u32 = 0,
     last_outcome: ShotOutcome = .in_flight,
+    score_submitted: bool = false,
 
-    stage_spec: StageSpec = .{
-        .seed = 1,
-        .stage_index = 1,
-        .attempt_used = 0,
-        .used_fallback = false,
-        .template_kind = .front_wall,
-        .sniper_start_y = 360.0,
-        .well_count = 0,
-        .block_count = 0,
-        .target_count = 0,
+    hole_spec: HoleSpec = .{
+        .hole_index = 1,
+        .name = "Hole 1",
+        .par = 2,
+        .tee_y = 360.0,
     },
 };

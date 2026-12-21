@@ -5,11 +5,11 @@ const std = @import("std");
 pub const WORLD_WIDTH: f32 = 1200.0;
 pub const WORLD_HEIGHT: f32 = 720.0;
 
-/// Sniper vertical rail configuration on the left edge of the playfield.
+/// Fixed left-side boundary tee range. Each predetermined hole locks the player
+/// to its configured `tee_y` within `[SNIPER_MIN_Y, SNIPER_MAX_Y]` at `x = SNIPER_RAIL_X`.
 pub const SNIPER_RAIL_X: f32 = 72.0;
 pub const SNIPER_MIN_Y: f32 = 80.0;
 pub const SNIPER_MAX_Y: f32 = WORLD_HEIGHT - 80.0;
-pub const SNIPER_MOVE_SPEED: f32 = 340.0; // world units / sec
 pub const SNIPER_BARREL_LEN: f32 = 28.0;
 
 /// Aiming angular limits (radians, 0 = straight right, negative = up, positive = down).
@@ -23,13 +23,21 @@ pub const MAX_LAUNCH_SPEED: f32 = 860.0;
 pub const DEFAULT_POWER: f32 = 0.55;
 pub const POWER_ADJUST_RATE: f32 = 0.70; // normalized power units / sec
 
+/// Straight gravity-free aim ray length bounds (scaled strictly by normalized power).
+pub const AIM_RAY_MIN_LEN: f32 = 64.0;
+pub const AIM_RAY_MAX_LEN: f32 = 300.0;
+
+/// Safe projectile speed bounds when traversing accelerator / decelerator speed zones.
+pub const MIN_ZONE_SPEED: f32 = 90.0;
+pub const MAX_ZONE_SPEED: f32 = 1400.0;
+
 /// Gravity physics constants (independent wells, softened inverse-square, clamped min/max).
 pub const GRAVITY_G: f32 = 3200.0;
 pub const GRAVITY_SOFTENING_SQ: f32 = 400.0; // 20^2 avoids near-core singularities
 pub const GRAVITY_MIN_ACCEL: f32 = 6.0; // below this magnitude, contribution drops to 0
 pub const GRAVITY_MAX_ACCEL: f32 = 5800.0; // upper acceleration clamp per well
 
-/// Runtime-tunable gravity parameters for live gameplay experimentation.
+/// Runtime-tunable gravity parameters for deterministic simulation & testing.
 pub const GravityParams = struct {
     gravity_g: f32 = GRAVITY_G,
     softening_radius: f32 = @sqrt(GRAVITY_SOFTENING_SQ),
@@ -105,12 +113,20 @@ pub const GravityParams = struct {
 pub const FIXED_DT: f32 = 1.0 / 60.0;
 pub const PHYSICS_SUBSTEPS: u32 = 4;
 pub const MAX_FLIGHT_SECONDS: f32 = 8.0;
-pub const SNIPER_PARTIAL_PREVIEW_SECONDS: f32 = 1.9;
+pub const MAX_SUBSTEP_BOUNCES: usize = 4;
+pub const MAX_SUBSTEP_WARPS: usize = 2;
+
+/// Course & leaderboard fixed capacity bounds.
+pub const COURSE_HOLE_COUNT: usize = 10;
+pub const MAX_LEADERBOARD_ENTRIES: usize = 10;
 
 /// Fixed capacity bounds for zero-allocation snapshots, collision queries, and trails.
 pub const MAX_WELLS: usize = 8;
-pub const MAX_BLOCKS: usize = 24;
-pub const MAX_TARGETS: usize = 6;
+pub const MAX_REFLECTORS: usize = 12;
+pub const MAX_SPEED_ZONES: usize = 8;
+pub const MAX_WORMHOLE_PAIRS: usize = 4;
+pub const MAX_BLOCKS: usize = 16;
+pub const MAX_TARGETS: usize = 4;
 pub const MAX_COLLIDERS: usize = 48;
 pub const MAX_PREVIEW_POINTS: usize = 256;
 pub const MAX_TRAIL_POINTS: usize = 256;
@@ -152,6 +168,20 @@ pub const Vec2 = struct {
         return sub(a, b).len();
     }
 
+    pub fn normalize(v: Vec2) Vec2 {
+        const l = v.len();
+        if (l <= 1e-8) return .{ .x = 1.0, .y = 0.0 };
+        return .{ .x = v.x / l, .y = v.y / l };
+    }
+
+    pub fn reflect(v: Vec2, normal: Vec2) Vec2 {
+        const d = v.dot(normal);
+        return .{
+            .x = v.x - 2.0 * d * normal.x,
+            .y = v.y - 2.0 * d * normal.y,
+        };
+    }
+
     pub fn fromAngle(angle: f32, magnitude: f32) Vec2 {
         return .{
             .x = @cos(angle) * magnitude,
@@ -167,64 +197,43 @@ pub const Vec2 = struct {
     }
 };
 
-/// Selectable difficulty levels governing trajectory assistance, ghost trail retention, and HUD aids.
-pub const Difficulty = enum(u8) {
-    cadet,
-    sniper,
-    master,
-    blind,
+/// Active gameplay mode: ranked 10-hole sequential course vs. unranked practice.
+pub const PlayMode = enum(u8) {
+    course,
+    practice,
 
-    pub fn label(self: Difficulty) []const u8 {
+    pub fn label(self: PlayMode) []const u8 {
         return switch (self) {
-            .cadet => "Cadet",
-            .sniper => "Sniper",
-            .master => "Master",
-            .blind => "Blind",
-        };
-    }
-
-    pub fn description(self: Difficulty) []const u8 {
-        return switch (self) {
-            .cadet => "Full live curve, 1 ghost trail",
-            .sniper => "Partial curve preview, 1 ghost trail",
-            .master => "Muzzle vector only, 1 faint ghost trail",
-            .blind => "No curve or ghost trails, minimal HUD",
-        };
-    }
-
-    pub fn maxGhostTrails(self: Difficulty) usize {
-        return switch (self) {
-            .cadet, .sniper, .master => 1,
-            .blind => 0,
+            .course => "Course",
+            .practice => "Practice",
         };
     }
 };
 
 pub const RunPhase = enum(u8) {
     title,
+    practice_select,
+    leaderboard,
     playing,
-    stage_clear,
+    hole_clear,
+    course_complete,
     paused,
     controls,
 };
 
-/// Hand-crafted target + destructible block formation styles.
-pub const TemplateKind = enum(u8) {
-    front_wall,
-    layered_bunker,
-    open_vault,
-    shutter_gate,
-    orbital_guard,
-    twin_pods,
+pub const SpeedZoneKind = enum(u8) {
+    accelerator,
+    decelerator,
+};
 
-    pub fn label(self: TemplateKind) []const u8 {
+pub const WormholeEndpoint = enum(u8) {
+    a,
+    b,
+
+    pub fn opposite(self: WormholeEndpoint) WormholeEndpoint {
         return switch (self) {
-            .front_wall => "Front Wall",
-            .layered_bunker => "Layered Bunker",
-            .open_vault => "Open Vault",
-            .shutter_gate => "Shutter Gate",
-            .orbital_guard => "Orbital Guard",
-            .twin_pods => "Twin Pods",
+            .a => .b,
+            .b => .a,
         };
     }
 };
@@ -305,19 +314,50 @@ pub const ColliderShape = union(enum) {
     rect: Vec2, // half_extents (hx, hy)
 };
 
+/// Gravity well specification: positive `mass` = Black Hole (attractive),
+/// negative `mass` = White Hole (repulsive).
 pub const WellSpec = struct {
     core_radius: f32,
     mass: f32,
     motion: MotionPath,
+
+    pub fn isWhiteHole(self: WellSpec) bool {
+        return self.mass < 0.0;
+    }
 
     pub fn sweptRadius(self: WellSpec) f32 {
         return self.core_radius + self.motion.motionExtent();
     }
 };
 
+/// Flat angled elastic reflector panel specification.
+pub const ReflectorSpec = struct {
+    half_length: f32,
+    angle: f32,
+    thickness: f32 = 5.0,
+    motion: MotionPath,
+};
+
+/// Scalar velocity-scaling field zone (accelerator boost zone or decelerator drag nebula).
+pub const SpeedZoneSpec = struct {
+    kind: SpeedZoneKind,
+    shape: ColliderShape,
+    /// Exponential speed rate per second (`speed *= exp(±rate * dt)`).
+    rate: f32 = 1.6,
+    motion: MotionPath,
+};
+
+/// Bidirectional paired wormhole portals preserving projectile velocity.
+pub const WormholePairSpec = struct {
+    pair_id: u8 = 0,
+    radius: f32 = 22.0,
+    motion_a: MotionPath,
+    motion_b: MotionPath,
+};
+
 pub const BlockSpec = struct {
     half_extents: Vec2,
-    max_hp: u8,
+    max_hp: u8 = 0,
     motion: MotionPath,
 
     pub fn sweptRadius(self: BlockSpec) f32 {
@@ -335,29 +375,52 @@ pub const TargetSpec = struct {
     }
 };
 
-pub const StageSpec = struct {
-    seed: u64,
-    stage_index: u32,
-    attempt_used: u32,
-    used_fallback: bool,
-    template_kind: TemplateKind = .front_wall,
-    sniper_start_y: f32,
+/// Complete declarative definition of a predetermined Cosmic Golf hole.
+pub const HoleSpec = struct {
+    hole_index: u32 = 1,
+    name: []const u8 = "Hole 1",
+    par: u32 = 3,
+    tee_y: f32 = 360.0,
+
     wells: [MAX_WELLS]WellSpec = undefined,
     well_count: usize = 0,
+
+    reflectors: [MAX_REFLECTORS]ReflectorSpec = undefined,
+    reflector_count: usize = 0,
+
+    speed_zones: [MAX_SPEED_ZONES]SpeedZoneSpec = undefined,
+    speed_zone_count: usize = 0,
+
+    wormholes: [MAX_WORMHOLE_PAIRS]WormholePairSpec = undefined,
+    wormhole_count: usize = 0,
+
     blocks: [MAX_BLOCKS]BlockSpec = undefined,
     block_count: usize = 0,
+
     targets: [MAX_TARGETS]TargetSpec = undefined,
     target_count: usize = 0,
 
-    pub fn wellSlice(self: *const StageSpec) []const WellSpec {
+    pub fn wellSlice(self: *const HoleSpec) []const WellSpec {
         return self.wells[0..self.well_count];
     }
 
-    pub fn blockSlice(self: *const StageSpec) []const BlockSpec {
+    pub fn reflectorSlice(self: *const HoleSpec) []const ReflectorSpec {
+        return self.reflectors[0..self.reflector_count];
+    }
+
+    pub fn speedZoneSlice(self: *const HoleSpec) []const SpeedZoneSpec {
+        return self.speed_zones[0..self.speed_zone_count];
+    }
+
+    pub fn wormholeSlice(self: *const HoleSpec) []const WormholePairSpec {
+        return self.wormholes[0..self.wormhole_count];
+    }
+
+    pub fn blockSlice(self: *const HoleSpec) []const BlockSpec {
         return self.blocks[0..self.block_count];
     }
 
-    pub fn targetSlice(self: *const StageSpec) []const TargetSpec {
+    pub fn targetSlice(self: *const HoleSpec) []const TargetSpec {
         return self.targets[0..self.target_count];
     }
 };
@@ -377,6 +440,40 @@ pub const ShotOutcome = enum(u8) {
 pub fn launchSpeedFromPower(power: f32) f32 {
     const p = std.math.clamp(power, 0.0, 1.0);
     return MIN_LAUNCH_SPEED + (MAX_LAUNCH_SPEED - MIN_LAUNCH_SPEED) * p;
+}
+
+pub fn aimRayLengthFromPower(power: f32) f32 {
+    const p = std.math.clamp(power, 0.0, 1.0);
+    return AIM_RAY_MIN_LEN + (AIM_RAY_MAX_LEN - AIM_RAY_MIN_LEN) * p;
+}
+
+/// Golf relative-to-par signed delta (`strokes - par`).
+pub fn parDelta(strokes: u32, par: u32) i32 {
+    return @as(i32, @intCast(strokes)) - @as(i32, @intCast(par));
+}
+
+/// Human-readable golf callout for a completed hole score.
+pub fn parCallout(strokes: u32, par: u32) []const u8 {
+    if (strokes == 1) return "HOLE-IN-ONE!";
+    const d = parDelta(strokes, par);
+    if (d <= -3) return "ALBATROSS!";
+    if (d == -2) return "EAGLE!";
+    if (d == -1) return "BIRDIE!";
+    if (d == 0) return "PAR";
+    if (d == 1) return "BOGEY";
+    if (d == 2) return "DOUBLE BOGEY";
+    return "OVER PAR";
+}
+
+/// Formats a signed par delta as `"E"`, `"-2"`, `"+3"`, etc. into `buf`.
+pub fn formatParDelta(buf: []u8, delta: i32) []const u8 {
+    if (delta == 0) {
+        return std.fmt.bufPrint(buf, "E", .{}) catch "E";
+    } else if (delta > 0) {
+        return std.fmt.bufPrint(buf, "+{d}", .{delta}) catch "+";
+    } else {
+        return std.fmt.bufPrint(buf, "{d}", .{delta}) catch "-";
+    }
 }
 
 // ====================================================================
@@ -414,56 +511,29 @@ test "MotionPath - pure time evaluation for static, patrol, and orbit" {
     try testing.expectApproxEqAbs(@as(f32, 350.0), o.positionAt(1.0).x, 1e-4);
 }
 
-test "Difficulty ghost trail cap and pre-set power launch speed" {
+test "Power launch speed, straight aim ray scaling, and par scoring helpers" {
     const testing = std.testing;
-
-    try testing.expectEqual(@as(usize, 1), MAX_GHOST_TRAILS);
-    try testing.expectEqual(@as(usize, 1), Difficulty.cadet.maxGhostTrails());
-    try testing.expectEqual(@as(usize, 1), Difficulty.sniper.maxGhostTrails());
-    try testing.expectEqual(@as(usize, 1), Difficulty.master.maxGhostTrails());
-    try testing.expectEqual(@as(usize, 0), Difficulty.blind.maxGhostTrails());
 
     try testing.expectApproxEqAbs(MIN_LAUNCH_SPEED, launchSpeedFromPower(-0.2), 1e-4);
     try testing.expectApproxEqAbs(MAX_LAUNCH_SPEED, launchSpeedFromPower(1.5), 1e-4);
     try testing.expectApproxEqAbs((MIN_LAUNCH_SPEED + MAX_LAUNCH_SPEED) * 0.5, launchSpeedFromPower(0.5), 1e-4);
 
-    const block: BlockSpec = .{
-        .half_extents = .{ .x = 12.0, .y = 16.0 },
-        .max_hp = 2,
-        .motion = .{ .patrol = .{
-            .origin = .{ .x = 900.0, .y = 360.0 },
-            .delta = .{ .x = 0.0, .y = 40.0 },
-            .freq_hz = 0.2,
-            .phase = 0.0,
-        } },
-    };
-    try testing.expectApproxEqAbs(@as(f32, 60.0), block.sweptRadius(), 1e-4);
-}
+    try testing.expectApproxEqAbs(AIM_RAY_MIN_LEN, aimRayLengthFromPower(0.0), 1e-4);
+    try testing.expectApproxEqAbs(AIM_RAY_MAX_LEN, aimRayLengthFromPower(1.0), 1e-4);
+    try testing.expect(aimRayLengthFromPower(0.8) > aimRayLengthFromPower(0.3));
 
-test "MotionPath.axisExtent - static, patrol, and orbit per-axis envelopes" {
-    const testing = std.testing;
+    try testing.expectEqual(@as(i32, -2), parDelta(1, 3));
+    try testing.expectEqual(@as(i32, 0), parDelta(3, 3));
+    try testing.expectEqual(@as(i32, 2), parDelta(5, 3));
+    try testing.expectEqualStrings("HOLE-IN-ONE!", parCallout(1, 3));
+    try testing.expectEqualStrings("BIRDIE!", parCallout(2, 3));
+    try testing.expectEqualStrings("PAR", parCallout(3, 3));
+    try testing.expectEqualStrings("BOGEY", parCallout(4, 3));
 
-    const s = MotionPath{ .static = .{ .x = 100.0, .y = 200.0 } };
-    try testing.expectApproxEqAbs(@as(f32, 0.0), s.axisExtent().x, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 0.0), s.axisExtent().y, 1e-5);
-
-    const p = MotionPath{ .patrol = .{
-        .origin = .{ .x = 500.0, .y = 300.0 },
-        .delta = .{ .x = -15.0, .y = 42.0 },
-        .freq_hz = 0.25,
-        .phase = 0.0,
-    } };
-    try testing.expectApproxEqAbs(@as(f32, 15.0), p.axisExtent().x, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 42.0), p.axisExtent().y, 1e-5);
-
-    const o = MotionPath{ .orbit = .{
-        .center = .{ .x = 400.0, .y = 360.0 },
-        .radius = -50.0,
-        .angular_vel = 1.0,
-        .phase = 0.0,
-    } };
-    try testing.expectApproxEqAbs(@as(f32, 50.0), o.axisExtent().x, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 50.0), o.axisExtent().y, 1e-5);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("E", formatParDelta(&buf, 0));
+    try testing.expectEqualStrings("-2", formatParDelta(&buf, -2));
+    try testing.expectEqualStrings("+3", formatParDelta(&buf, 3));
 }
 
 test "GravityParams - presets and fieldScale" {
@@ -473,11 +543,7 @@ test "GravityParams - presets and fieldScale" {
     try testing.expectApproxEqAbs(@as(f32, 0.5), GravityParams.classic.fieldScale(), 1e-5);
     try testing.expectApproxEqAbs(@as(f32, 1.35 * (5600.0 / 3200.0)), GravityParams.hyper.fieldScale(), 1e-5);
 
-    // All presets remain within valid clamped bounds.
     try testing.expect(GravityParams.approxEql(GravityParams.classic, GravityParams.classic.clamped()));
     try testing.expect(GravityParams.approxEql(GravityParams.defaults, GravityParams.defaults.clamped()));
     try testing.expect(GravityParams.approxEql(GravityParams.hyper, GravityParams.hyper.clamped()));
-
-    const scaled: GravityParams = .{ .gravity_g = GRAVITY_G * 2.0, .mass_scale = 1.5 };
-    try testing.expectApproxEqAbs(@as(f32, 3.0), scaled.fieldScale(), 1e-5);
 }

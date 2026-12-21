@@ -3,10 +3,11 @@ const types = @import("types.zig");
 const components = @import("components.zig");
 
 const Vec2 = types.Vec2;
-const Difficulty = types.Difficulty;
+const PlayMode = types.PlayMode;
 const RunPhase = types.RunPhase;
 const ShotOutcome = types.ShotOutcome;
-const TemplateKind = types.TemplateKind;
+const SpeedZoneKind = types.SpeedZoneKind;
+const ColliderShape = types.ColliderShape;
 const TrailBuffer = components.TrailBuffer;
 pub const RenderEvent = components.RenderEvent;
 pub const RenderEventPayload = components.RenderEventPayload;
@@ -14,15 +15,44 @@ pub const RenderEventPayload = components.RenderEventPayload;
 pub const WellView = struct {
     pos: Vec2 = .{},
     core_radius: f32 = 0.0,
+    /// Positive = Black Hole (attractive); Negative = White Hole (repulsive).
     mass: f32 = 0.0,
+    is_moving: bool = false,
+
+    pub fn isWhiteHole(self: WellView) bool {
+        return self.mass < 0.0;
+    }
+};
+
+pub const ReflectorView = struct {
+    pos: Vec2 = .{},
+    half_length: f32 = 44.0,
+    angle: f32 = 0.0,
+    thickness: f32 = 5.0,
+    is_moving: bool = false,
+};
+
+pub const SpeedZoneView = struct {
+    pos: Vec2 = .{},
+    kind: SpeedZoneKind = .accelerator,
+    shape: ColliderShape = .{ .circle = 60.0 },
+    rate: f32 = 1.6,
+    is_moving: bool = false,
+};
+
+pub const WormholePairView = struct {
+    pair_id: u8 = 0,
+    pos_a: Vec2 = .{},
+    pos_b: Vec2 = .{},
+    radius: f32 = 22.0,
     is_moving: bool = false,
 };
 
 pub const BlockView = struct {
     pos: Vec2 = .{},
     half_extents: Vec2 = .{},
-    hp: u8 = 1,
-    max_hp: u8 = 1,
+    hp: u8 = 0,
+    max_hp: u8 = 0,
     is_moving: bool = false,
 
     pub fn hpRatio(self: BlockView) f32 {
@@ -42,6 +72,7 @@ pub const TargetView = struct {
 pub const SniperView = struct {
     present: bool = false,
     pos: Vec2 = .{},
+    tee_y: f32 = 360.0,
     aim_angle: f32 = 0.0,
     power: f32 = types.DEFAULT_POWER,
 };
@@ -59,17 +90,21 @@ pub const RenderSnapshot = struct {
     tick: u64 = 0,
     stage_time: f32 = 0.0,
 
-    difficulty: Difficulty = .cadet,
     phase: RunPhase = .title,
-    run_seed: u64 = 1,
-    stage_index: u32 = 1,
-    template_kind: TemplateKind = .front_wall,
+    play_mode: PlayMode = .course,
+    hole_index: u32 = 1,
+    hole_name: []const u8 = "Hole 1",
+    hole_par: u32 = 2,
 
-    shots_this_stage: u32 = 0,
-    total_shots: u32 = 0,
-    stages_cleared: u32 = 0,
+    strokes_this_hole: u32 = 0,
+    total_strokes: u32 = 0,
+    holes_completed: u32 = 0,
+    hole_strokes: [types.COURSE_HOLE_COUNT]u32 = @splat(0),
+    course_par_completed: u32 = 0,
+    course_total_par: u32 = 30,
     remaining_objectives: u32 = 0,
     last_outcome: ShotOutcome = .in_flight,
+    score_submitted: bool = false,
     gravity: types.GravityParams = .{},
 
     sniper: SniperView = .{},
@@ -77,6 +112,15 @@ pub const RenderSnapshot = struct {
 
     wells: [types.MAX_WELLS]WellView = undefined,
     well_count: usize = 0,
+
+    reflectors: [types.MAX_REFLECTORS]ReflectorView = undefined,
+    reflector_count: usize = 0,
+
+    speed_zones: [types.MAX_SPEED_ZONES]SpeedZoneView = undefined,
+    speed_zone_count: usize = 0,
+
+    wormholes: [types.MAX_WORMHOLE_PAIRS]WormholePairView = undefined,
+    wormhole_count: usize = 0,
 
     blocks: [types.MAX_BLOCKS]BlockView = undefined,
     block_count: usize = 0,
@@ -98,6 +142,9 @@ pub const RenderSnapshot = struct {
     pub fn reset(self: *RenderSnapshot, alpha: f32) void {
         self.alpha = alpha;
         self.well_count = 0;
+        self.reflector_count = 0;
+        self.speed_zone_count = 0;
+        self.wormhole_count = 0;
         self.block_count = 0;
         self.target_count = 0;
         self.remaining_objectives = 0;
@@ -111,6 +158,18 @@ pub const RenderSnapshot = struct {
 
     pub fn wellSlice(self: *const RenderSnapshot) []const WellView {
         return self.wells[0..self.well_count];
+    }
+
+    pub fn reflectorSlice(self: *const RenderSnapshot) []const ReflectorView {
+        return self.reflectors[0..self.reflector_count];
+    }
+
+    pub fn speedZoneSlice(self: *const RenderSnapshot) []const SpeedZoneView {
+        return self.speed_zones[0..self.speed_zone_count];
+    }
+
+    pub fn wormholeSlice(self: *const RenderSnapshot) []const WormholePairView {
+        return self.wormholes[0..self.wormhole_count];
     }
 
     pub fn blockSlice(self: *const RenderSnapshot) []const BlockView {

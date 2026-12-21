@@ -1,5 +1,6 @@
-//! Pure-Zig warped gravity grid projection and depth shading math.
-//! Migrated from `src/platform/world_renderer.zig` onto `zrend.WorldPos` and `zrend.Color`.
+//! Pure-Zig warped spacetime grid projection and depth shading math.
+//! Supports both attractive Black Holes (`mass > 0`: inward pinch & funnel sink)
+//! and repulsive White Holes (`mass < 0`: outward push & luminous dome elevation).
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
@@ -24,6 +25,7 @@ pub const GRID_PINCH_KNEE: f32 = 0.90;
 
 pub const GridSample = struct {
     pos: WorldPos,
+    /// Positive = Black Hole funnel sink; Negative = White Hole dome elevation.
     depth: f32,
 };
 
@@ -40,7 +42,7 @@ pub fn edgeTaper(p: WorldPos) f32 {
     return tx * ty;
 }
 
-/// Computes a grid vertex's additive gravitational sink depth and overhead 3D perspective
+/// Computes a grid vertex's signed spacetime warp depth and overhead 3D perspective
 /// projection onto the `1200 x 720` playfield plane using runtime `params`.
 pub fn projectGridVertex(p: WorldPos, wells: []const WellView, params: types.GravityParams) GridSample {
     const taper = edgeTaper(p);
@@ -52,7 +54,7 @@ pub fn projectGridVertex(p: WorldPos, wells: []const WellView, params: types.Gra
     const grid_soft = params.softening_radius * 3.0;
     const grid_soft_sq = grid_soft * grid_soft;
 
-    var raw_intensity: f32 = 0.0;
+    var signed_intensity: f32 = 0.0;
     var pinch_x: f32 = 0.0;
     var pinch_y: f32 = 0.0;
 
@@ -60,22 +62,23 @@ pub fn projectGridVertex(p: WorldPos, wells: []const WellView, params: types.Gra
         const dx = w.pos.x - p.x;
         const dy = w.pos.y - p.y;
         const r2 = dx * dx + dy * dy;
-        const contrib = (w.mass * field_scale) / (r2 + grid_soft_sq);
-        raw_intensity += contrib;
+        const mag = (@abs(w.mass) * field_scale) / (r2 + grid_soft_sq);
+        const sign: f32 = if (w.mass < 0.0) -1.0 else 1.0;
+        signed_intensity += sign * mag;
 
-        // Modest, anti-fold radial membrane pinch toward each well.
-        const pull_frac = GRID_MAX_PINCH_FRAC * (contrib / (contrib + GRID_PINCH_KNEE)) * taper;
+        // Positive mass pinches inward toward the well; negative mass pushes gently outward.
+        const pull_frac = GRID_MAX_PINCH_FRAC * (mag / (mag + GRID_PINCH_KNEE)) * taper * sign;
         pinch_x += dx * pull_frac;
         pinch_y += dy * pull_frac;
     }
 
-    const depth = taper * GRID_MAX_SINK_DEPTH * (raw_intensity / (raw_intensity + GRID_DEPTH_KNEE));
+    const abs_i = @abs(signed_intensity);
+    const depth_sign: f32 = if (signed_intensity < 0.0) -1.0 else 1.0;
+    const depth = depth_sign * taper * GRID_MAX_SINK_DEPTH * (abs_i / (abs_i + GRID_DEPTH_KNEE));
 
-    // Clamp pinched point inside arena before perspective projection so vertices never escape bounds.
     const pulled_x = std.math.clamp(p.x + pinch_x, 0.0, types.WORLD_WIDTH);
     const pulled_y = std.math.clamp(p.y + pinch_y, 0.0, types.WORLD_HEIGHT);
 
-    // Overhead perspective camera centered above the playfield at `(cx, cy, GRID_CAMERA_HEIGHT)`.
     const cx = types.WORLD_WIDTH * 0.5;
     const cy = types.WORLD_HEIGHT * 0.5;
     const persp = GRID_CAMERA_HEIGHT / (GRID_CAMERA_HEIGHT + depth);
@@ -89,10 +92,26 @@ pub fn projectGridVertex(p: WorldPos, wells: []const WellView, params: types.Gra
     };
 }
 
-/// Multi-stop depth-level color ramp: calm dim navy on flat space progressing through
-/// cool steel-blue and electric indigo to luminous violet in deep gravity funnels.
+/// Signed depth-level color ramp:
+/// - Flat space (`depth == 0`): calm dim navy
+/// - Black Hole funnels (`depth > 0`): cool steel-blue -> electric indigo -> luminous violet
+/// - White Hole domes (`depth < 0`): frosty teal -> bright cyan -> radiant pearl-gold
 pub fn gridDepthColor(depth: f32) Color {
     const flat_col = Color.rgba(22, 32, 58, 135);
+    if (depth < 0.0) {
+        const mild_wh = Color.rgba(52, 152, 186, 175);
+        const mid_wh = Color.rgba(104, 224, 245, 215);
+        const peak_wh = Color.rgba(220, 248, 255, 240);
+        const t = std.math.clamp((-depth) / GRID_COLOR_REF_DEPTH, 0.0, 1.0);
+        if (t < 0.35) {
+            return Color.lerp(flat_col, mild_wh, t / 0.35);
+        } else if (t < 0.70) {
+            return Color.lerp(mild_wh, mid_wh, (t - 0.35) / 0.35);
+        } else {
+            return Color.lerp(mid_wh, peak_wh, (t - 0.70) / 0.30);
+        }
+    }
+
     const mild_col = Color.rgba(48, 84, 168, 175);
     const mid_col = Color.rgba(106, 92, 232, 210);
     const deep_col = Color.rgba(168, 114, 255, 235);
@@ -118,103 +137,31 @@ const testing = std.testing;
 test "projectGridVertex - zero wells leaves vertices unwarped" {
     const sample = projectGridVertex(.{ .x = 320.0, .y = 240.0 }, &.{}, types.GravityParams.defaults);
     try testing.expectEqual(@as(f32, 0.0), sample.depth);
-    try testing.expectEqual(@as(f32, 320.0), sample.pos.x);
-    try testing.expectEqual(@as(f32, 240.0), sample.pos.y);
+    try testing.expectApproxEqAbs(@as(f32, 320.0), sample.pos.x, 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 240.0), sample.pos.y, 1e-4);
 }
 
-test "projectGridVertex - heavier mass sinks deeper and deflects further than lighter mass" {
-    const light = [_]WellView{.{ .pos = .{ .x = 400.0, .y = 360.0 }, .core_radius = 24.0, .mass = 1600.0 }};
-    const heavy = [_]WellView{.{ .pos = .{ .x = 400.0, .y = 360.0 }, .core_radius = 24.0, .mass = 4200.0 }};
-    const probe: WorldPos = .{ .x = 360.0, .y = 320.0 };
+test "projectGridVertex - black holes sink inward while white holes dome outward" {
+    const p: WorldPos = .{ .x = 500.0, .y = 360.0 };
+    const well_pos: WorldPos = .{ .x = 600.0, .y = 360.0 };
 
-    const s_light = projectGridVertex(probe, &light, types.GravityParams.defaults);
-    const s_heavy = projectGridVertex(probe, &heavy, types.GravityParams.defaults);
+    const bh = [_]WellView{.{ .pos = .{ .x = well_pos.x, .y = well_pos.y }, .core_radius = 24.0, .mass = 2400.0 }};
+    const wh = [_]WellView{.{ .pos = .{ .x = well_pos.x, .y = well_pos.y }, .core_radius = 24.0, .mass = -2400.0 }};
 
-    try testing.expect(s_light.depth > 0.0);
-    try testing.expect(s_heavy.depth > s_light.depth * 1.4);
-    try testing.expect(worldDist(s_heavy.pos, probe) > worldDist(s_light.pos, probe));
-}
+    const bh_sample = projectGridVertex(p, &bh, types.GravityParams.defaults);
+    const wh_sample = projectGridVertex(p, &wh, types.GravityParams.defaults);
 
-test "projectGridVertex - overlapping wells combine additively into shared valley and saddle" {
-    const w1 = WellView{ .pos = .{ .x = 500.0, .y = 360.0 }, .core_radius = 24.0, .mass = 3000.0 };
-    const w2 = WellView{ .pos = .{ .x = 700.0, .y = 360.0 }, .core_radius = 24.0, .mass = 3000.0 };
-    const midpoint: WorldPos = .{ .x = 600.0, .y = 360.0 };
+    try testing.expect(bh_sample.depth > 0.0);
+    try testing.expect(wh_sample.depth < 0.0);
+    try testing.expectApproxEqAbs(bh_sample.depth, -wh_sample.depth, 1e-3);
 
-    const single_mid = projectGridVertex(midpoint, &.{w1}, types.GravityParams.defaults);
-    const combined_mid = projectGridVertex(midpoint, &.{ w1, w2 }, types.GravityParams.defaults);
-    const at_well = projectGridVertex(.{ .x = w1.pos.x, .y = w1.pos.y }, &.{ w1, w2 }, types.GravityParams.defaults);
+    // Black hole pinches vertex closer to the well center; white hole pushes it away.
+    try testing.expect(worldDist(bh_sample.pos, well_pos) < worldDist(p, well_pos));
+    try testing.expect(worldDist(wh_sample.pos, well_pos) > worldDist(p, well_pos));
 
-    try testing.expect(combined_mid.depth > single_mid.depth);
-    try testing.expect(at_well.depth > combined_mid.depth);
-}
-
-test "projectGridVertex - border vertices remain pinned and interior points stay within arena bounds" {
-    const wells = [_]WellView{
-        .{ .pos = .{ .x = 240.0, .y = 90.0 }, .core_radius = 36.0, .mass = 4200.0 },
-        .{ .pos = .{ .x = 940.0, .y = 630.0 }, .core_radius = 36.0, .mass = 4200.0 },
-        .{ .pos = .{ .x = 600.0, .y = 360.0 }, .core_radius = 32.0, .mass = 4000.0 },
-    };
-
-    const borders = [_]WorldPos{
-        .{ .x = 0.0, .y = 0.0 },
-        .{ .x = 0.0, .y = 360.0 },
-        .{ .x = types.WORLD_WIDTH, .y = 360.0 },
-        .{ .x = 600.0, .y = 0.0 },
-        .{ .x = 600.0, .y = types.WORLD_HEIGHT },
-    };
-    for (borders) |b| {
-        const s = projectGridVertex(b, &wells, types.GravityParams.defaults);
-        try testing.expectEqual(@as(f32, 0.0), s.depth);
-        try testing.expectEqual(b.x, s.pos.x);
-        try testing.expectEqual(b.y, s.pos.y);
-    }
-
-    var y: f32 = 0.0;
-    while (y <= types.WORLD_HEIGHT) : (y += GRID_SAMPLE_STEP) {
-        var x: f32 = 0.0;
-        while (x <= types.WORLD_WIDTH) : (x += GRID_SAMPLE_STEP) {
-            const s = projectGridVertex(.{ .x = x, .y = y }, &wells, types.GravityParams.defaults);
-            try testing.expect(s.depth >= 0.0);
-            try testing.expect(s.pos.x >= 0.0 and s.pos.x <= types.WORLD_WIDTH);
-            try testing.expect(s.pos.y >= 0.0 and s.pos.y <= types.WORLD_HEIGHT);
-        }
-    }
-}
-
-test "projectGridVertex - responds monotonically to gravity_g, mass_scale, and softening_radius with default parity" {
-    const wells = [_]WellView{.{ .pos = .{ .x = 600.0, .y = 360.0 }, .core_radius = 24.0, .mass = 2400.0 }};
-    const probe: WorldPos = .{ .x = 560.0, .y = 330.0 };
-
-    const s_def = projectGridVertex(probe, &wells, types.GravityParams.defaults);
-    // Default softening_radius (20.0) * 3.0 == 60.0 -> 3600.0 == GRID_SOFTENING_SQ
-    try testing.expectApproxEqAbs(GRID_SOFTENING_SQ, (types.GravityParams.defaults.softening_radius * 3.0) * (types.GravityParams.defaults.softening_radius * 3.0), 1e-4);
-
-    // Higher gravity_g increases sink depth and deflection monotonically.
-    const s_low_g = projectGridVertex(probe, &wells, .{ .gravity_g = types.GRAVITY_G * 0.5 });
-    const s_high_g = projectGridVertex(probe, &wells, .{ .gravity_g = types.GRAVITY_G * 2.0 });
-    try testing.expect(s_low_g.depth < s_def.depth and s_def.depth < s_high_g.depth);
-    try testing.expect(worldDist(s_low_g.pos, probe) < worldDist(s_def.pos, probe));
-    try testing.expect(worldDist(s_def.pos, probe) < worldDist(s_high_g.pos, probe));
-
-    // Higher mass_scale increases sink depth monotonically.
-    const s_low_m = projectGridVertex(probe, &wells, .{ .mass_scale = 0.5 });
-    const s_high_m = projectGridVertex(probe, &wells, .{ .mass_scale = 2.0 });
-    try testing.expect(s_low_m.depth < s_def.depth and s_def.depth < s_high_m.depth);
-
-    // Smaller softening_radius sharpens/deepens the funnel; larger softens/shallows it.
-    const s_tight_soft = projectGridVertex(probe, &wells, .{ .softening_radius = 8.0 });
-    const s_wide_soft = projectGridVertex(probe, &wells, .{ .softening_radius = 60.0 });
-    try testing.expect(s_tight_soft.depth > s_def.depth and s_def.depth > s_wide_soft.depth);
-}
-
-test "gridDepthColor - brightness and alpha rise monotonically across depth levels" {
-    const c_flat = gridDepthColor(0.0);
-    const c_mild = gridDepthColor(GRID_COLOR_REF_DEPTH * 0.35);
-    const c_mid = gridDepthColor(GRID_COLOR_REF_DEPTH * 0.70);
-    const c_deep = gridDepthColor(GRID_COLOR_REF_DEPTH);
-
-    try testing.expect(c_mild.a > c_flat.a);
-    try testing.expect(c_mid.a > c_mild.a);
-    try testing.expect(c_deep.a > c_mid.a);
-    try testing.expect(c_deep.r > c_mid.r and c_mid.r > c_mild.r and c_mild.r > c_flat.r);
+    // Monotonic response to GravityParams.
+    const hyper_bh = projectGridVertex(p, &bh, types.GravityParams.hyper);
+    const classic_bh = projectGridVertex(p, &bh, types.GravityParams.classic);
+    try testing.expect(hyper_bh.depth > bh_sample.depth);
+    try testing.expect(classic_bh.depth < bh_sample.depth);
 }

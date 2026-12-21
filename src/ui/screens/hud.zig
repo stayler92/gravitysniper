@@ -1,4 +1,4 @@
-//! Main HUD chrome: top telemetry bar, open playfield viewport slot, and bottom control hints.
+//! Main Cosmic Golf HUD chrome: top telemetry bar, open playfield viewport slot, and bottom control hints.
 const std = @import("std");
 const clay = @import("clay");
 const gravity_sniper = @import("gravity_sniper");
@@ -6,6 +6,7 @@ const theme = @import("../theme.zig");
 const widgets = @import("../widgets.zig");
 const shell = @import("../shell.zig");
 
+const types = gravity_sniper.types;
 const UiShell = shell.UiShell;
 const UiView = shell.UiView;
 const colors = theme.colors;
@@ -18,7 +19,6 @@ pub const BOTTOM_BAR_HEIGHT: f32 = 36.0;
 pub fn build(ui: *UiShell, view: UiView) void {
     const snap = view.snapshot;
 
-    // Root vertical container filling the entire window.
     clay.open(clay.ElementId.initStatic("app_root"), .{
         .layout = .{
             .layout_direction = .top_to_bottom,
@@ -30,7 +30,6 @@ pub fn build(ui: *UiShell, view: UiView) void {
 
     buildTopBar(ui, view);
 
-    // Open transparent viewport slot where `WorldPass` draws the gravity playfield.
     {
         clay.open(clay.ElementId.initStatic(PLAYFIELD_SLOT_ID), .{
             .layout = .{
@@ -63,32 +62,31 @@ fn buildTopBar(ui: *UiShell, view: UiView) void {
     });
     defer clay.close();
 
-    widgets.statBadge("STAGE", ui.fmt("{d}", .{snap.stage_index}), colors.accent_cyan);
-    widgets.statBadge("TARGETS", ui.fmt("{d}", .{snap.remaining_objectives}), colors.accent_green);
-    widgets.statBadge("SHOTS", ui.fmt("{d}", .{snap.shots_this_stage}), colors.text_primary);
-    widgets.statBadge("DIFF", snap.difficulty.label(), colors.text_primary);
+    const mode_col = if (snap.play_mode == .course) colors.accent_cyan else colors.accent_gold;
+    widgets.statBadge("MODE", snap.play_mode.label(), mode_col);
+    widgets.statBadge("HOLE", ui.fmt("{d}/{d}", .{ snap.hole_index, types.COURSE_HOLE_COUNT }), colors.accent_cyan);
+    widgets.statBadge("PAR", ui.fmt("{d}", .{snap.hole_par}), colors.accent_green);
+    widgets.statBadge("STROKES", ui.fmt("{d}", .{snap.strokes_this_hole}), colors.text_primary);
 
-    // Aim angle & pre-set power gauge
+    if (snap.play_mode == .course and snap.holes_completed > 0) {
+        var par_buf: [16]u8 = undefined;
+        const completed_strokes = snap.total_strokes - snap.strokes_this_hole;
+        const delta = types.parDelta(completed_strokes, snap.course_par_completed);
+        const delta_txt = types.formatParDelta(&par_buf, delta);
+        const delta_col = if (delta < 0) colors.accent_green else if (delta == 0) colors.accent_cyan else colors.accent_gold;
+        widgets.statBadge("COURSE", ui.fmt("{s}", .{delta_txt}), delta_col);
+    }
+
     const deg: i32 = @intFromFloat(@round(std.math.radiansToDegrees(snap.sniper.aim_angle)));
     widgets.statBadge("ANG", ui.fmt("{d} deg", .{deg}), colors.text_primary);
     widgets.powerBar(ui, snap.sniper.power);
 
-    // Push action buttons to the right edge.
     {
         clay.openAuto(.{ .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(1) } } });
         defer clay.close();
     }
 
     if (snap.phase == .playing) {
-        if (widgets.button(
-            ui,
-            "hud_btn_gravity",
-            "Gravity",
-            if (view.show_gravity_window) .primary else .secondary,
-            .{ .focusable = false },
-        )) {
-            ui.emit(.toggle_gravity);
-        }
         if (widgets.button(ui, "hud_btn_controls", "Controls", .secondary, .{ .focusable = false })) {
             ui.emit(.open_controls);
         }
@@ -101,8 +99,6 @@ fn buildTopBar(ui: *UiShell, view: UiView) void {
 fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.RenderSnapshot) void {
     const kb = view.bindings;
 
-    // Reserve bottom bar height in `app_root` so `playfield_slot` excludes it, while the
-    // visible bar floats at z=30 above modal backdrops (z=20) so menu hints stay readable.
     clay.open(clay.ElementId.initStatic("hud_bottom_slot"), .{
         .layout = .{
             .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(BOTTOM_BAR_HEIGHT) },
@@ -134,18 +130,17 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
 
     switch (snap.phase) {
         .playing => {
-            widgets.keyHint(ui.fmt("{s}/{s}", .{ kb.keyName(.move_up), kb.keyName(.move_down) }), "Move");
             widgets.keyHint(ui.fmt("{s}/{s}", .{ kb.keyName(.aim_ccw), kb.keyName(.aim_cw) }), "Aim");
             widgets.keyHint(ui.fmt("{s}/{s}", .{ kb.keyName(.power_down), kb.keyName(.power_up) }), "Power");
             widgets.keyHint(kb.keyName(.fire), "Fire");
             widgets.keyHint(kb.keyName(.abort_shot), "Abort");
             widgets.keyHint(kb.keyName(.pause), "Pause");
         },
-        .title => {
+        .title, .practice_select, .leaderboard => {
             widgets.keyHint("UP/DOWN", "Navigate");
-            widgets.keyHint("LEFT/RIGHT", "Change");
+            widgets.keyHint("LEFT/RIGHT", "Switch");
             widgets.keyHint("ENTER", "Select");
-            widgets.keyHint("F11", "Fullscreen");
+            widgets.keyHint("ESC", "Back");
         },
         .paused => {
             widgets.keyHint("UP/DOWN", "Navigate");
@@ -162,7 +157,7 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
                 widgets.keyHint("ESC", "Back");
             }
         },
-        .stage_clear => {
+        .hole_clear, .course_complete => {
             widgets.keyHint("UP/DOWN", "Navigate");
             widgets.keyHint("ENTER", "Select");
         },
@@ -173,20 +168,7 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
         defer clay.close();
     }
 
-    const seed_txt = ui.fmt("SEED {d}", .{snap.run_seed});
-    clay.text(seed_txt, theme.mutedText());
-
-    if (widgets.statusTogglePill(ui, "hud_gravity_toggle", .{
-        .label = "GRAVITY",
-        .shortcut = "F4",
-        .active = view.show_gravity_window,
-        .active_color = colors.accent_violet,
-        .inactive_text_color = colors.accent_violet,
-        .active_border_color = colors.accent_violet,
-        .inactive_border_color = colors.transparent,
-    })) {
-        ui.emit(.toggle_gravity);
-    }
+    clay.text(ui.fmt("{s}", .{snap.hole_name}), theme.mutedText());
 
     if (widgets.statusTogglePill(ui, "hud_perf_toggle", .{
         .label = ui.fmt("{d} FPS", .{view.fps}),

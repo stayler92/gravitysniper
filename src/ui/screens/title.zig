@@ -1,4 +1,4 @@
-//! Title screen overlay: difficulty picker, Start, Controls, and Quit.
+//! Cosmic Golf title screen overlay: Play 10-Hole Course, Practice, Leaderboard, Controls, and Quit.
 const clay = @import("clay");
 const zrend = @import("zrend");
 const gravity_sniper = @import("gravity_sniper");
@@ -6,19 +6,16 @@ const theme = @import("../theme.zig");
 const widgets = @import("../widgets.zig");
 const shell = @import("../shell.zig");
 
-const types = gravity_sniper.types;
 const UiShell = shell.UiShell;
 const UiView = shell.UiView;
 const colors = theme.colors;
 const space = theme.space;
 
 pub fn build(ui: *UiShell, view: UiView) void {
-    const snap = view.snapshot;
-
     widgets.openModalBackdrop("title_backdrop");
     defer clay.close();
 
-    widgets.openCard("title_card", 540);
+    widgets.openCard("title_card", 520);
     defer clay.close();
 
     // Header
@@ -62,43 +59,36 @@ pub fn build(ui: *UiShell, view: UiView) void {
 
             clay.textStatic("GRAVITY SNIPER", theme.strongText(theme.font.title, colors.accent_cyan));
         }
-        clay.textStatic("Bend every shot through live gravity wells and burrow through armored targets.", theme.mutedText());
+        clay.textStatic("COSMIC GOLF  |  10-HOLE COURSE  |  NO HANDICAPS", theme.coloredText(theme.font.small, colors.accent_gold));
+        clay.textStatic("Read the spacetime warp, dial in angle & power, and sink every hole under par.", theme.mutedText());
     }
 
     widgets.divider();
 
-    // Difficulty Selector (Left/Right while focused changes the difficulty)
-    clay.textStatic("DIFFICULTY & TRAJECTORY ASSIST", theme.mutedText());
+    // Primary Course & Practice actions
+    if (widgets.fullButton(ui, "title_play_course", "Play 10-Hole Course (Ranked)", .primary, .{ .preferred = true })) {
+        ui.emit(.start_course);
+    }
+
     {
-        const picker = widgets.openPicker(ui, "diff_picker");
-        defer widgets.closePicker(picker);
+        clay.openAuto(.{
+            .layout = .{
+                .layout_direction = .left_to_right,
+                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                .child_gap = space.sm,
+            },
+        });
+        defer clay.close();
 
-        if (picker.delta != 0) {
-            const next = widgets.stepEnum(types.Difficulty, snap.difficulty, picker.delta);
-            if (next != snap.difficulty) ui.emit(.{ .select_difficulty = next });
+        if (widgets.fullButton(ui, "title_practice", "Practice Mode", .secondary, .{})) {
+            ui.emit(.open_practice_select);
         }
-
-        if (widgets.segmentedOption(ui, "diff_cadet", "Cadet", snap.difficulty == .cadet)) {
-            ui.emit(.{ .select_difficulty = .cadet });
-        }
-        if (widgets.segmentedOption(ui, "diff_sniper", "Sniper", snap.difficulty == .sniper)) {
-            ui.emit(.{ .select_difficulty = .sniper });
-        }
-        if (widgets.segmentedOption(ui, "diff_master", "Master", snap.difficulty == .master)) {
-            ui.emit(.{ .select_difficulty = .master });
-        }
-        if (widgets.segmentedOption(ui, "diff_blind", "Blind", snap.difficulty == .blind)) {
-            ui.emit(.{ .select_difficulty = .blind });
+        if (widgets.fullButton(ui, "title_leaderboard", "Leaderboards", .secondary, .{})) {
+            ui.emit(.open_leaderboard);
         }
     }
-    clay.text(snap.difficulty.description(), theme.coloredText(theme.font.small, colors.accent_gold));
 
     widgets.divider();
-
-    // Primary Actions
-    if (widgets.fullButton(ui, "title_start", "Start Game", .primary, .{ .preferred = true })) {
-        ui.emit(.start_match);
-    }
 
     {
         clay.openAuto(.{

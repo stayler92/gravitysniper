@@ -4,8 +4,8 @@ const std = @import("std");
 pub const log = @import("sim/log.zig");
 pub const types = @import("sim/types.zig");
 pub const physics = @import("sim/physics.zig");
-pub const templates = @import("sim/templates.zig");
-pub const procgen = @import("sim/procgen.zig");
+pub const course = @import("sim/course.zig");
+pub const leaderboard = @import("sim/leaderboard.zig");
 pub const components = @import("sim/components.zig");
 pub const snapshot = @import("sim/snapshot.zig");
 pub const world = @import("sim/world.zig");
@@ -19,13 +19,14 @@ pub const GameWorld = world.GameWorld;
 pub const SimSchedule = schedules.SimSchedule;
 pub const RenderSchedule = schedules.RenderSchedule;
 pub const RenderSnapshot = snapshot.RenderSnapshot;
+pub const LeaderboardStore = leaderboard.LeaderboardStore;
 
 test {
     std.testing.refAllDecls(@This());
     _ = log;
     _ = types;
     _ = physics;
-    _ = templates;
-    _ = procgen;
+    _ = course;
+    _ = leaderboard;
     _ = game;
 }

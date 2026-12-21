@@ -1,4 +1,5 @@
-//! Pause menu overlay card.
+//! Mode-aware Pause menu overlay card.
+//! Course Mode strictly omits "Replay Hole" to prevent free mid-hole resets.
 const clay = @import("clay");
 const theme = @import("../theme.zig");
 const widgets = @import("../widgets.zig");
@@ -15,7 +16,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
     widgets.openModalBackdrop("pause_backdrop");
     defer clay.close();
 
-    widgets.openCard("pause_card", 360);
+    widgets.openCard("pause_card", 380);
     defer clay.close();
 
     {
@@ -31,7 +32,12 @@ pub fn build(ui: *UiShell, view: UiView) void {
 
         clay.textStatic("PAUSED", theme.strongText(theme.font.heading, colors.accent_cyan));
         clay.text(
-            ui.fmt("Stage {d}  |  {s}  |  {s}", .{ snap.stage_index, snap.template_kind.label(), snap.difficulty.label() }),
+            ui.fmt("{s}  |  Hole {d}: {s} (Par {d})", .{
+                snap.play_mode.label(),
+                snap.hole_index,
+                snap.hole_name,
+                snap.hole_par,
+            }),
             theme.mutedText(),
         );
     }
@@ -41,14 +47,22 @@ pub fn build(ui: *UiShell, view: UiView) void {
     if (widgets.fullButton(ui, "pause_resume", "Resume", .primary, .{ .preferred = true })) {
         ui.emit(.toggle_pause);
     }
-    if (widgets.fullButton(ui, "pause_replay", "Replay Stage", .secondary, .{})) {
-        ui.emit(.replay_stage);
+
+    if (snap.play_mode == .practice) {
+        if (widgets.fullButton(ui, "pause_replay", "Replay Hole", .secondary, .{})) {
+            ui.emit(.replay_hole);
+        }
+        if (widgets.fullButton(ui, "pause_choose_hole", "Choose Hole", .secondary, .{})) {
+            ui.emit(.open_practice_select);
+        }
+    } else {
+        if (widgets.fullButton(ui, "pause_restart", "Restart Course (Hole 1)", .secondary, .{})) {
+            ui.emit(.restart_course);
+        }
     }
+
     if (widgets.fullButton(ui, "pause_controls", "Controls", .secondary, .{})) {
         ui.emit(.open_controls);
-    }
-    if (widgets.fullButton(ui, "pause_restart", "Restart Run", .secondary, .{})) {
-        ui.emit(.restart_match);
     }
     if (widgets.fullButton(ui, "pause_title", "Main Menu", .danger, .{})) {
         ui.emit(.return_to_title);

@@ -334,6 +334,21 @@ pub const VfxState = struct {
                 self.spawnBurstParticles(pos, 8, 90.0 + sf.power * 80.0, sf.aim_angle, 0.55, Color.rgb(120, 228, 255), 0.28);
                 self.shake_trauma = @min(1.0, self.shake_trauma + 0.22);
             },
+            .reflected => |rf| {
+                const pos: WorldPos = .{ .x = rf.pos.x, .y = rf.pos.y };
+                const n_ang = std.math.atan2(rf.normal.y, rf.normal.x);
+                self.spawnRing(pos, 4.0, 34.0, 2.2, 0.28, Color.rgb(140, 240, 255));
+                self.spawnBurstParticles(pos, 10, 140.0, n_ang, 1.4, Color.rgb(218, 248, 255), 0.30);
+                self.shake_trauma = @min(1.0, self.shake_trauma + 0.14);
+            },
+            .warped => |wp| {
+                const p_from: WorldPos = .{ .x = wp.from_pos.x, .y = wp.from_pos.y };
+                const p_to: WorldPos = .{ .x = wp.to_pos.x, .y = wp.to_pos.y };
+                self.spawnRing(p_from, 26.0, 4.0, 2.6, 0.32, Color.rgb(96, 224, 255));
+                self.spawnRing(p_to, 6.0, 44.0, 2.8, 0.36, Color.rgb(184, 148, 255));
+                self.spawnBurstParticles(p_to, 12, 130.0, 0.0, std.math.pi * 2.0, Color.rgb(120, 232, 255), 0.34);
+                self.shake_trauma = @min(1.0, self.shake_trauma + 0.18);
+            },
             .impact => |imp| {
                 const pos: WorldPos = .{ .x = imp.pos.x, .y = imp.pos.y };
                 switch (imp.outcome) {
@@ -520,24 +535,20 @@ pub fn VfxPass(comptime FrameCtx: type) type {
 
 const testing = std.testing;
 
-test "VfxState consumes RenderEvents idempotently and advances impact VFX across playing -> stage_clear" {
-    var game = try gravity_sniper.Game.init(testing.allocator, .{ .initial_seed = 100 });
+test "VfxState consumes RenderEvents idempotently and advances impact VFX across playing -> hole_clear" {
+    var game = try gravity_sniper.Game.init(testing.allocator, .{});
     defer game.deinit();
-    try game.startRun(.cadet, 100);
+    try game.startCourse();
 
-    var spec: types.StageSpec = .{
-        .seed = 100,
-        .stage_index = 1,
-        .attempt_used = 0,
-        .used_fallback = false,
-        .template_kind = .front_wall,
-        .sniper_start_y = 360.0,
-        .well_count = 0,
-        .block_count = 0,
+    var spec: types.HoleSpec = .{
+        .hole_index = 1,
+        .name = "VFX Test",
+        .par = 2,
+        .tee_y = 360.0,
         .target_count = 1,
     };
     spec.targets[0] = .{ .radius = 28.0, .motion = .{ .static = .{ .x = 900.0, .y = 360.0 } } };
-    try game.loadStageSpec(spec);
+    try game.loadHoleSpec(spec);
 
     var vfx = VfxState.init();
     vfx.update(game.renderSnapshot(), 0.016);
@@ -545,11 +556,9 @@ test "VfxState consumes RenderEvents idempotently and advances impact VFX across
     try testing.expect(seq_after_load > 0);
     try testing.expectEqual(@as(usize, 0), vfx.activeEffectCount());
 
-    // Re-updating on the exact same snapshot does not duplicate events.
     vfx.update(game.renderSnapshot(), 0.016);
     try testing.expectEqual(seq_after_load, vfx.last_seen_seq);
 
-    // Instant fire straight at target until phase flips to .stage_clear.
     game.setInput(.{ .fire = true });
     _ = try game.stepFrame(types.FIXED_DT);
     vfx.update(game.renderSnapshot(), types.FIXED_DT);
@@ -557,16 +566,15 @@ test "VfxState consumes RenderEvents idempotently and advances impact VFX across
     for (0..180) |_| {
         _ = try game.stepFrame(types.FIXED_DT);
         vfx.update(game.renderSnapshot(), types.FIXED_DT);
-        if (game.runState().phase == .stage_clear) break;
+        if (game.runState().phase == .hole_clear) break;
     }
 
-    try testing.expectEqual(types.RunPhase.stage_clear, game.runState().phase);
+    try testing.expectEqual(types.RunPhase.hole_clear, game.runState().phase);
     const active_at_clear = vfx.activeEffectCount();
     try testing.expect(active_at_clear > 10);
     const shake_at_clear = vfx.shake_trauma;
     try testing.expect(shake_at_clear > 0.1);
 
-    // Subsequent display frames while frozen on `.stage_clear` MUST advance and eventually complete VFX.
     const seq_at_clear = vfx.last_seen_seq;
     vfx.update(game.renderSnapshot(), 0.05);
     try testing.expectEqual(seq_at_clear, vfx.last_seen_seq);
@@ -577,6 +585,23 @@ test "VfxState consumes RenderEvents idempotently and advances impact VFX across
     }
     try testing.expectEqual(@as(usize, 0), vfx.activeEffectCount());
     try testing.expectEqual(@as(f32, 0.0), vfx.shake_trauma);
+}
+
+test "VfxState emits non-terminal feedback for reflected and warped events" {
+    var snap: RenderSnapshot = .{};
+    snap.events[0] = .{
+        .seq = 1,
+        .payload = .{ .reflected = .{ .pos = .{ .x = 420.0, .y = 200.0 }, .normal = .{ .x = 0.0, .y = 1.0 } } },
+    };
+    snap.events[1] = .{
+        .seq = 2,
+        .payload = .{ .warped = .{ .from_pos = .{ .x = 500.0, .y = 200.0 }, .to_pos = .{ .x = 800.0, .y = 480.0 }, .pair_id = 0 } },
+    };
+    snap.event_count = 2;
+
+    var vfx = VfxState.init();
+    vfx.update(&snap, 0.016);
+    try testing.expect(vfx.activeEffectCount() >= 20);
 }
 
 test "VfxState emits distinct feedback for hit_block versus block_destroyed" {

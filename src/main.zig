@@ -13,6 +13,7 @@ const rl = @import("platform/c.zig").rl;
 const app_shell = @import("app_shell.zig");
 const controls = @import("platform/controls.zig");
 const render_raylib = @import("platform/render_raylib.zig");
+const storage = @import("platform/storage.zig");
 const game_render = @import("game_render/root.zig");
 const ui_fonts = @import("ui/fonts.zig");
 const ui_hud = @import("ui/screens/hud.zig");
@@ -212,7 +213,8 @@ pub fn main(init: std.process.Init) !void {
     defer ui.deinit();
 
     var app: AppState = .{};
-    var game = try Game.init(gpa, .{ .initial_seed = app.seed_counter });
+    app.leaderboard = storage.loadLeaderboard(init.io, gpa, storage.DEFAULT_LEADERBOARD_FILENAME);
+    var game = try Game.init(gpa, .{});
     defer game.deinit();
 
     var vfx_state = game_render.VfxState.init();
@@ -225,7 +227,7 @@ pub fn main(init: std.process.Init) !void {
         const screen_w: f32 = @floatFromInt(@max(raw_w, 1));
         const screen_h: f32 = @floatFromInt(@max(raw_h, 1));
 
-        // 1. Handle fullscreen toggle, perf/gravity window toggles, key capture, or gameplay input.
+        // 1. Handle fullscreen toggle, perf window toggle, key capture, name entry, or gameplay input.
         if (app.capturing_action == null) {
             const alt_held = rl.IsKeyDown(rl.KEY_LEFT_ALT) or rl.IsKeyDown(rl.KEY_RIGHT_ALT);
             if (rl.IsKeyPressed(rl.KEY_F11) or (alt_held and (rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER)))) {
@@ -233,9 +235,6 @@ pub fn main(init: std.process.Init) !void {
             }
             if (rl.IsKeyPressed(rl.KEY_F3)) {
                 app.show_perf = !app.show_perf;
-            }
-            if (rl.IsKeyPressed(rl.KEY_F4)) {
-                app.show_gravity = !app.show_gravity;
             }
             if (comptime app_build_options.enable_debug_io) {
                 if (rl.IsKeyPressed(rl.KEY_F5)) {
@@ -270,8 +269,11 @@ pub fn main(init: std.process.Init) !void {
         const t_ui_start = rl.GetTime();
         const mouse = rl.GetMousePosition();
         const phase = game.runState().phase;
-        const nav_input: ui_shell.NavInput = if (phase != .playing and app.capturing_action == null)
+        const typing_name = (phase == .course_complete and !game.runState().score_submitted);
+        const nav_input: ui_shell.NavInput = if (phase != .playing and app.capturing_action == null and !typing_name)
             app.bindings.pollNavInput()
+        else if (typing_name)
+            .{ .activate = rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER) }
         else
             .{};
         const key_names = app.bindings.keyNames();
@@ -287,16 +289,23 @@ pub fn main(init: std.process.Init) !void {
             .{
                 .snapshot = game.renderSnapshot(),
                 .bindings = &key_names,
+                .leaderboard = &app.leaderboard,
+                .leaderboard_tab = app.leaderboard_tab,
+                .player_name = app.playerName(),
                 .capturing_action = app.capturing_action,
                 .fps = rl.GetFPS(),
                 .ui_time = vfx_state.elapsed_time,
                 .perf_metrics = if (app.show_perf) &app.perf_metrics else null,
-                .show_gravity_window = app.show_gravity,
+                .show_gravity_window = false,
             },
         );
 
-        // 4. Dispatch UI events collected from widgets this frame.
+        // 4. Dispatch UI events collected from widgets this frame and persist leaderboard updates.
         try app_shell.handleUiEvents(&app, &game, ui.eventsSlice());
+        if (app.leaderboard_dirty) {
+            storage.saveLeaderboard(init.io, gpa, storage.DEFAULT_LEADERBOARD_FILENAME, &app.leaderboard) catch {};
+            app.leaderboard_dirty = false;
+        }
         if (ui.eventsSlice().len > 0) {
             try game.refreshSnapshot(frame_report.alpha);
             vfx_state.update(game.renderSnapshot(), 0.0);
@@ -378,7 +387,26 @@ fn handleKeyboard(app: *AppState, game: *Game) void {
                 game.closeControls();
             }
         },
-        .title, .stage_clear => {
+        .practice_select, .leaderboard => {
+            game.setInput(.{});
+            if (pause_pressed) {
+                game.returnToTitle();
+            }
+        },
+        .course_complete => {
+            game.setInput(.{});
+            if (!game.runState().score_submitted) {
+                if (rl.IsKeyPressed(rl.KEY_BACKSPACE)) {
+                    app.popNameChar();
+                }
+                while (true) {
+                    const ch = rl.GetCharPressed();
+                    if (ch <= 0) break;
+                    if (ch < 128) app.pushNameChar(@intCast(ch));
+                }
+            }
+        },
+        .title, .hole_clear => {
             game.setInput(.{});
         },
     }
@@ -433,6 +461,7 @@ test "platform, game_render, and Clay UI modules" {
     }
     _ = controls;
     _ = render_raylib;
+    _ = storage;
     _ = game_render;
     _ = ui_fonts;
     _ = @import("ui/input.zig");
