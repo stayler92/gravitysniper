@@ -5,6 +5,7 @@ const batch_mod = @import("batch.zig");
 const backend_mod = @import("backend.zig");
 
 pub const Color = types.Color;
+pub const UvRect = types.UvRect;
 pub const TextureHandle = types.TextureHandle;
 pub const TargetHandle = types.TargetHandle;
 pub const ShaderHandle = types.ShaderHandle;
@@ -64,6 +65,8 @@ pub fn ReadTarget(comptime target_id: anytype) type {
         texture: TextureHandle,
         width: u32,
         height: u32,
+        /// Backend-normalized UVs for sampling this offscreen target upright.
+        uv: UvRect,
     };
 }
 
@@ -304,6 +307,21 @@ pub fn Pipeline(
             try self.resources.reloadShader(backend, id, src);
         }
 
+        /// Explicitly resizes a `.dynamic` offscreen target at runtime (no-op when unchanged).
+        pub fn resizeTarget(
+            self: *Self,
+            backend: *Backend,
+            comptime id: SchemaType.TargetId,
+            width: u32,
+            height: u32,
+        ) !void {
+            try self.resources.resizeTarget(backend, id, width, height);
+        }
+
+        pub fn targetSize(self: *const Self, comptime id: SchemaType.TargetId) [2]u32 {
+            return self.resources.targetSize(id);
+        }
+
         /// Execute every declared render pass in order for a single frame.
         pub fn renderFrame(
             self: *Self,
@@ -414,11 +432,16 @@ pub fn Pipeline(
                         const tid = comptime @field(SchemaType.TargetId, P.zrend_target_name);
                         const th = self.resources.target(tid).?;
                         const dims = self.resources.target_sizes[SchemaType.offscreenTargetIndex(tid)];
+                        const uv: UvRect = if (comptime Backend.capabilities.target_origin_bottom_left)
+                            .{ .u0 = 0.0, .v0 = 1.0, .u1 = 1.0, .v1 = 0.0 }
+                        else
+                            UvRect.full;
                         args[idx] = .{
                             .handle = th,
                             .texture = backend.targetTexture(th),
                             .width = dims[0],
                             .height = dims[1],
+                            .uv = uv,
                         };
                     },
                     .use_atlas => {
@@ -635,4 +658,189 @@ test "Pipeline.reloadShader swaps atomically on success and preserves active sha
     try pipe.renderFrame(&nb, 320, 240, &ctx);
     try std.testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
     try std.testing.expectEqual(@as(u32, 1), nb.stats.uniform_uploads);
+}
+
+test "Pipeline resizes .dynamic targets explicitly and normalizes ReadTarget.uv by backend origin" {
+    const NullBackend = @import("null_backend.zig").NullBackend;
+    const schema_mod = @import("schema.zig");
+    const allocator = std.testing.allocator;
+
+    // Mock backend wrapping NullBackend with `target_origin_bottom_left = true` (OpenGL/Raylib style).
+    const BottomLeftBackend = struct {
+        pub const capabilities: backend_mod.BackendCapabilities = .{
+            .render_targets = true,
+            .shaders = true,
+            .target_origin_bottom_left = true,
+        };
+        inner: NullBackend,
+
+        pub fn init(alloc: std.mem.Allocator) @This() {
+            return .{ .inner = NullBackend.init(alloc) };
+        }
+        pub fn deinit(self: *@This()) void {
+            self.inner.deinit();
+        }
+        pub fn whiteTexture(self: *const @This()) TextureHandle {
+            return self.inner.whiteTexture();
+        }
+        pub fn createTexture(self: *@This(), desc: backend_mod.TextureDesc) !TextureHandle {
+            return self.inner.createTexture(desc);
+        }
+        pub fn destroyTexture(self: *@This(), h: TextureHandle) void {
+            self.inner.destroyTexture(h);
+        }
+        pub fn createTarget(self: *@This(), desc: backend_mod.TargetDesc, w: u32, h: u32) !TargetHandle {
+            return self.inner.createTarget(desc, w, h);
+        }
+        pub fn resizeTarget(self: *@This(), h: TargetHandle, w: u32, height: u32) !void {
+            return self.inner.resizeTarget(h, w, height);
+        }
+        pub fn destroyTarget(self: *@This(), h: TargetHandle) void {
+            self.inner.destroyTarget(h);
+        }
+        pub fn targetTexture(self: *const @This(), h: TargetHandle) TextureHandle {
+            return self.inner.targetTexture(h);
+        }
+        pub fn createShader(self: *@This(), src: backend_mod.ShaderSource) !ShaderHandle {
+            return self.inner.createShader(src);
+        }
+        pub fn destroyShader(self: *@This(), h: ShaderHandle) void {
+            self.inner.destroyShader(h);
+        }
+        pub fn beginFrame(self: *@This(), w: u32, h: u32) void {
+            self.inner.beginFrame(w, h);
+        }
+        pub fn endFrame(self: *@This()) void {
+            self.inner.endFrame();
+        }
+        pub fn beginPass(self: *@This(), t: ?TargetHandle, c: ?Color) void {
+            self.inner.beginPass(t, c);
+        }
+        pub fn endPass(self: *@This()) void {
+            self.inner.endPass();
+        }
+        pub fn setScissor(self: *@This(), r: ?types.Rect) void {
+            self.inner.setScissor(r);
+        }
+        pub fn setBlendMode(self: *@This(), m: types.BlendMode) void {
+            self.inner.setBlendMode(m);
+        }
+        pub fn setShader(self: *@This(), s: ?ShaderHandle, u: []const UniformBinding) void {
+            self.inner.setShader(s, u);
+        }
+        pub fn submitMesh(self: *@This(), v: []const types.Vertex2D, idx: []const u32, t: TextureHandle) void {
+            self.inner.submitMesh(v, idx, t);
+        }
+    };
+
+    const DynSchema = schema_mod.Schema(.{
+        .targets = .{
+            .scene = backend_mod.TargetDesc{ .sizing = .dynamic, .filter = .linear },
+        },
+    });
+
+    const Observed = struct {
+        write_w: u32 = 0,
+        write_h: u32 = 0,
+        read_w: u32 = 0,
+        read_h: u32 = 0,
+        read_uv: UvRect = .{},
+    };
+
+    const DrawPass = struct {
+        pub fn run(
+            obs: *Observed,
+            out: WriteTarget(.scene, .{ .load = .clear, .clear_color = Color.black }),
+            batch: *SortedBatch,
+        ) !void {
+            obs.write_w = out.width;
+            obs.write_h = out.height;
+            try batch.drawRect(0, .{ .x = 0, .y = 0, .width = @floatFromInt(out.width), .height = @floatFromInt(out.height) }, Color.white);
+        }
+    };
+
+    const PresentPass = struct {
+        pub fn run(
+            obs: *Observed,
+            scene_in: ReadTarget(.scene),
+            out: WriteTarget(.swapchain, .{ .load = .clear, .clear_color = Color.black }),
+            batch: *OrderedBatch,
+        ) !void {
+            obs.read_w = scene_in.width;
+            obs.read_h = scene_in.height;
+            obs.read_uv = scene_in.uv;
+            try batch.drawSprite(
+                .{ .x = 0, .y = 0, .width = @floatFromInt(out.width), .height = @floatFromInt(out.height) },
+                scene_in.texture,
+                scene_in.uv,
+                Color.white,
+                0.0,
+                .{ 0.5, 0.5 },
+            );
+        }
+    };
+
+    // 1. Top-left origin backend (`NullBackend`) + dynamic target resizing.
+    {
+        const TopLeftPipe = Pipeline(DynSchema, NullBackend, Observed, .{ DrawPass, PresentPass });
+        var nb = NullBackend.init(allocator);
+        defer nb.deinit();
+
+        var pipe = try TopLeftPipe.init(allocator, &nb, .{
+            .initial_width = 1280,
+            .initial_height = 720,
+        }, .{});
+        defer {
+            pipe.deinit(&nb);
+            std.debug.assert(!nb.hasLeaks());
+        }
+
+        var obs: Observed = .{};
+        try pipe.renderFrame(&nb, 1920, 1080, &obs);
+        // Dynamic target stays at 1280x720 even though swapchain is 1920x1080.
+        try std.testing.expectEqual(@as(u32, 1280), obs.write_w);
+        try std.testing.expectEqual(@as(u32, 720), obs.write_h);
+        try std.testing.expectEqual(@as(u32, 1280), obs.read_w);
+        try std.testing.expectEqual(@as(u32, 720), obs.read_h);
+        try std.testing.expectEqual(UvRect.full, obs.read_uv);
+        try std.testing.expectEqual(@as(u32, 0), nb.total_resizes);
+
+        // No-op resize when dimensions match.
+        try pipe.resizeTarget(&nb, .scene, 1280, 720);
+        try std.testing.expectEqual(@as(u32, 0), nb.total_resizes);
+
+        // Explicit resize updates target dimensions cleanly.
+        try pipe.resizeTarget(&nb, .scene, 2560, 1440);
+        try std.testing.expectEqual(@as(u32, 1), nb.total_resizes);
+        try std.testing.expectEqual(@as([2]u32, .{ 2560, 1440 }), pipe.targetSize(.scene));
+
+        try pipe.renderFrame(&nb, 1920, 1080, &obs);
+        try std.testing.expectEqual(@as(u32, 2560), obs.write_w);
+        try std.testing.expectEqual(@as(u32, 1440), obs.write_h);
+        try std.testing.expectEqual(@as(u32, 2560), obs.read_w);
+        try std.testing.expectEqual(@as(u32, 1440), obs.read_h);
+    }
+
+    // 2. Bottom-left origin backend (`target_origin_bottom_left = true`) supplies flipped V UVs.
+    {
+        const BottomLeftPipe = Pipeline(DynSchema, BottomLeftBackend, Observed, .{ DrawPass, PresentPass });
+        var bl = BottomLeftBackend.init(allocator);
+        defer bl.deinit();
+
+        var pipe = try BottomLeftPipe.init(allocator, &bl, .{
+            .initial_width = 800,
+            .initial_height = 600,
+        }, .{});
+        defer {
+            pipe.deinit(&bl);
+            std.debug.assert(!bl.inner.hasLeaks());
+        }
+
+        var obs: Observed = .{};
+        try pipe.renderFrame(&bl, 800, 600, &obs);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.0), obs.read_uv.u0, 1e-6);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), obs.read_uv.v0, 1e-6);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), obs.read_uv.u1, 1e-6);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.0), obs.read_uv.v1, 1e-6);
+    }
 }

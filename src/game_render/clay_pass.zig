@@ -36,32 +36,45 @@ pub fn toRect(bb: clay.BoundingBox) Rect {
     };
 }
 
-fn toCornerRadius(cr: clay.CornerRadius) CornerRadius {
+pub fn toRectScaled(bb: clay.BoundingBox, scale: f32) Rect {
     return .{
-        .top_left = cr.top_left,
-        .top_right = cr.top_right,
-        .bottom_left = cr.bottom_left,
-        .bottom_right = cr.bottom_right,
+        .x = bb.x * scale,
+        .y = bb.y * scale,
+        .width = bb.width * scale,
+        .height = bb.height * scale,
     };
 }
 
-/// Emits every Clay render command in strict painter's order into `batch`, resolving
-/// semantic `UiSpriteId` payloads against `Schema.clipDesc(...)`.
+fn toCornerRadiusScaled(cr: clay.CornerRadius, scale: f32) CornerRadius {
+    return .{
+        .top_left = cr.top_left * scale,
+        .top_right = cr.top_right * scale,
+        .bottom_left = cr.bottom_left * scale,
+        .bottom_right = cr.bottom_right * scale,
+    };
+}
+
+/// Emits every Clay render command in strict painter's order into `batch`, scaling all
+/// logical Clay coordinates, radii, borders, scissors, typography, and custom widgets
+/// uniformly by `ui_scale` into physical render-surface pixels.
 pub fn drawClayCommands(
     comptime Schema: type,
     commands: []const clay.RenderCommand,
     fonts: *const ui_fonts.FontSet,
     vfx_atlas: TextureHandle,
+    ui_scale: f32,
     batch: *OrderedBatch,
 ) !void {
+    const s: f32 = if (std.math.isFinite(ui_scale) and ui_scale > 1e-3) ui_scale else 1.0;
+
     for (commands) |*cmd| {
-        const rect = toRect(cmd.bounding_box);
+        const rect = toRectScaled(cmd.bounding_box, s);
         switch (cmd.payload()) {
             .none => {},
             .rectangle => |data| {
                 const col = toColor(data.background_color);
                 if (col.a == 0) continue;
-                const cr = toCornerRadius(data.corner_radius);
+                const cr = toCornerRadiusScaled(data.corner_radius, s);
                 if (cr.isZero()) {
                     try batch.drawRect(rect, col);
                 } else {
@@ -72,12 +85,12 @@ pub fn drawClayCommands(
                 const col = toColor(data.color);
                 if (col.a == 0) continue;
                 const bw: BorderWidth = .{
-                    .left = @floatFromInt(data.width.left),
-                    .right = @floatFromInt(data.width.right),
-                    .top = @floatFromInt(data.width.top),
-                    .bottom = @floatFromInt(data.width.bottom),
+                    .left = @as(f32, @floatFromInt(data.width.left)) * s,
+                    .right = @as(f32, @floatFromInt(data.width.right)) * s,
+                    .top = @as(f32, @floatFromInt(data.width.top)) * s,
+                    .bottom = @as(f32, @floatFromInt(data.width.bottom)) * s,
                 };
-                try batch.drawRoundedBorder(rect, bw, toCornerRadius(data.corner_radius), col);
+                try batch.drawRoundedBorder(rect, bw, toCornerRadiusScaled(data.corner_radius, s), col);
             },
             .text => |data| {
                 const slice = data.slice();
@@ -89,8 +102,8 @@ pub fn drawClayCommands(
                     atlas,
                     slice,
                     .{ .x = rect.x, .y = rect.y },
-                    @floatFromInt(data.font_size),
-                    @floatFromInt(data.letter_spacing),
+                    @as(f32, @floatFromInt(data.font_size)) * s,
+                    @as(f32, @floatFromInt(data.letter_spacing)) * s,
                     col,
                 );
             },
@@ -113,13 +126,13 @@ pub fn drawClayCommands(
                         }
                     },
                     .perf_graph => |pg| {
-                        try drawPerfGraph(batch, rect, toColor(data.background_color), toCornerRadius(data.corner_radius), pg.metrics, pg.ceiling_ms);
+                        try drawPerfGraph(batch, rect, toColor(data.background_color), toCornerRadiusScaled(data.corner_radius, s), pg.metrics, pg.ceiling_ms, s);
                     },
                     .perf_phase_bar => |pb| {
-                        try drawPerfPhaseBar(batch, rect, toColor(data.background_color), toCornerRadius(data.corner_radius), pb.sim_ms, pb.vfx_ms, pb.ui_ms, pb.render_ms);
+                        try drawPerfPhaseBar(batch, rect, toColor(data.background_color), toCornerRadiusScaled(data.corner_radius, s), pb.sim_ms, pb.vfx_ms, pb.ui_ms, pb.render_ms);
                     },
                     .slider => |sl| {
-                        try drawSlider(batch, rect, sl.ratio, sl.default_ratio, toColor(sl.accent), sl.hovered, sl.dragging);
+                        try drawSlider(batch, rect, sl.ratio, sl.default_ratio, toColor(sl.accent), sl.hovered, sl.dragging, s);
                     },
                 }
             },
@@ -140,8 +153,10 @@ fn drawPerfGraph(
     corner_radius: CornerRadius,
     metrics: *const ui_perf.PerfMetrics,
     ceiling_ms: f32,
+    ui_scale: f32,
 ) !void {
-    if (rect.width <= 2.0 or rect.height <= 2.0) return;
+    const pad = 1.0 * ui_scale;
+    if (rect.width <= pad * 2.0 or rect.height <= pad * 2.0) return;
 
     if (bg_color.a > 0) {
         if (corner_radius.isZero()) {
@@ -152,21 +167,23 @@ fn drawPerfGraph(
     }
 
     const inner: Rect = .{
-        .x = rect.x + 1.0,
-        .y = rect.y + 1.0,
-        .width = @max(1.0, rect.width - 2.0),
-        .height = @max(1.0, rect.height - 2.0),
+        .x = rect.x + pad,
+        .y = rect.y + pad,
+        .width = @max(1.0, rect.width - pad * 2.0),
+        .height = @max(1.0, rect.height - pad * 2.0),
     };
     try batch.pushScissor(inner);
     defer batch.popScissor();
 
     const ceil = @max(ceiling_ms, 1.0);
+    const thin_line = @max(@as(f32, 1.0), 1.0 * ui_scale);
+    const curve_line = @max(@as(f32, 1.5), 1.5 * ui_scale);
 
     // Subtle horizontal grid lines (25%, 50%, 75%)
     const grid_col = Color.rgba(56, 84, 138, 70);
     inline for ([_]f32{ 0.25, 0.5, 0.75 }) |frac| {
         const gy = inner.y + inner.height * frac;
-        try batch.drawLine(.{ .x = inner.x, .y = gy }, .{ .x = inner.x + inner.width, .y = gy }, 1.0, grid_col);
+        try batch.drawLine(.{ .x = inner.x, .y = gy }, .{ .x = inner.x + inner.width, .y = gy }, thin_line, grid_col);
     }
 
     // 60 FPS (16.67 ms) reference line when it falls visibly inside the chart range.
@@ -175,7 +192,7 @@ fn drawPerfGraph(
         try batch.drawLine(
             .{ .x = inner.x, .y = y60 },
             .{ .x = inner.x + inner.width, .y = y60 },
-            1.0,
+            thin_line,
             Color.rgba(86, 246, 164, 110),
         );
     }
@@ -185,7 +202,7 @@ fn drawPerfGraph(
 
     const capacity_f: f32 = @floatFromInt(ui_perf.HISTORY_LEN);
     const step_x = inner.width / capacity_f;
-    const bar_w = @max(1.0, step_x - 0.5);
+    const bar_w = @max(1.0, step_x - 0.5 * ui_scale);
     const start_slot = ui_perf.HISTORY_LEN - count;
 
     var prev_x: f32 = 0.0;
@@ -223,7 +240,7 @@ fn drawPerfGraph(
 
         const cx = bx + bar_w * 0.5;
         if (i > 0) {
-            try batch.drawLine(.{ .x = prev_x, .y = prev_y }, .{ .x = cx, .y = top_y }, 1.5, base_col);
+            try batch.drawLine(.{ .x = prev_x, .y = prev_y }, .{ .x = cx, .y = top_y }, curve_line, base_col);
         }
         prev_x = cx;
         prev_y = top_y;
@@ -286,23 +303,25 @@ fn drawSlider(
     accent: Color,
     hovered: bool,
     dragging: bool,
+    ui_scale: f32,
 ) !void {
-    if (rect.width <= ui_widgets.SLIDER_MIN_WIDTH or rect.height <= 4.0) return;
+    const s = ui_scale;
+    if (rect.width <= ui_widgets.SLIDER_MIN_WIDTH * s or rect.height <= 4.0 * s) return;
 
-    const pad_x = ui_widgets.SLIDER_PAD_X;
+    const pad_x = ui_widgets.SLIDER_PAD_X * s;
     const track_x = rect.x + pad_x;
     const track_w = @max(1.0, rect.width - pad_x * 2.0);
-    const track_h: f32 = 6.0;
+    const track_h: f32 = 6.0 * s;
     const cy = rect.y + rect.height * 0.5;
     const track_y = cy - track_h * 0.5;
     const track_rect: Rect = .{ .x = track_x, .y = track_y, .width = track_w, .height = track_h };
-    const track_r = CornerRadius.uniform(3.0);
+    const track_r = CornerRadius.uniform(3.0 * s);
 
     // Base track + subtle border
     try batch.drawRoundedRect(track_rect, track_r, toColor(ui_theme.colors.perf_graph_bg));
     try batch.drawRoundedBorder(
         track_rect,
-        BorderWidth.uniform(1.0),
+        BorderWidth.uniform(1.0 * s),
         track_r,
         if (dragging or hovered) toColor(ui_theme.colors.border_accent) else toColor(ui_theme.colors.border_subtle),
     );
@@ -311,9 +330,9 @@ fn drawSlider(
     const def_t = std.math.clamp(default_ratio, 0.0, 1.0);
     const def_x = track_x + track_w * def_t;
     try batch.drawLine(
-        .{ .x = def_x, .y = track_y - 3.0 },
-        .{ .x = def_x, .y = track_y + track_h + 3.0 },
-        1.25,
+        .{ .x = def_x, .y = track_y - 3.0 * s },
+        .{ .x = def_x, .y = track_y + track_h + 3.0 * s },
+        1.25 * s,
         Color.rgba(148, 168, 204, 120),
     );
 
@@ -337,7 +356,7 @@ fn drawSlider(
 
     // Hover/drag halo around thumb
     if (dragging or hovered) {
-        const halo_r: f32 = if (dragging) 10.5 else 9.0;
+        const halo_r: f32 = (if (dragging) @as(f32, 10.5) else @as(f32, 9.0)) * s;
         const halo_a: u8 = if (dragging) 85 else 50;
         try batch.drawCircle(
             .{ .x = knob_x, .y = cy },
@@ -348,9 +367,9 @@ fn drawSlider(
     }
 
     // Crisp circular thumb knob
-    const knob_r: f32 = if (dragging) 6.5 else 6.0;
+    const knob_r: f32 = (if (dragging) @as(f32, 6.5) else @as(f32, 6.0)) * s;
     try batch.drawCircle(.{ .x = knob_x, .y = cy }, knob_r, toColor(ui_theme.colors.text_primary), 20);
-    try batch.drawRing(.{ .x = knob_x, .y = cy }, knob_r - 1.5, knob_r + 0.5, 0.0, std.math.tau, 20, accent);
+    try batch.drawRing(.{ .x = knob_x, .y = cy }, knob_r - 1.5 * s, knob_r + 0.5 * s, 0.0, std.math.tau, 20, accent);
 }
 
 /// Comptime-typed Clay UI render pass parameterized by `FrameCtx` and `Schema`.
@@ -362,7 +381,7 @@ pub fn ClayUiPass(comptime FrameCtx: type, comptime Schema: type) type {
             atlas: zrend.UseAtlas(.vfx),
             batch: *OrderedBatch,
         ) !void {
-            try drawClayCommands(Schema, ctx.clay_commands, ctx.fonts, atlas.handle, batch);
+            try drawClayCommands(Schema, ctx.clay_commands, ctx.fonts, atlas.handle, ctx.ui_scale, batch);
         }
     };
 }
@@ -416,7 +435,7 @@ test "ClayUiPass renders title screen cards, borders, FontAtlas text, and custom
     nb.beginFrame(1280, 800);
     nb.beginPass(null, Color.black);
     batch.reset(nb.whiteTexture());
-    try drawClayCommands(GameRenderSchema, ui.renderCommands(), &font_set, vfx_tex, &batch);
+    try drawClayCommands(GameRenderSchema, ui.renderCommands(), &font_set, vfx_tex, 1.0, &batch);
     batch.flush(&nb);
     nb.endPass();
     nb.endFrame();
@@ -479,7 +498,7 @@ test "ClayUiPass renders floating performance window graph and CPU phase bar wit
     nb.beginFrame(1280, 800);
     nb.beginPass(null, Color.black);
     batch.reset(nb.whiteTexture());
-    try drawClayCommands(GameRenderSchema, ui.renderCommands(), &font_set, vfx_tex, &batch);
+    try drawClayCommands(GameRenderSchema, ui.renderCommands(), &font_set, vfx_tex, 1.0, &batch);
     batch.flush(&nb);
     nb.endPass();
     nb.endFrame();
@@ -531,7 +550,7 @@ test "ClayUiPass renders floating gravity settings window sliders cleanly" {
     nb.beginFrame(1280, 800);
     nb.beginPass(null, Color.black);
     batch.reset(nb.whiteTexture());
-    try drawClayCommands(GameRenderSchema, ui.renderCommands(), &font_set, vfx_tex, &batch);
+    try drawClayCommands(GameRenderSchema, ui.renderCommands(), &font_set, vfx_tex, 1.0, &batch);
     batch.flush(&nb);
     nb.endPass();
     nb.endFrame();

@@ -5,6 +5,7 @@ const std = @import("std");
 const ecs = @import("ecs");
 const gravity_sniper = @import("gravity_sniper");
 const controls = @import("platform/controls.zig");
+const ui_display = @import("ui/display.zig");
 const ui_perf = @import("ui/perf.zig");
 const ui_shell = @import("ui/shell.zig");
 
@@ -13,19 +14,80 @@ const sim_log = gravity_sniper.log;
 const leaderboard_mod = gravity_sniper.leaderboard;
 pub const KeyBindings = controls.KeyBindings;
 pub const GameAction = controls.GameAction;
+pub const DisplayConfig = ui_display.DisplayConfig;
+pub const SettingsTab = ui_shell.SettingsTab;
+
+pub const DisplayConfirmState = struct {
+    previous_mode: ui_display.WindowMode,
+    previous_resolution: ui_display.Resolution,
+    remaining_sec: f32 = ui_display.CONFIRM_REVERT_SECONDS,
+
+    pub fn toView(self: DisplayConfirmState) ui_shell.DisplayConfirmView {
+        return .{
+            .remaining_sec = self.remaining_sec,
+            .previous_mode = self.previous_mode,
+            .previous_resolution = self.previous_resolution,
+        };
+    }
+};
 
 pub const AppState = struct {
     bindings: KeyBindings = KeyBindings.defaults(),
     capturing_action: ?GameAction = null,
+    settings_tab: SettingsTab = .display,
     perf_metrics: ui_perf.PerfMetrics = ui_perf.PerfMetrics.init(),
     show_perf: bool = false,
     show_gravity: bool = false,
+
+    /// Committed display configuration (persisted to disk).
+    display: DisplayConfig = .{},
+    /// Working draft edited in the Settings -> Display tab before clicking `Apply`.
+    display_draft: DisplayConfig = .{},
+    /// Non-null during the 10-second Keep/Revert confirmation after applying window mode/resolution.
+    display_confirm: ?DisplayConfirmState = null,
+    /// Signals the platform shell to apply `display` window mode & resolution on the next frame.
+    display_apply_requested: bool = false,
+    /// Signals the platform shell to persist `display` + `bindings` to `gravity_sniper_settings.txt`.
+    settings_dirty: bool = false,
 
     leaderboard: leaderboard_mod.LeaderboardStore = leaderboard_mod.LeaderboardStore.init(),
     leaderboard_tab: u32 = 0,
     leaderboard_dirty: bool = false,
     player_name_buf: [leaderboard_mod.MAX_NAME_LEN]u8 = initDefaultName(),
     player_name_len: usize = 3,
+
+    pub fn syncDisplayDraft(self: *AppState) void {
+        self.display_draft = self.display;
+    }
+
+    pub fn confirmView(self: *const AppState) ?ui_shell.DisplayConfirmView {
+        const c = self.display_confirm orelse return null;
+        return c.toView();
+    }
+
+    /// Advances the 10-second Keep/Revert timer. Automatically reverts window mode and
+    /// display resolution when the countdown reaches zero.
+    pub fn tickDisplayConfirm(self: *AppState, dt: f32) bool {
+        if (self.display_confirm) |*confirm| {
+            confirm.remaining_sec -= @max(0.0, dt);
+            if (confirm.remaining_sec <= 0.0) {
+                self.revertPendingDisplay();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn revertPendingDisplay(self: *AppState) void {
+        if (self.display_confirm) |confirm| {
+            self.display.window_mode = confirm.previous_mode;
+            self.display.window_resolution = confirm.previous_resolution;
+            self.display_draft.window_mode = confirm.previous_mode;
+            self.display_draft.window_resolution = confirm.previous_resolution;
+            self.display_confirm = null;
+            self.display_apply_requested = true;
+        }
+    }
 
     fn initDefaultName() [leaderboard_mod.MAX_NAME_LEN]u8 {
         var b: [leaderboard_mod.MAX_NAME_LEN]u8 = @splat(0);
@@ -74,13 +136,61 @@ pub fn handleUiEvent(app: *AppState, game: *Game, ev: ui_shell.UiEvent) !void {
         .restart_course => try game.restartCourse(),
         .replay_hole => _ = try game.replayHole(),
         .toggle_pause => game.togglePause(),
-        .open_controls => {
+        .open_settings => {
             app.capturing_action = null;
-            game.openControls();
+            app.syncDisplayDraft();
+            game.openSettings();
         },
-        .close_controls => {
+        .close_settings => {
             app.capturing_action = null;
-            game.closeControls();
+            if (app.display_confirm != null) {
+                app.revertPendingDisplay();
+            } else {
+                app.syncDisplayDraft();
+                game.closeSettings();
+            }
+        },
+        .select_settings_tab => |tab| {
+            app.capturing_action = null;
+            app.settings_tab = tab;
+        },
+        .set_draft_window_mode => |mode| {
+            app.display_draft.window_mode = mode;
+        },
+        .set_draft_resolution => |res| {
+            app.display_draft.window_resolution = res;
+        },
+        .apply_display_mode => {
+            if (!app.display_draft.modeOrResolutionEql(app.display)) {
+                app.display_confirm = .{
+                    .previous_mode = app.display.window_mode,
+                    .previous_resolution = app.display.window_resolution,
+                    .remaining_sec = ui_display.CONFIRM_REVERT_SECONDS,
+                };
+                app.display.window_mode = app.display_draft.window_mode;
+                app.display.window_resolution = app.display_draft.window_resolution;
+                app.display_apply_requested = true;
+            }
+        },
+        .confirm_display_mode => {
+            if (app.display_confirm != null) {
+                app.display_confirm = null;
+                app.syncDisplayDraft();
+                app.settings_dirty = true;
+            }
+        },
+        .revert_display_mode => {
+            app.revertPendingDisplay();
+        },
+        .set_render_scale => |rs| {
+            app.display.render_scale = rs;
+            app.display_draft.render_scale = rs;
+            app.settings_dirty = true;
+        },
+        .set_ui_scale => |sc| {
+            app.display.ui_scale = sc;
+            app.display_draft.ui_scale = sc;
+            app.settings_dirty = true;
         },
         .begin_rebind => |action| {
             app.capturing_action = action;
@@ -88,6 +198,7 @@ pub fn handleUiEvent(app: *AppState, game: *Game, ev: ui_shell.UiEvent) !void {
         .reset_bindings => {
             app.capturing_action = null;
             app.bindings.resetDefaults();
+            app.settings_dirty = true;
         },
         .continue_summary => try game.continueFromSummary(),
         .submit_course_score => {
@@ -403,6 +514,67 @@ test "handleUiEvents shares unified dispatch across Cosmic Golf modes and toggle
     try handleUiEvents(&app, &game, &.{.start_course});
     try testing.expectEqual(gravity_sniper.types.PlayMode.course, game.runState().play_mode);
     try testing.expectEqual(@as(u32, 1), game.runState().hole_index);
+}
+
+test "handleUiEvents handles immediate UI scale / render res and Apply -> Keep / Revert / 10s auto-revert" {
+    var app: AppState = .{};
+    var game = try Game.init(testing.allocator, .{});
+    defer game.deinit();
+
+    // 1. Open Settings -> immediate UI scale & render scale update + persist flag, no confirm modal.
+    try handleUiEvents(&app, &game, &.{
+        .open_settings,
+        .{ .set_ui_scale = .p150 },
+        .{ .set_render_scale = .p150 },
+    });
+    try testing.expectEqual(gravity_sniper.types.RunPhase.settings, game.runState().phase);
+    try testing.expectEqual(ui_display.UiScalePreset.p150, app.display.ui_scale);
+    try testing.expectEqual(ui_display.RenderScale.p150, app.display.render_scale);
+    try testing.expect(app.display_confirm == null);
+    try testing.expect(app.settings_dirty);
+    app.settings_dirty = false;
+
+    // 2. Stage Window Mode + Resolution -> Apply -> Revert restores prior mode & resolution.
+    try handleUiEvents(&app, &game, &.{
+        .{ .set_draft_window_mode = .fullscreen },
+        .{ .set_draft_resolution = .{ .width = 1920, .height = 1080 } },
+        .apply_display_mode,
+    });
+    try testing.expect(app.display_confirm != null);
+    try testing.expect(app.display_apply_requested);
+    try testing.expect(!app.settings_dirty);
+    try testing.expectEqual(ui_display.WindowMode.fullscreen, app.display.window_mode);
+    app.display_apply_requested = false;
+
+    try handleUiEvent(&app, &game, .revert_display_mode);
+    try testing.expect(app.display_confirm == null);
+    try testing.expect(app.display_apply_requested);
+    try testing.expectEqual(ui_display.WindowMode.windowed, app.display.window_mode);
+    try testing.expect(app.display.window_resolution.eql(ui_display.Resolution.default));
+    app.display_apply_requested = false;
+
+    // 3. Stage Borderless -> Apply -> 10s timeout auto-reverts cleanly.
+    try handleUiEvents(&app, &game, &.{
+        .{ .set_draft_window_mode = .borderless },
+        .apply_display_mode,
+    });
+    try testing.expect(!app.tickDisplayConfirm(5.0));
+    try testing.expect(app.display_confirm != null);
+    try testing.expect(app.tickDisplayConfirm(5.5));
+    try testing.expect(app.display_confirm == null);
+    try testing.expectEqual(ui_display.WindowMode.windowed, app.display.window_mode);
+
+    // 4. Stage 1600x900 Windowed -> Apply -> Keep commits & marks settings_dirty.
+    app.display_apply_requested = false;
+    try handleUiEvents(&app, &game, &.{
+        .{ .set_draft_resolution = .{ .width = 1600, .height = 900 } },
+        .apply_display_mode,
+        .confirm_display_mode,
+    });
+    try testing.expect(app.display_confirm == null);
+    try testing.expect(app.settings_dirty);
+    try testing.expectEqual(@as(u32, 1600), app.display.window_resolution.width);
+    try testing.expectEqual(@as(u32, 900), app.display.window_resolution.height);
 }
 
 test "emitExternalLog captures external platform messages inside active capture window" {

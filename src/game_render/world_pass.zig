@@ -58,10 +58,10 @@ fn vecToWorld(v: types.Vec2) WorldPos {
 }
 
 /// Computes the uniform aspect-preserving viewport transform for the `1200 x 720` playfield
-/// inside Clay's `playfield_slot`, with optional screen-space shake offset.
+/// inside `slot`, scaling screen-shake proportionally so shake amplitude stays resolution-independent.
 pub fn fitPlayfield(slot: Rect, shake_offset: [2]f32) ViewportTransform {
-    return ViewportTransform.fitBox(slot, types.WORLD_WIDTH, types.WORLD_HEIGHT)
-        .withOffset(shake_offset[0], shake_offset[1]);
+    const base = ViewportTransform.fitBox(slot, types.WORLD_WIDTH, types.WORLD_HEIGHT);
+    return base.withOffset(shake_offset[0] * base.scale, shake_offset[1] * base.scale);
 }
 
 /// Emits all playfield visuals for `snap` into `batch`.
@@ -530,16 +530,22 @@ fn drawActiveProjectile(vp: ViewportTransform, snap: *const RenderSnapshot, batc
 }
 
 /// Comptime-typed pass constructor parameterized by the application's `FrameCtx` and `SchemaType`.
+/// Renders the entire Cosmic Golf playfield into the offscreen `.scene` render target.
 pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
     return struct {
         pub fn run(
             ctx: *const FrameCtx,
-            _: zrend.WriteTarget(.swapchain, .{ .load = .clear, .clear_color = clear_color }),
+            out: zrend.WriteTarget(.scene, .{ .load = .clear, .clear_color = clear_color }),
             black_hole: zrend.UseShader(SchemaType, .black_hole),
             batch: *SortedBatch,
         ) !void {
-            const slot = ctx.playfield_slot orelse return;
-            try drawWorld(ctx.snapshot, slot, ctx.shake_offset, ctx.display_time, black_hole, batch);
+            const scene_rect: Rect = .{
+                .x = 0.0,
+                .y = 0.0,
+                .width = @floatFromInt(@max(out.width, 1)),
+                .height = @floatFromInt(@max(out.height, 1)),
+            };
+            try drawWorld(ctx.snapshot, scene_rect, ctx.shake_offset, ctx.display_time, black_hole, batch);
         }
     };
 }

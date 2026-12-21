@@ -14,10 +14,13 @@ pub const clay_pass = @import("clay_pass.zig");
 pub const VfxState = vfx.VfxState;
 pub const ProceduralAtlas = vfx.ProceduralAtlas;
 
-/// Read-only per-frame context passed to `WorldPass`, `VfxPass`, and `ClayUiPass`.
+/// Read-only per-frame context passed to `WorldPass`, `VfxPass`, `PresentPass`, and `ClayUiPass`.
 pub const FrameCtx = struct {
     snapshot: *const gravity_sniper.RenderSnapshot,
+    /// Physical swapchain slot reserved by Clay for the playfield (`playfield_box * ui_scale`).
     playfield_slot: ?zrend.Rect,
+    /// Uniform logical-to-physical UI scale applied by `ClayUiPass` (`1.0` = 100%).
+    ui_scale: f32 = 1.0,
     shake_offset: [2]f32 = .{ 0.0, 0.0 },
     display_time: f32 = 0.0,
     clay_commands: []const clay.RenderCommand,
@@ -27,6 +30,9 @@ pub const FrameCtx = struct {
 
 /// Declarative compile-time render schema for Gravity Sniper.
 pub const GameRenderSchema = zrend.Schema(.{
+    .targets = .{
+        .scene = zrend.TargetDesc{ .sizing = .dynamic, .filter = .linear },
+    },
     .atlases = .{
         .vfx = zrend.AtlasDesc{ .filter = .linear },
     },
@@ -49,6 +55,39 @@ pub const GameRenderSchema = zrend.Schema(.{
     },
 });
 
+/// Comptime-typed presentation pass blitting the offscreen `.scene` target uniformly into
+/// the physical swapchain `playfield_slot` using backend-normalized `scene_in.uv`.
+/// Provides the direct post-processing hook for future full-playfield shaders.
+pub fn PresentPass(comptime FrameCtxType: type) type {
+    return struct {
+        pub fn run(
+            ctx: *const FrameCtxType,
+            scene_in: zrend.ReadTarget(.scene),
+            _: zrend.WriteTarget(.swapchain, .{ .load = .clear, .clear_color = world_pass.clear_color }),
+            batch: *zrend.OrderedBatch,
+        ) !void {
+            const slot = ctx.playfield_slot orelse return;
+            if (slot.width <= 1.0 or slot.height <= 1.0) return;
+
+            const vp = zrend.ViewportTransform.fitBox(
+                slot,
+                @floatFromInt(@max(scene_in.width, 1)),
+                @floatFromInt(@max(scene_in.height, 1)),
+            );
+            try batch.pushScissor(slot);
+            defer batch.popScissor();
+            try batch.drawSprite(
+                vp.drawRect(),
+                scene_in.texture,
+                scene_in.uv,
+                zrend.Color.white,
+                0.0,
+                .{ 0.5, 0.5 },
+            );
+        }
+    };
+}
+
 /// Comptime-verified Gravity Sniper render pipeline generic over any `zrend` backend
 /// (`RaylibBackend` in production, `zrend.NullBackend` in headless tests).
 pub fn GamePipeline(comptime Backend: type) type {
@@ -59,6 +98,7 @@ pub fn GamePipeline(comptime Backend: type) type {
         .{
             world_pass.WorldPass(FrameCtx, GameRenderSchema),
             vfx.VfxPass(FrameCtx),
+            PresentPass(FrameCtx),
             clay_pass.ClayUiPass(FrameCtx, GameRenderSchema),
         },
     );
@@ -145,7 +185,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
         break :blk c;
     };
     try pipe.renderFrame(&nb, 1280, 800, &title_ctx);
-    try testing.expectEqual(@as(u32, 3), nb.stats.pass_count);
+    try testing.expectEqual(@as(u32, 4), nb.stats.pass_count);
     try testing.expect(nb.stats.triangle_count > 4000);
     try testing.expectEqual(@as(u32, 4 * title_bh_wells), nb.stats.uniform_uploads);
     try testing.expect(nb.stats.batch_count > 0 and nb.stats.batch_count < 64);
@@ -187,7 +227,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
         .vfx = &vfx_state,
     };
     try pipe.renderFrame(&nb, 1280, 800, &play_ctx);
-    try testing.expectEqual(@as(u32, 3), nb.stats.pass_count);
+    try testing.expectEqual(@as(u32, 4), nb.stats.pass_count);
     try testing.expect(nb.stats.batch_count > 1 and nb.stats.batch_count < 64);
     try testing.expect(nb.stats.triangle_count > 4200);
     try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
@@ -216,7 +256,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
         .vfx = &vfx_state,
     };
     try pipe.renderFrame(&nb, 1280, 800, &clear_ctx);
-    try testing.expectEqual(@as(u32, 3), nb.stats.pass_count);
+    try testing.expectEqual(@as(u32, 4), nb.stats.pass_count);
     try testing.expect(nb.stats.triangle_count > 4500);
     try testing.expect(nb.stats.batch_count < 64);
     try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);
@@ -322,7 +362,7 @@ test "End-to-end Cosmic Golf: 10-hole Course submission, Practice exclusion, and
         .hole_clear,
         .course_complete,
         .paused,
-        .controls,
+        .settings,
     };
     try game.startPractice(10); // Hole 10 has all 6 obstacle types + moving goal!
     for (all_phases) |p| {
@@ -348,6 +388,113 @@ test "End-to-end Cosmic Golf: 10-hole Course submission, Practice exclusion, and
         };
         try pipe.renderFrame(&nb, 1280, 800, &ctx);
         try testing.expectEqual(@as(usize, 0), ui.errorCount());
+        try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
+        try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+    }
+}
+
+test "GamePipeline renders across varied swapchain sizes, decoupled .scene resolutions, and UI scales" {
+    const ui_shell = @import("../ui/shell.zig");
+    const ui_display = @import("../ui/display.zig");
+    const allocator = testing.allocator;
+
+    var nb = zrend.NullBackend.init(allocator);
+    defer nb.deinit();
+
+    var proc_atlas = try ProceduralAtlas.init(allocator);
+    defer proc_atlas.deinit(allocator);
+
+    const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
+    defer nb.destroyTexture(font_tex);
+
+    const HeadlessPipeline = GamePipeline(zrend.NullBackend);
+    var pipe = try HeadlessPipeline.init(allocator, &nb, .{
+        .initial_width = 1280,
+        .initial_height = 720,
+        .atlases = .{ .vfx = proc_atlas.textureDesc() },
+        .shaders = .{ .black_hole = .{} },
+    }, .{
+        .sorted = .{ .initial_verts = 16384, .initial_indices = 32768, .initial_items = 4096 },
+        .ordered = .{ .initial_verts = 4096, .initial_indices = 8192, .initial_runs = 512 },
+    });
+    defer {
+        pipe.deinit(&nb);
+        // `font_tex` is cleaned up by its own defer after `pipe.deinit`.
+    }
+
+    var ui = try ui_shell.UiShell.init(allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
+    defer ui.deinit();
+
+    var game = try gravity_sniper.Game.init(allocator, .{});
+    defer game.deinit();
+    try game.startPractice(10);
+
+    var vfx_state = VfxState.init();
+    const kb = ui_shell.ActionKeyNames.defaults();
+
+    const Case = struct {
+        surf_w: u32,
+        surf_h: u32,
+        render_scale: ui_display.RenderScale,
+        scale_preset: ui_display.UiScalePreset,
+    };
+    const cases = [_]Case{
+        .{ .surf_w = 1280, .surf_h = 720, .render_scale = .p100, .scale_preset = .p100 },
+        .{ .surf_w = 2560, .surf_h = 1440, .render_scale = .p50, .scale_preset = .p150 },
+        .{ .surf_w = 3840, .surf_h = 2160, .render_scale = .p150, .scale_preset = .p250 },
+    };
+
+    for (cases) |c| {
+        const cfg: ui_display.DisplayConfig = .{
+            .render_scale = c.render_scale,
+            .ui_scale = c.scale_preset,
+        };
+        const metrics = ui_display.resolveDisplayMetrics(c.surf_w, c.surf_h, 1.0, cfg);
+
+        var font_set = try ui_fonts.FontSet.initMonospaceScaled(allocator, font_tex, metrics.effective_ui_scale);
+        defer font_set.deinit(allocator, null);
+        ui_fonts.setActiveFonts(&font_set);
+        defer ui_fonts.setActiveFonts(null);
+
+        ui.buildFrameScaled(
+            .{ .width = @floatFromInt(c.surf_w), .height = @floatFromInt(c.surf_h) },
+            metrics.effective_ui_scale,
+            .{},
+            .{
+                .snapshot = game.renderSnapshot(),
+                .bindings = &kb,
+                .ui_time = 0.25,
+                .show_gravity_window = true,
+            },
+        );
+        try testing.expectEqual(@as(usize, 0), ui.errorCount());
+
+        const slot = toZrendRect(ui.playfieldBoxPhysical()) orelse return error.MissingPlayfieldSlot;
+        const log_slot = ui.playfieldBox() orelse return error.MissingPlayfieldSlot;
+        try testing.expectApproxEqAbs(log_slot.width * metrics.effective_ui_scale, slot.width, 0.5);
+        try testing.expectApproxEqAbs(log_slot.height * metrics.effective_ui_scale, slot.height, 0.5);
+
+        const target_res = c.render_scale.resolve(
+            @intFromFloat(@max(1.0, @round(slot.width))),
+            @intFromFloat(@max(1.0, @round(slot.height))),
+        );
+        try pipe.resizeTarget(&nb, .scene, target_res.width, target_res.height);
+        try testing.expectEqual([2]u32{ target_res.width, target_res.height }, pipe.targetSize(.scene));
+
+        const ctx: FrameCtx = .{
+            .snapshot = game.renderSnapshot(),
+            .playfield_slot = slot,
+            .ui_scale = metrics.effective_ui_scale,
+            .shake_offset = vfx_state.shakeOffset(),
+            .display_time = 0.25,
+            .clay_commands = ui.renderCommands(),
+            .fonts = &font_set,
+            .vfx = &vfx_state,
+        };
+        try pipe.renderFrame(&nb, c.surf_w, c.surf_h, &ctx);
+        try testing.expectEqual(@as(u32, 4), nb.stats.pass_count);
+        try testing.expect(nb.stats.triangle_count > 4500);
+        try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);
         try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
         try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
     }

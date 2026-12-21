@@ -1,12 +1,22 @@
-//! Local persistent leaderboard file I/O at the platform boundary.
+//! Local persistent leaderboard and user settings file I/O at the platform boundary.
 //!
-//! Bridges `gravity_sniper.LeaderboardStore`'s pure headless serializer/deserializer
-//! to local disk storage with graceful fallback when the file is missing or malformed.
+//! Bridges `gravity_sniper.LeaderboardStore`, `ui/display.DisplayConfig`, and `KeyBindings`
+//! to atomic local disk storage with graceful fallback when files are missing or malformed.
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
+const controls = @import("controls.zig");
+const ui_display = @import("../ui/display.zig");
 
 pub const LeaderboardStore = gravity_sniper.LeaderboardStore;
+pub const DisplayConfig = ui_display.DisplayConfig;
+pub const KeyBindings = controls.KeyBindings;
 pub const DEFAULT_LEADERBOARD_FILENAME = "gravity_sniper_leaderboard.txt";
+pub const DEFAULT_SETTINGS_FILENAME = "gravity_sniper_settings.txt";
+
+pub const LoadedSettings = struct {
+    display: DisplayConfig = .{},
+    bindings: KeyBindings = KeyBindings.defaults(),
+};
 
 /// Loads a `LeaderboardStore` from `path` (relative to cwd or absolute).
 /// Returns an empty `LeaderboardStore` safely if the file does not exist or cannot be read.
@@ -22,8 +32,64 @@ pub fn saveLeaderboard(io: std.Io, allocator: std.mem.Allocator, path: []const u
     var alloc_writer: std.Io.Writer.Allocating = .init(allocator);
     defer alloc_writer.deinit();
     try store.serialize(&alloc_writer.writer);
-    const payload = alloc_writer.written();
+    try saveBytesAtomic(io, path, alloc_writer.written());
+}
 
+/// Loads display settings and keybindings from `path`, falling back cleanly to defaults
+/// when the file does not exist or contains corrupt/unrecognized lines.
+pub fn loadSettings(io: std.Io, allocator: std.mem.Allocator, path: []const u8) LoadedSettings {
+    const bytes = readBytes(io, allocator, path) catch return .{};
+    defer allocator.free(bytes);
+    return deserializeSettings(bytes);
+}
+
+/// Persists display settings and keybindings atomically to `path`.
+pub fn saveSettings(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    path: []const u8,
+    display_cfg: DisplayConfig,
+    bindings: *const KeyBindings,
+) !void {
+    var alloc_writer: std.Io.Writer.Allocating = .init(allocator);
+    defer alloc_writer.deinit();
+    try serializeSettings(display_cfg, bindings, &alloc_writer.writer);
+    try saveBytesAtomic(io, path, alloc_writer.written());
+}
+
+pub fn serializeSettings(display_cfg: DisplayConfig, bindings: *const KeyBindings, writer: anytype) !void {
+    try writer.writeAll("# Gravity Sniper settings\n");
+    try ui_display.serializeDisplayConfig(display_cfg, writer);
+    for (controls.GameAction.all) |action| {
+        try writer.print("bind.{s}={d}\n", .{ @tagName(action), bindings.get(action) });
+    }
+}
+
+pub fn deserializeSettings(bytes: []const u8) LoadedSettings {
+    var out: LoadedSettings = .{};
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0 or line[0] == '#') continue;
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        const key = std.mem.trim(u8, line[0..eq], " \t");
+        const val = std.mem.trim(u8, line[eq + 1 ..], " \t");
+
+        if (ui_display.parseDisplayLine(&out.display, key, val)) continue;
+
+        if (std.mem.startsWith(u8, key, "bind.")) {
+            const action_name = key["bind.".len..];
+            if (std.meta.stringToEnum(controls.GameAction, action_name)) |action| {
+                if (std.fmt.parseInt(c_int, val, 10)) |keycode| {
+                    _ = out.bindings.rebind(action, keycode);
+                } else |_| {}
+            }
+        }
+    }
+    return out;
+}
+
+fn saveBytesAtomic(io: std.Io, path: []const u8, payload: []const u8) !void {
     var tmp_buf: [512]u8 = undefined;
     const tmp_path = std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{path}) catch {
         try writeBytesDirect(io, path, payload);
@@ -96,4 +162,40 @@ test "storage - leaderboard save and load round-trip cleanly and missing file fa
     try testing.expectEqualStrings("ACE", loaded.course_board.slice()[0].name.slice());
     try testing.expectEqual(@as(u32, 26), loaded.course_board.slice()[0].strokes);
     try testing.expectEqual(@as(u32, 1), loaded.stage_boards[0].slice()[0].strokes);
+}
+
+test "storage - settings save and load round-trip display config and keybindings, and fall back safely" {
+    const io = testing.io;
+    const missing = loadSettings(io, testing.allocator, "/tmp/gravity_sniper_nonexistent_settings_test.txt");
+    try testing.expect(missing.display.eql(.{}));
+    try testing.expectEqual(controls.defaultKey(.fire), missing.bindings.get(.fire));
+
+    var kb = KeyBindings.defaults();
+    try testing.expect(kb.rebind(.fire, @import("c.zig").rl.KEY_F));
+    try testing.expect(kb.rebind(.aim_ccw, @import("c.zig").rl.KEY_LEFT));
+
+    const cfg: DisplayConfig = .{
+        .window_mode = .borderless,
+        .window_resolution = .{ .width = 2560, .height = 1440 },
+        .render_scale = .p150,
+        .ui_scale = .p175,
+    };
+
+    const test_path = "/tmp/gravity_sniper_settings_roundtrip_test.txt";
+    defer std.Io.Dir.deleteFileAbsolute(io, test_path) catch {};
+
+    try saveSettings(io, testing.allocator, test_path, cfg, &kb);
+    const loaded = loadSettings(io, testing.allocator, test_path);
+
+    try testing.expect(loaded.display.eql(cfg));
+    try testing.expectEqual(@as(c_int, @import("c.zig").rl.KEY_F), loaded.bindings.get(.fire));
+    try testing.expectEqual(@as(c_int, @import("c.zig").rl.KEY_LEFT), loaded.bindings.get(.aim_ccw));
+
+    // Corrupt file falls back cleanly without crashing.
+    const corrupt_path = "/tmp/gravity_sniper_settings_corrupt_test.txt";
+    defer std.Io.Dir.deleteFileAbsolute(io, corrupt_path) catch {};
+    try writeBytesDirect(io, corrupt_path, "not valid\nwindow_mode=bogus\nbind.fire=xyz\n");
+    const corrupt = loadSettings(io, testing.allocator, corrupt_path);
+    try testing.expect(corrupt.display.eql(.{}));
+    try testing.expectEqual(controls.defaultKey(.fire), corrupt.bindings.get(.fire));
 }

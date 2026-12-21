@@ -519,16 +519,22 @@ pub const VfxState = struct {
 };
 
 /// Comptime-typed VFX render pass parameterized by the application's `FrameCtx`.
+/// Composites additive cosmetic VFX into the offscreen `.scene` target over `WorldPass`.
 pub fn VfxPass(comptime FrameCtx: type) type {
     return struct {
         pub fn run(
             ctx: *const FrameCtx,
-            _: zrend.WriteTarget(.swapchain, .{ .load = .load }),
+            out: zrend.WriteTarget(.scene, .{ .load = .load }),
             atlas: zrend.UseAtlas(.vfx),
             batch: *SortedBatch,
         ) !void {
-            const slot = ctx.playfield_slot orelse return;
-            try ctx.vfx.draw(slot, atlas.handle, batch);
+            const scene_rect: Rect = .{
+                .x = 0.0,
+                .y = 0.0,
+                .width = @floatFromInt(@max(out.width, 1)),
+                .height = @floatFromInt(@max(out.height, 1)),
+            };
+            try ctx.vfx.draw(scene_rect, atlas.handle, batch);
         }
     };
 }

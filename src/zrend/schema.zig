@@ -263,8 +263,16 @@ pub fn Schema(comptime desc: anytype) type {
                 // 1. Offscreen render targets
                 inline for (t_names, 0..) |tname, i| {
                     const td: TargetDesc = @field(targets_spec, tname);
-                    const w = if (td.sizing == .viewport) @max(init_desc.initial_width, 1) else td.width;
-                    const h = if (td.sizing == .viewport) @max(init_desc.initial_height, 1) else td.height;
+                    const w = switch (td.sizing) {
+                        .viewport => @max(init_desc.initial_width, 1),
+                        .custom => td.width,
+                        .dynamic => if (td.width > 0) td.width else @max(init_desc.initial_width, 1),
+                    };
+                    const h = switch (td.sizing) {
+                        .viewport => @max(init_desc.initial_height, 1),
+                        .custom => td.height,
+                        .dynamic => if (td.height > 0) td.height else @max(init_desc.initial_height, 1),
+                    };
                     self.targets[i] = try backend.createTarget(td, w, h);
                     self.target_sizes[i] = .{ w, h };
                 }
@@ -333,6 +341,37 @@ pub fn Schema(comptime desc: anytype) type {
                         }
                     }
                 }
+            }
+
+            /// Explicitly resizes a `.dynamic` offscreen target at runtime.
+            /// Performs no GPU work when the target already matches `(width, height)`.
+            pub fn resizeTarget(
+                self: *Resources,
+                backend: anytype,
+                comptime id: TargetId,
+                width: u32,
+                height: u32,
+            ) !void {
+                if (comptime id == .swapchain) {
+                    @compileError("zrend.Schema.Resources.resizeTarget: cannot resize .swapchain");
+                }
+                const td = comptime targetDesc(id);
+                if (comptime td.sizing != .dynamic) {
+                    @compileError("zrend.Schema.Resources.resizeTarget: target '." ++ @tagName(id) ++ "' must declare `.sizing = .dynamic`");
+                }
+                const w = @max(width, 1);
+                const h = @max(height, 1);
+                const idx = comptime offscreenTargetIndex(id);
+                if (self.target_sizes[idx][0] == w and self.target_sizes[idx][1] == h) return;
+                try backend.resizeTarget(self.targets[idx], w, h);
+                self.target_sizes[idx] = .{ w, h };
+            }
+
+            pub fn targetSize(self: *const Resources, comptime id: TargetId) [2]u32 {
+                if (comptime id == .swapchain) {
+                    @compileError("zrend.Schema.Resources.targetSize: .swapchain has no fixed offscreen target size");
+                }
+                return self.target_sizes[comptime offscreenTargetIndex(id)];
             }
 
             pub fn target(self: *const Resources, id: TargetId) ?TargetHandle {

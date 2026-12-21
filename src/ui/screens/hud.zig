@@ -87,8 +87,8 @@ fn buildTopBar(ui: *UiShell, view: UiView) void {
     }
 
     if (snap.phase == .playing) {
-        if (widgets.button(ui, "hud_btn_controls", "Controls", .secondary, .{ .focusable = false })) {
-            ui.emit(.open_controls);
+        if (widgets.button(ui, "hud_btn_settings", "Settings", .secondary, .{ .focusable = false })) {
+            ui.emit(.open_settings);
         }
         if (widgets.button(ui, "hud_btn_pause", "Pause", .secondary, .{ .focusable = false })) {
             ui.emit(.toggle_pause);
@@ -147,13 +147,17 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
             widgets.keyHint("ENTER", "Select");
             widgets.keyHint("ESC", "Resume");
         },
-        .controls => {
-            if (view.capturing_action != null) {
+        .settings => {
+            if (view.display_confirm != null) {
+                widgets.keyHint("ENTER", "Keep");
+                widgets.keyHint("ESC", "Revert");
+            } else if (view.capturing_action != null) {
                 widgets.keyHint("ANY KEY", "Bind");
                 widgets.keyHint("ESC", "Cancel");
             } else {
                 widgets.keyHint("UP/DOWN", "Navigate");
-                widgets.keyHint("ENTER", "Rebind");
+                widgets.keyHint("LEFT/RIGHT", "Adjust");
+                widgets.keyHint("ENTER", "Select");
                 widgets.keyHint("ESC", "Back");
             }
         },

@@ -16,6 +16,7 @@ const app_shell = @import("app_shell.zig");
 const game_render = @import("game_render/root.zig");
 const render_raylib = @import("platform/render_raylib.zig");
 const rl = @import("platform/c.zig").rl;
+const ui_display = @import("ui/display.zig");
 const ui_fonts = @import("ui/fonts.zig");
 const ui_hud = @import("ui/screens/hud.zig");
 const ui_shell = @import("ui/shell.zig");
@@ -81,8 +82,9 @@ const schema_fields = [_][]const u8{"cmd"};
 const load_stage_fields = [_][]const u8{ "cmd", "hole", "mode", "gravity", "phase" };
 const set_sniper_fields = [_][]const u8{ "cmd", "aim_rad", "aim_deg", "power" };
 const set_gravity_fields: []const []const u8 = &(.{ "cmd", "preset" } ++ @typeInfo(types.GravityParams).@"struct".field_names.*);
-const ui_event_fields = [_][]const u8{ "cmd", "event", "hole", "tab", "action", "gravity", "render" };
+const ui_event_fields = [_][]const u8{ "cmd", "event", "hole", "tab", "settings_tab", "action", "gravity", "window_mode", "width", "height", "render_scale", "ui_scale", "render" };
 const ui_input_fields = [_][]const u8{ "cmd", "width", "height", "mouse_x", "mouse_y", "mouse_pressed", "mouse_down", "mouse_released", "nav", "render" };
+const set_display_fields = [_][]const u8{ "cmd", "width", "height", "window_mode", "render_scale", "ui_scale", "dpi_scale", "render" };
 const step_fields = [_][]const u8{ "cmd", "ticks", "input", "render" };
 const step_until_fields = [_][]const u8{ "cmd", "outcome", "phase", "projectile_inactive", "max_ticks", "input", "render" };
 const snapshot_save_fields = [_][]const u8{ "cmd", "name" };
@@ -138,6 +140,7 @@ pub fn DebugSession(comptime Backend: type) type {
 
         width: u32,
         height: u32,
+        dpi_scale: f32 = 1.0,
         visible: bool,
         last_ui_input: ui_shell.UiInput = .{},
         ui_built: bool = false,
@@ -177,7 +180,7 @@ pub fn DebugSession(comptime Backend: type) type {
             var headless_font_tex: zrend.TextureHandle = .invalid;
             var fonts: ui_fonts.FontSet = undefined;
             if (comptime is_graphical) {
-                fonts = try render_raylib.loadFontSet(allocator, &backend);
+                fonts = try render_raylib.loadFontSet(allocator, &backend, 1.0);
             } else {
                 headless_font_tex = try backend.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
                 errdefer backend.destroyTexture(headless_font_tex);
@@ -394,6 +397,8 @@ pub fn DebugSession(comptime Backend: type) type {
                     break :blk self.cmdSetSniper(arena, root, &jw);
                 } else if (std.mem.eql(u8, cmd, "set_gravity")) {
                     break :blk self.cmdSetGravity(arena, root, &jw);
+                } else if (std.mem.eql(u8, cmd, "set_display")) {
+                    break :blk self.cmdSetDisplay(arena, root, &jw);
                 } else if (std.mem.eql(u8, cmd, "ui_event")) {
                     break :blk self.cmdUiEvent(arena, root, &jw);
                 } else if (std.mem.eql(u8, cmd, "ui_input")) {
@@ -441,11 +446,36 @@ pub fn DebugSession(comptime Backend: type) type {
         // Internal UI / Render helpers
         // ------------------------------------------------------------
 
+        fn currentDisplayMetrics(self: *const Self) ui_display.DisplayMetrics {
+            return ui_display.resolveDisplayMetrics(self.width, self.height, self.dpi_scale, self.app.display);
+        }
+
+        fn syncFontsForScale(self: *Self, scale: f32) !void {
+            if (@abs(scale - self.fonts.raster_scale) <= 1e-3) return;
+            if (comptime is_graphical) {
+                const new_fonts = try render_raylib.loadFontSet(self.allocator, &self.backend, scale);
+                ui_fonts.setActiveFonts(null);
+                self.fonts.deinit(self.allocator, &self.backend);
+                self.fonts = new_fonts;
+            } else {
+                const new_fonts = try ui_fonts.FontSet.initMonospaceScaled(self.allocator, self.headless_font_tex, scale);
+                ui_fonts.setActiveFonts(null);
+                self.fonts.deinit(self.allocator, null);
+                self.fonts = new_fonts;
+            }
+            ui_fonts.setActiveFonts(&self.fonts);
+            clay.setCurrentContext(self.ui.ctx);
+            clay.resetMeasureTextCache();
+        }
+
         fn buildUiFrame(self: *Self, input: ui_shell.UiInput) !void {
+            const metrics = self.currentDisplayMetrics();
+            try self.syncFontsForScale(metrics.effective_ui_scale);
             ui_fonts.setActiveFonts(&self.fonts);
             const key_names = self.app.bindings.keyNames();
-            self.ui.buildFrame(
+            self.ui.buildFrameScaled(
                 .{ .width = @floatFromInt(self.width), .height = @floatFromInt(self.height) },
+                metrics.effective_ui_scale,
                 input,
                 .{
                     .snapshot = self.game.renderSnapshot(),
@@ -454,6 +484,11 @@ pub fn DebugSession(comptime Backend: type) type {
                     .leaderboard_tab = self.app.leaderboard_tab,
                     .player_name = self.app.playerName(),
                     .capturing_action = self.app.capturing_action,
+                    .settings_tab = self.app.settings_tab,
+                    .display_config = self.app.display,
+                    .display_draft = self.app.display_draft,
+                    .display_metrics = metrics,
+                    .display_confirm = self.app.confirmView(),
                     .fps = 60,
                     .ui_time = self.vfx_state.elapsed_time,
                     .perf_metrics = if (self.app.show_perf) &self.app.perf_metrics else null,
@@ -475,17 +510,26 @@ pub fn DebugSession(comptime Backend: type) type {
 
             try self.buildUiFrame(self.last_ui_input);
 
+            const metrics = self.currentDisplayMetrics();
+            const ui_scale = metrics.effective_ui_scale;
             const screen_w: f32 = @floatFromInt(self.width);
             const screen_h: f32 = @floatFromInt(self.height);
-            const playfield_slot = game_render.toZrendRect(self.ui.playfieldBox()) orelse zrend.Rect{
+            const playfield_slot = game_render.toZrendRect(self.ui.playfieldBoxPhysical()) orelse zrend.Rect{
                 .x = 0,
-                .y = ui_hud.TOP_BAR_HEIGHT,
+                .y = ui_hud.TOP_BAR_HEIGHT * ui_scale,
                 .width = screen_w,
-                .height = @max(@as(f32, 1.0), screen_h - ui_hud.TOP_BAR_HEIGHT - ui_hud.BOTTOM_BAR_HEIGHT),
+                .height = @max(@as(f32, 1.0), screen_h - (ui_hud.TOP_BAR_HEIGHT + ui_hud.BOTTOM_BAR_HEIGHT) * ui_scale),
             };
+            const scene_res = self.app.display.render_scale.resolve(
+                @intFromFloat(@max(1.0, @round(playfield_slot.width))),
+                @intFromFloat(@max(1.0, @round(playfield_slot.height))),
+            );
+            try self.pipeline.resizeTarget(&self.backend, .scene, scene_res.width, scene_res.height);
+
             const frame_ctx: game_render.FrameCtx = .{
                 .snapshot = self.game.renderSnapshot(),
                 .playfield_slot = playfield_slot,
+                .ui_scale = ui_scale,
                 .shake_offset = self.vfx_state.shakeOffset(),
                 .display_time = self.vfx_state.elapsed_time,
                 .clay_commands = self.ui.renderCommands(),
@@ -514,7 +558,8 @@ pub fn DebugSession(comptime Backend: type) type {
                 .{ .name = "load_stage", .params = "{ hole?, mode?, gravity?, phase? }", .fields = &load_stage_fields, .description = "Jump directly to a shipped Cosmic Golf hole (1..10) with optional mode/gravity/phase" },
                 .{ .name = "set_sniper", .params = "{ aim_rad? | aim_deg?, power? }", .fields = &set_sniper_fields, .description = "Clamp and set aim angle / power on the fixed tee and refresh aim ray" },
                 .{ .name = "set_gravity", .params = "{ preset? | gravity_g?, softening_radius?, min_accel?, max_accel?, mass_scale? }", .fields = set_gravity_fields, .description = "Update runtime GravityParams for physics testing" },
-                .{ .name = "ui_event", .params = "{ event, hole?, tab?, action?, gravity?, render? }", .fields = &ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
+                .{ .name = "set_display", .params = "{ width?, height?, window_mode?, render_scale?, ui_scale?, dpi_scale?, render? }", .fields = &set_display_fields, .description = "Update display surface size, window mode, internal .scene render scale, and UI scale" },
+                .{ .name = "ui_event", .params = "{ event, hole?, tab?, settings_tab?, action?, gravity?, window_mode?, width?, height?, render_scale?, ui_scale?, render? }", .fields = &ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
                 .{ .name = "ui_input", .params = "{ width?, height?, mouse_x?, mouse_y?, mouse_pressed?, mouse_down?, mouse_released?, nav?, render? }", .fields = &ui_input_fields, .description = "Inject synthetic pointer/navigation input into UiShell" },
                 .{ .name = "step", .params = "{ ticks?, input?, render? }", .fields = &step_fields, .description = "Advance fixed simulation ticks with optional SimInput" },
                 .{ .name = "step_until", .params = "{ outcome?, phase?, projectile_inactive?, max_ticks?, input?, render? }", .fields = &step_until_fields, .description = "Step fixed ticks until stop condition or bounded max_ticks" },
@@ -537,6 +582,10 @@ pub fn DebugSession(comptime Backend: type) type {
                 .ui_events = unionTagNames(ui_shell.UiEvent),
                 .play_modes = enumTagNames(types.PlayMode),
                 .phases = enumTagNames(types.RunPhase),
+                .window_modes = enumTagNames(ui_display.WindowMode),
+                .render_scales = enumTagNames(ui_display.RenderScale),
+                .ui_scales = enumTagNames(ui_display.UiScalePreset),
+                .settings_tabs = enumTagNames(ui_shell.SettingsTab),
                 .shot_outcomes = enumTagNames(types.ShotOutcome),
                 .game_actions = enumTagNames(app_shell.GameAction),
                 .inspect_targets = &inspect_target_names,
@@ -673,6 +722,70 @@ pub fn DebugSession(comptime Backend: type) type {
             return .ok;
         }
 
+        fn cmdSetDisplay(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
+            if (validateAllowedKeys(arena, root, null, &set_display_fields)) |msg| return .{ .err = msg };
+            var ferr: []const u8 = "invalid field";
+
+            const maybe_w = optU32(arena, root, "width", &ferr) catch return .{ .err = ferr };
+            const maybe_h = optU32(arena, root, "height", &ferr) catch return .{ .err = ferr };
+            const maybe_mode = optString(arena, root, "window_mode", &ferr) catch return .{ .err = ferr };
+            const maybe_rs = optString(arena, root, "render_scale", &ferr) catch return .{ .err = ferr };
+            const maybe_sc = optString(arena, root, "ui_scale", &ferr) catch return .{ .err = ferr };
+            const maybe_dpi = optF32(arena, root, "dpi_scale", &ferr) catch return .{ .err = ferr };
+            const do_render = (optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
+
+            if (maybe_w) |w| {
+                self.width = @max(w, 1);
+                self.app.display.window_resolution.width = self.width;
+                self.app.display_draft.window_resolution.width = self.width;
+            }
+            if (maybe_h) |h| {
+                self.height = @max(h, 1);
+                self.app.display.window_resolution.height = self.height;
+                self.app.display_draft.window_resolution.height = self.height;
+            }
+            if (maybe_mode) |ms| {
+                const m = ui_display.WindowMode.parse(ms) orelse return .{ .err = "invalid window_mode" };
+                self.app.display.window_mode = m;
+                self.app.display_draft.window_mode = m;
+            }
+            if (maybe_rs) |rss| {
+                const rs = ui_display.RenderScale.parse(rss) orelse return .{ .err = "invalid render_scale" };
+                self.app.display.render_scale = rs;
+                self.app.display_draft.render_scale = rs;
+            }
+            if (maybe_sc) |scs| {
+                const sc = ui_display.UiScalePreset.parse(scs) orelse return .{ .err = "invalid ui_scale" };
+                self.app.display.ui_scale = sc;
+                self.app.display_draft.ui_scale = sc;
+            }
+            if (maybe_dpi) |dpi| {
+                self.dpi_scale = std.math.clamp(dpi, 0.5, 6.0);
+            }
+
+            if (do_render) {
+                self.renderCurrentFrame(self.width, self.height) catch return .{ .err = "renderFrame failed" };
+            } else {
+                self.buildUiFrame(self.last_ui_input) catch return .{ .err = "buildUiFrame failed" };
+            }
+
+            const m = self.currentDisplayMetrics();
+            const scene_sz = self.pipeline.targetSize(.scene);
+            jw.objectField("width") catch return .{ .err = "write failed" };
+            jw.write(self.width) catch return .{ .err = "write failed" };
+            jw.objectField("height") catch return .{ .err = "write failed" };
+            jw.write(self.height) catch return .{ .err = "write failed" };
+            jw.objectField("effective_ui_scale") catch return .{ .err = "write failed" };
+            jw.write(m.effective_ui_scale) catch return .{ .err = "write failed" };
+            jw.objectField("was_clamped") catch return .{ .err = "write failed" };
+            jw.write(m.was_clamped) catch return .{ .err = "write failed" };
+            jw.objectField("scene_width") catch return .{ .err = "write failed" };
+            jw.write(scene_sz[0]) catch return .{ .err = "write failed" };
+            jw.objectField("scene_height") catch return .{ .err = "write failed" };
+            jw.write(scene_sz[1]) catch return .{ .err = "write failed" };
+            return .ok;
+        }
+
         fn cmdUiEvent(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
             if (validateAllowedKeys(arena, root, null, &ui_event_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
@@ -698,10 +811,36 @@ pub fn DebugSession(comptime Backend: type) type {
                     break :blk .replay_hole;
                 } else if (std.mem.eql(u8, ev_name, "toggle_pause")) {
                     break :blk .toggle_pause;
-                } else if (std.mem.eql(u8, ev_name, "open_controls")) {
-                    break :blk .open_controls;
-                } else if (std.mem.eql(u8, ev_name, "close_controls")) {
-                    break :blk .close_controls;
+                } else if (std.mem.eql(u8, ev_name, "open_settings")) {
+                    break :blk .open_settings;
+                } else if (std.mem.eql(u8, ev_name, "close_settings")) {
+                    break :blk .close_settings;
+                } else if (std.mem.eql(u8, ev_name, "select_settings_tab")) {
+                    const ts = reqString(arena, root, "settings_tab", &ferr) catch return .{ .err = "select_settings_tab requires string 'settings_tab'" };
+                    const tab = std.meta.stringToEnum(ui_shell.SettingsTab, ts) orelse return .{ .err = "invalid settings_tab" };
+                    break :blk .{ .select_settings_tab = tab };
+                } else if (std.mem.eql(u8, ev_name, "set_draft_window_mode")) {
+                    const ms = reqString(arena, root, "window_mode", &ferr) catch return .{ .err = "set_draft_window_mode requires string 'window_mode'" };
+                    const m = ui_display.WindowMode.parse(ms) orelse return .{ .err = "invalid window_mode" };
+                    break :blk .{ .set_draft_window_mode = m };
+                } else if (std.mem.eql(u8, ev_name, "set_draft_resolution")) {
+                    const w = (optU32(arena, root, "width", &ferr) catch return .{ .err = ferr }) orelse return .{ .err = "set_draft_resolution requires 'width'" };
+                    const h = (optU32(arena, root, "height", &ferr) catch return .{ .err = ferr }) orelse return .{ .err = "set_draft_resolution requires 'height'" };
+                    break :blk .{ .set_draft_resolution = .{ .width = @max(w, 640), .height = @max(h, 480) } };
+                } else if (std.mem.eql(u8, ev_name, "apply_display_mode")) {
+                    break :blk .apply_display_mode;
+                } else if (std.mem.eql(u8, ev_name, "confirm_display_mode")) {
+                    break :blk .confirm_display_mode;
+                } else if (std.mem.eql(u8, ev_name, "revert_display_mode")) {
+                    break :blk .revert_display_mode;
+                } else if (std.mem.eql(u8, ev_name, "set_render_scale")) {
+                    const rss = reqString(arena, root, "render_scale", &ferr) catch return .{ .err = "set_render_scale requires string 'render_scale'" };
+                    const rs = ui_display.RenderScale.parse(rss) orelse return .{ .err = "invalid render_scale" };
+                    break :blk .{ .set_render_scale = rs };
+                } else if (std.mem.eql(u8, ev_name, "set_ui_scale")) {
+                    const scs = reqString(arena, root, "ui_scale", &ferr) catch return .{ .err = "set_ui_scale requires string 'ui_scale'" };
+                    const sc = ui_display.UiScalePreset.parse(scs) orelse return .{ .err = "invalid ui_scale" };
+                    break :blk .{ .set_ui_scale = sc };
                 } else if (std.mem.eql(u8, ev_name, "begin_rebind")) {
                     const as = reqString(arena, root, "action", &ferr) catch return .{ .err = "begin_rebind requires string 'action'" };
                     const act = std.meta.stringToEnum(app_shell.GameAction, as) orelse return .{ .err = "invalid action" };
@@ -1220,16 +1359,31 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn writeUiJson(self: *const Self, jw: *std.json.Stringify) !void {
+            const m = self.currentDisplayMetrics();
             try jw.objectField("ui");
             try jw.beginObject();
             try jw.objectField("screen_width");
             try jw.write(self.width);
             try jw.objectField("screen_height");
             try jw.write(self.height);
+            try jw.objectField("ui_scale");
+            try jw.write(m.effective_ui_scale);
+            try jw.objectField("ui_scale_clamped");
+            try jw.write(m.was_clamped);
+            try jw.objectField("logical_width");
+            try jw.write(m.logical_width);
+            try jw.objectField("logical_height");
+            try jw.write(m.logical_height);
+            try jw.objectField("window_mode");
+            try jw.write(self.app.display.window_mode.asKey());
+            try jw.objectField("render_scale");
+            try jw.write(self.app.display.render_scale.asKey());
             try jw.objectField("playfield_found");
             try jw.write(self.ui.playfield_found);
             try jw.objectField("playfield_box");
             try jw.write(self.ui.playfield_box);
+            try jw.objectField("playfield_box_physical");
+            try jw.write(self.ui.playfieldBoxPhysical());
             try jw.objectField("clay_error_count");
             try jw.write(self.ui.error_stats.count);
             try jw.objectField("clay_last_error");
@@ -1262,10 +1416,15 @@ pub fn DebugSession(comptime Backend: type) type {
             try jw.write(if (comptime is_headless) "headless" else "graphical");
             try jw.objectField("frames_rendered");
             try jw.write(self.frames_rendered);
+            const scene_sz = self.pipeline.targetSize(.scene);
             try jw.objectField("width");
             try jw.write(self.width);
             try jw.objectField("height");
             try jw.write(self.height);
+            try jw.objectField("scene_width");
+            try jw.write(scene_sz[0]);
+            try jw.objectField("scene_height");
+            try jw.write(scene_sz[1]);
             if (comptime is_headless) {
                 try jw.objectField("stats");
                 try jw.write(self.backend.stats);
@@ -1915,7 +2074,7 @@ test "DebugSession(NullBackend) - ui_event, ui_input, and inspect(snapshot|ui|re
         defer p.deinit();
         const robj = p.value.object.get("render").?.object;
         try testing.expectEqualStrings("headless", robj.get("backend").?.string);
-        try testing.expect(robj.get("stats").?.object.get("pass_count").?.integer == 3);
+        try testing.expectEqual(@as(i64, 4), robj.get("stats").?.object.get("pass_count").?.integer);
         try testing.expectEqual(@as(i64, 0), robj.get("invalid_handle_uses").?.integer);
         try testing.expectEqual(@as(i64, 0), robj.get("unbalanced_scissor_passes").?.integer);
     }
@@ -2038,5 +2197,60 @@ test "DebugSession(NullBackend) - strict key/type validation and reflected schem
         defer p.deinit();
         try testing.expect(!p.value.object.get("ok").?.bool);
         try testing.expect(p.value.object.get("error").?.string.len > 0);
+    }
+}
+
+test "DebugSession(NullBackend) - set_display updates UI scale, safety clamp, and .scene resolution" {
+    const allocator = testing.allocator;
+    var session = try DebugSession(zrend.NullBackend).init(allocator, testing.io, .{});
+    defer session.deinit();
+
+    // 1. 4K display at 250% UI scale + 50% internal .scene render scale
+    {
+        var p = try execCmdJson(
+            &session,
+            allocator,
+            "{\"cmd\":\"set_display\",\"width\":3840,\"height\":2160,\"render_scale\":\"50\",\"ui_scale\":\"250\",\"render\":true}",
+        );
+        defer p.deinit();
+        const obj = p.value.object;
+        try testing.expect(obj.get("ok").?.bool);
+        try testing.expectApproxEqAbs(@as(f64, 2.5), obj.get("effective_ui_scale").?.float, 1e-4);
+        try testing.expect(!obj.get("was_clamped").?.bool);
+        try testing.expectEqual(@as(i64, 1920), obj.get("scene_width").?.integer);
+        try testing.expect(obj.get("scene_height").?.integer > 800 and obj.get("scene_height").?.integer < 1100);
+        try testing.expectApproxEqAbs(@as(f32, 2.5), session.fonts.raster_scale, 1e-4);
+    }
+
+    // 2. Small 1280x800 display at 250% clamps safely while 100% render scale tracks playfield slot
+    {
+        var p = try execCmdJson(
+            &session,
+            allocator,
+            "{\"cmd\":\"set_display\",\"width\":1280,\"height\":800,\"render_scale\":\"100\",\"ui_scale\":\"250\",\"render\":true}",
+        );
+        defer p.deinit();
+        const obj = p.value.object;
+        try testing.expect(obj.get("ok").?.bool);
+        try testing.expect(obj.get("was_clamped").?.bool);
+        try testing.expect(obj.get("effective_ui_scale").?.float < 1.5);
+    }
+
+    // 3. inspect ui & render expose display, scale, and .scene dimensions cleanly
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"ui\"}");
+        defer p.deinit();
+        const ui_obj = p.value.object.get("ui").?.object;
+        try testing.expectEqual(@as(i64, 0), ui_obj.get("clay_error_count").?.integer);
+        try testing.expect(ui_obj.get("ui_scale_clamped").?.bool);
+        try testing.expectEqualStrings("100", ui_obj.get("render_scale").?.string);
+    }
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"render\"}");
+        defer p.deinit();
+        const r_obj = p.value.object.get("render").?.object;
+        try testing.expect(r_obj.get("scene_width").?.integer >= 1000);
+        try testing.expectEqual(@as(i64, 0), r_obj.get("unbalanced_scissor_passes").?.integer);
+        try testing.expectEqual(@as(i64, 0), r_obj.get("invalid_handle_uses").?.integer);
     }
 }

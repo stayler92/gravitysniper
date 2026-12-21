@@ -100,8 +100,8 @@ pub fn build(ui: *UiShell, view: UiView) void {
         });
         defer clay.close();
 
-        if (widgets.fullButton(ui, "title_controls", "Controls", .secondary, .{})) {
-            ui.emit(.open_controls);
+        if (widgets.fullButton(ui, "title_settings", "Settings", .secondary, .{})) {
+            ui.emit(.open_settings);
         }
         if (widgets.fullButton(ui, "title_quit", "Quit", .danger, .{})) {
             ui.emit(.quit_game);

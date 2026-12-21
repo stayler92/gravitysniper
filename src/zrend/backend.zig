@@ -15,6 +15,9 @@ pub const UniformBinding = types.UniformBinding;
 pub const BackendCapabilities = struct {
     render_targets: bool = false,
     shaders: bool = false,
+    /// True for OpenGL-style backends whose offscreen render-target textures have
+    /// origin at bottom-left (`v = 0` at bottom), so `ReadTarget.uv` flips vertically.
+    target_origin_bottom_left: bool = false,
 };
 
 pub const PixelFormat = enum {
@@ -39,6 +42,9 @@ pub const TargetSizing = enum {
     viewport,
     /// Fixed explicit dimensions (`width x height`).
     custom,
+    /// Explicitly resized at runtime via `Pipeline.resizeTarget` / `Resources.resizeTarget`.
+    /// Initializes to `width x height` when non-zero, otherwise `initial_width x initial_height`.
+    dynamic,
 };
 
 pub const TargetDesc = struct {

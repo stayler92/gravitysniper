@@ -12,9 +12,11 @@ const zrend = @import("zrend");
 const rl = @import("platform/c.zig").rl;
 const app_shell = @import("app_shell.zig");
 const controls = @import("platform/controls.zig");
+const display_raylib = @import("platform/display_raylib.zig");
 const render_raylib = @import("platform/render_raylib.zig");
 const storage = @import("platform/storage.zig");
 const game_render = @import("game_render/root.zig");
+const ui_display = @import("ui/display.zig");
 const ui_fonts = @import("ui/fonts.zig");
 const ui_hud = @import("ui/screens/hud.zig");
 const ui_perf = @import("ui/perf.zig");
@@ -176,17 +178,31 @@ pub fn main(init: std.process.Init) !void {
         ecs.log.getLevel().asText(),
     });
 
+    const loaded_settings = storage.loadSettings(init.io, gpa, storage.DEFAULT_SETTINGS_FILENAME);
+    const win_w: i32 = @intCast(std.math.clamp(loaded_settings.display.window_resolution.width, 640, 7680));
+    const win_h: i32 = @intCast(std.math.clamp(loaded_settings.display.window_resolution.height, 480, 4320));
+
     rl.SetConfigFlags(rl.FLAG_WINDOW_RESIZABLE | rl.FLAG_MSAA_4X_HINT);
-    rl.InitWindow(initial_w, initial_h, "Gravity Sniper");
+    rl.InitWindow(win_w, win_h, "Gravity Sniper");
     defer rl.CloseWindow();
     // Disable Raylib's default ESC-closes-window behavior so Escape drives Pause / Back cleanly.
     rl.SetExitKey(rl.KEY_NULL);
     rl.SetTargetFPS(60);
 
+    var display_mgr = display_raylib.DisplayManager.init(loaded_settings.display);
+    if (loaded_settings.display.window_mode != .windowed) {
+        display_mgr.applyConfig(loaded_settings.display);
+    }
+
     var backend = RaylibBackend.init(gpa);
     defer backend.deinit();
 
-    var fonts = try render_raylib.loadFontSet(gpa, &backend);
+    const init_mon = display_raylib.queryCurrentMonitor();
+    const init_surf_w: u32 = @intCast(@max(rl.GetScreenWidth(), 1));
+    const init_surf_h: u32 = @intCast(@max(rl.GetScreenHeight(), 1));
+    const init_metrics = ui_display.resolveDisplayMetrics(init_surf_w, init_surf_h, init_mon.dpi_scale, loaded_settings.display);
+
+    var fonts = try render_raylib.loadFontSet(gpa, &backend, init_metrics.effective_ui_scale);
     defer fonts.deinit(gpa, &backend);
     ui_fonts.setActiveFonts(&fonts);
     defer ui_fonts.setActiveFonts(null);
@@ -194,9 +210,10 @@ pub fn main(init: std.process.Init) !void {
     var proc_atlas = try game_render.ProceduralAtlas.init(gpa);
     defer proc_atlas.deinit(gpa);
 
+    const init_scene_res = loaded_settings.display.render_scale.resolve(init_surf_w, init_surf_h);
     var pipeline = try DesktopPipeline.init(gpa, &backend, .{
-        .initial_width = @intCast(initial_w),
-        .initial_height = @intCast(initial_h),
+        .initial_width = init_scene_res.width,
+        .initial_height = init_scene_res.height,
         .atlases = .{ .vfx = proc_atlas.textureDesc() },
         .shaders = .{ .black_hole = .{ .fragment_src = assets.black_hole_fs } },
     }, .{
@@ -207,12 +224,16 @@ pub fn main(init: std.process.Init) !void {
 
     var ui = try UiShell.init(
         gpa,
-        .{ .width = @floatFromInt(initial_w), .height = @floatFromInt(initial_h) },
+        .{ .width = init_metrics.logical_width, .height = init_metrics.logical_height },
         ui_fonts.clayMeasureText,
     );
     defer ui.deinit();
 
-    var app: AppState = .{};
+    var app: AppState = .{
+        .bindings = loaded_settings.bindings,
+        .display = loaded_settings.display,
+        .display_draft = loaded_settings.display,
+    };
     app.leaderboard = storage.loadLeaderboard(init.io, gpa, storage.DEFAULT_LEADERBOARD_FILENAME);
     var game = try Game.init(gpa, .{});
     defer game.deinit();
@@ -222,16 +243,18 @@ pub fn main(init: std.process.Init) !void {
     while (!rl.WindowShouldClose() and !game.shouldQuit()) {
         const raw_frame_dt: f32 = rl.GetFrameTime();
         const frame_dt: f32 = @min(raw_frame_dt, 0.25);
-        const raw_w = rl.GetScreenWidth();
-        const raw_h = rl.GetScreenHeight();
-        const screen_w: f32 = @floatFromInt(@max(raw_w, 1));
-        const screen_h: f32 = @floatFromInt(@max(raw_h, 1));
+
+        // 0. Tick 10-second display revert countdown and synchronize pending/external display changes.
+        _ = app.tickDisplayConfirm(frame_dt);
 
         // 1. Handle fullscreen toggle, perf window toggle, key capture, name entry, or gameplay input.
         if (app.capturing_action == null) {
             const alt_held = rl.IsKeyDown(rl.KEY_LEFT_ALT) or rl.IsKeyDown(rl.KEY_RIGHT_ALT);
-            if (rl.IsKeyPressed(rl.KEY_F11) or (alt_held and (rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER)))) {
-                rl.ToggleBorderlessWindowed();
+            if (app.display_confirm == null and
+                (rl.IsKeyPressed(rl.KEY_F11) or (alt_held and (rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER)))))
+            {
+                display_mgr.toggleFullscreenShortcut(&app.display, &app.display_draft);
+                app.settings_dirty = true;
             }
             if (rl.IsKeyPressed(rl.KEY_F3)) {
                 app.show_perf = !app.show_perf;
@@ -258,6 +281,35 @@ pub fn main(init: std.process.Init) !void {
         }
         handleKeyboard(&app, &game);
 
+        if (app.display_apply_requested) {
+            app.display_apply_requested = false;
+            display_mgr.applyConfig(app.display);
+        }
+        display_mgr.syncFromWindow(&app.display, &app.display_draft, app.display_confirm != null);
+
+        const raw_w = rl.GetScreenWidth();
+        const raw_h = rl.GetScreenHeight();
+        const surf_w: u32 = @intCast(@max(raw_w, 1));
+        const surf_h: u32 = @intCast(@max(raw_h, 1));
+        const screen_w: f32 = @floatFromInt(surf_w);
+        const screen_h: f32 = @floatFromInt(surf_h);
+        const mon_info = display_raylib.queryCurrentMonitor();
+        var avail_res_buf: [ui_display.STANDARD_RESOLUTIONS.len]ui_display.Resolution = undefined;
+        const avail_res = ui_display.filterResolutionsForMonitor(mon_info.width, mon_info.height, &avail_res_buf);
+        const metrics = ui_display.resolveDisplayMetrics(surf_w, surf_h, mon_info.dpi_scale, app.display);
+
+        // Re-rasterize crisp native-pixel font atlases only when effective UI scale changes.
+        if (@abs(metrics.effective_ui_scale - fonts.raster_scale) > 1e-3) {
+            if (render_raylib.loadFontSet(gpa, &backend, metrics.effective_ui_scale)) |new_fonts| {
+                ui_fonts.setActiveFonts(null);
+                fonts.deinit(gpa, &backend);
+                fonts = new_fonts;
+                ui_fonts.setActiveFonts(&fonts);
+                clay.setCurrentContext(ui.ctx);
+                clay.resetMeasureTextCache();
+            } else |_| {}
+        }
+
         // 2. Step fixed-timestep ECS simulation and update read-only RenderSnapshot + cosmetic VFX.
         const t_sim_start = rl.GetTime();
         const frame_report = try game.stepFrame(frame_dt);
@@ -265,7 +317,7 @@ pub fn main(init: std.process.Init) !void {
         vfx_state.update(game.renderSnapshot(), frame_dt);
         const t_vfx_end = rl.GetTime();
 
-        // 3. Build modular Clay UI layout and collect button click / keyboard nav events.
+        // 3. Build modular Clay UI layout in logical space and collect widget events.
         const t_ui_start = rl.GetTime();
         const mouse = rl.GetMousePosition();
         const phase = game.runState().phase;
@@ -277,8 +329,9 @@ pub fn main(init: std.process.Init) !void {
         else
             .{};
         const key_names = app.bindings.keyNames();
-        ui.buildFrame(
+        ui.buildFrameScaled(
             .{ .width = screen_w, .height = screen_h },
+            metrics.effective_ui_scale,
             .{
                 .mouse_pos = .{ .x = mouse.x, .y = mouse.y },
                 .mouse_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT),
@@ -293,6 +346,13 @@ pub fn main(init: std.process.Init) !void {
                 .leaderboard_tab = app.leaderboard_tab,
                 .player_name = app.playerName(),
                 .capturing_action = app.capturing_action,
+                .settings_tab = app.settings_tab,
+                .display_config = app.display,
+                .display_draft = app.display_draft,
+                .display_metrics = metrics,
+                .monitor_resolution = .{ .width = mon_info.width, .height = mon_info.height },
+                .available_resolutions = avail_res,
+                .display_confirm = app.confirmView(),
                 .fps = rl.GetFPS(),
                 .ui_time = vfx_state.elapsed_time,
                 .perf_metrics = if (app.show_perf) &app.perf_metrics else null,
@@ -300,11 +360,19 @@ pub fn main(init: std.process.Init) !void {
             },
         );
 
-        // 4. Dispatch UI events collected from widgets this frame and persist leaderboard updates.
+        // 4. Dispatch UI events collected from widgets this frame and persist leaderboard/settings updates.
         try app_shell.handleUiEvents(&app, &game, ui.eventsSlice());
+        if (app.display_apply_requested) {
+            app.display_apply_requested = false;
+            display_mgr.applyConfig(app.display);
+        }
         if (app.leaderboard_dirty) {
             storage.saveLeaderboard(init.io, gpa, storage.DEFAULT_LEADERBOARD_FILENAME, &app.leaderboard) catch {};
             app.leaderboard_dirty = false;
+        }
+        if (app.settings_dirty) {
+            storage.saveSettings(init.io, gpa, storage.DEFAULT_SETTINGS_FILENAME, app.display, &app.bindings) catch {};
+            app.settings_dirty = false;
         }
         if (ui.eventsSlice().len > 0) {
             try game.refreshSnapshot(frame_report.alpha);
@@ -312,16 +380,24 @@ pub fn main(init: std.process.Init) !void {
         }
         const t_ui_end = rl.GetTime();
 
-        // 5. Execute the comptime-verified zrend pipeline (WorldPass -> VfxPass -> ClayUiPass).
-        const playfield_slot = game_render.toZrendRect(ui.playfieldBox()) orelse zrend.Rect{
+        // 5. Resize dynamic offscreen `.scene` target and execute the 4-pass zrend pipeline.
+        const ui_scale = metrics.effective_ui_scale;
+        const playfield_slot = game_render.toZrendRect(ui.playfieldBoxPhysical()) orelse zrend.Rect{
             .x = 0,
-            .y = ui_hud.TOP_BAR_HEIGHT,
+            .y = ui_hud.TOP_BAR_HEIGHT * ui_scale,
             .width = screen_w,
-            .height = @max(@as(f32, 1.0), screen_h - ui_hud.TOP_BAR_HEIGHT - ui_hud.BOTTOM_BAR_HEIGHT),
+            .height = @max(@as(f32, 1.0), screen_h - (ui_hud.TOP_BAR_HEIGHT + ui_hud.BOTTOM_BAR_HEIGHT) * ui_scale),
         };
+        const scene_res = app.display.render_scale.resolve(
+            @intFromFloat(@max(1.0, @round(playfield_slot.width))),
+            @intFromFloat(@max(1.0, @round(playfield_slot.height))),
+        );
+        try pipeline.resizeTarget(&backend, .scene, scene_res.width, scene_res.height);
+
         const frame_ctx: game_render.FrameCtx = .{
             .snapshot = game.renderSnapshot(),
             .playfield_slot = playfield_slot,
+            .ui_scale = ui_scale,
             .shake_offset = vfx_state.shakeOffset(),
             .display_time = vfx_state.elapsed_time,
             .clay_commands = ui.renderCommands(),
@@ -330,8 +406,8 @@ pub fn main(init: std.process.Init) !void {
         };
         try pipeline.renderFrame(
             &backend,
-            @intCast(@max(raw_w, 1)),
-            @intCast(@max(raw_h, 1)),
+            surf_w,
+            surf_h,
             &frame_ctx,
         );
 
@@ -356,7 +432,9 @@ fn handleKeyboard(app: *AppState, game: *Game) void {
             .none => {},
             .cancel => app.capturing_action = null,
             .key => |new_key| {
-                _ = app.bindings.rebind(target_action, new_key);
+                if (app.bindings.rebind(target_action, new_key)) {
+                    app.settings_dirty = true;
+                }
                 app.capturing_action = null;
             },
         }
@@ -381,10 +459,15 @@ fn handleKeyboard(app: *AppState, game: *Game) void {
                 game.togglePause();
             }
         },
-        .controls => {
+        .settings => {
             game.setInput(.{});
             if (pause_pressed) {
-                game.closeControls();
+                if (app.display_confirm != null) {
+                    app.revertPendingDisplay();
+                } else {
+                    app.syncDisplayDraft();
+                    game.closeSettings();
+                }
             }
         },
         .practice_select, .leaderboard => {
@@ -460,9 +543,11 @@ test "platform, game_render, and Clay UI modules" {
         _ = @import("debug_io.zig");
     }
     _ = controls;
+    _ = display_raylib;
     _ = render_raylib;
     _ = storage;
     _ = game_render;
+    _ = ui_display;
     _ = ui_fonts;
     _ = @import("ui/input.zig");
     _ = ui_perf;

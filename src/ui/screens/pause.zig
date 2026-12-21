@@ -61,8 +61,8 @@ pub fn build(ui: *UiShell, view: UiView) void {
         }
     }
 
-    if (widgets.fullButton(ui, "pause_controls", "Controls", .secondary, .{})) {
-        ui.emit(.open_controls);
+    if (widgets.fullButton(ui, "pause_settings", "Settings", .secondary, .{})) {
+        ui.emit(.open_settings);
     }
     if (widgets.fullButton(ui, "pause_title", "Main Menu", .danger, .{})) {
         ui.emit(.return_to_title);

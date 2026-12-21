@@ -51,7 +51,7 @@ pub const Game = struct {
     pub const Snapshot = struct {
         world: WorldSnapshot = .empty,
         clock: ecs.FixedClock = ecs.FixedClock.init(types.FIXED_DT, 5),
-        phase_before_controls: types.RunPhase = .title,
+        phase_before_settings: types.RunPhase = .title,
 
         pub const empty: Snapshot = .{};
 
@@ -62,14 +62,14 @@ pub const Game = struct {
         pub fn capture(self: *Snapshot, allocator: std.mem.Allocator, game: *const Game) !void {
             try self.world.capture(allocator, &game.world);
             self.clock = game.clock;
-            self.phase_before_controls = game.phase_before_controls;
+            self.phase_before_settings = game.phase_before_settings;
         }
 
         pub fn restore(self: *const Snapshot, game: *Game) !void {
             try self.world.restore(&game.world);
             game.world.stores.hits.getMut().clearRetainingCapacity();
             game.clock = self.clock;
-            game.phase_before_controls = self.phase_before_controls;
+            game.phase_before_settings = self.phase_before_settings;
             try game.refreshSnapshot(game.clock.alpha());
         }
     };
@@ -81,7 +81,7 @@ pub const Game = struct {
     clock: ecs.FixedClock,
     snapshot: RenderSnapshot = .{},
     quit_requested: bool = false,
-    phase_before_controls: types.RunPhase = .title,
+    phase_before_settings: types.RunPhase = .title,
 
     pub fn init(allocator: std.mem.Allocator, config: Config) !Game {
         var world = GameWorld.init(allocator);
@@ -305,21 +305,21 @@ pub const Game = struct {
         }
     }
 
-    pub fn openControls(self: *Game) void {
+    pub fn openSettings(self: *Game) void {
         const rs = self.world.stores.run.getMut();
         if (rs.phase == .title or rs.phase == .paused) {
-            self.phase_before_controls = rs.phase;
-            rs.phase = .controls;
+            self.phase_before_settings = rs.phase;
+            rs.phase = .settings;
         } else if (rs.phase == .playing) {
-            self.phase_before_controls = .paused;
-            rs.phase = .controls;
+            self.phase_before_settings = .paused;
+            rs.phase = .settings;
         }
     }
 
-    pub fn closeControls(self: *Game) void {
+    pub fn closeSettings(self: *Game) void {
         const rs = self.world.stores.run.getMut();
-        if (rs.phase == .controls) {
-            rs.phase = self.phase_before_controls;
+        if (rs.phase == .settings) {
+            rs.phase = self.phase_before_settings;
         }
     }
 
@@ -766,4 +766,27 @@ test "Game - live ECS reflector bounce and wormhole warp emit RenderEvents" {
     try testing.expect(saw_reflected);
     try testing.expect(saw_warped);
     try testing.expectEqual(types.RunPhase.hole_clear, game.runState().phase);
+}
+
+test "Game - openSettings and closeSettings preserve return phase across title, playing, and paused" {
+    var game = try Game.init(testing.allocator, .{});
+    defer game.deinit();
+
+    try testing.expectEqual(types.RunPhase.title, game.runState().phase);
+    game.openSettings();
+    try testing.expectEqual(types.RunPhase.settings, game.runState().phase);
+    game.closeSettings();
+    try testing.expectEqual(types.RunPhase.title, game.runState().phase);
+
+    try game.startCourse();
+    try testing.expectEqual(types.RunPhase.playing, game.runState().phase);
+    game.openSettings();
+    try testing.expectEqual(types.RunPhase.settings, game.runState().phase);
+    game.closeSettings();
+    try testing.expectEqual(types.RunPhase.paused, game.runState().phase);
+
+    game.openSettings();
+    try testing.expectEqual(types.RunPhase.settings, game.runState().phase);
+    game.closeSettings();
+    try testing.expectEqual(types.RunPhase.paused, game.runState().phase);
 }

@@ -5,6 +5,7 @@
 const std = @import("std");
 const clay = @import("clay");
 const zrend = @import("zrend");
+const ui_display = @import("display.zig");
 const theme = @import("theme.zig");
 
 /// Glyph set rasterized into every UI font atlas: printable ASCII, Latin-1, and
@@ -41,11 +42,22 @@ pub fn pickSizeIndex(sizes: []const u16, requested: u16) usize {
 /// Matrix of native-size `zrend.FontAtlas`es indexed by `(weight, size)`.
 pub const FontSet = struct {
     atlases: [theme.font_weight_count][theme.font_sizes.len]zrend.FontAtlas = undefined,
+    raster_scale: f32 = 1.0,
     initialized: bool = false,
 
-    /// Build a deterministic monospace `FontSet` in pure Zig for headless tests.
+    /// Build a deterministic monospace `FontSet` at `1.0` scale in pure Zig for headless tests.
     pub fn initMonospace(allocator: std.mem.Allocator, texture: zrend.TextureHandle) !FontSet {
-        var self: FontSet = .{ .initialized = false };
+        return initMonospaceScaled(allocator, texture, 1.0);
+    }
+
+    /// Build a deterministic monospace `FontSet` rasterized at `raster_scale` for headless tests.
+    pub fn initMonospaceScaled(
+        allocator: std.mem.Allocator,
+        texture: zrend.TextureHandle,
+        raster_scale: f32,
+    ) !FontSet {
+        const safe_scale = if (std.math.isFinite(raster_scale) and raster_scale >= 0.5) raster_scale else 1.0;
+        var self: FontSet = .{ .raster_scale = safe_scale, .initialized = false };
         var built: usize = 0;
         errdefer {
             var idx: usize = 0;
@@ -59,7 +71,8 @@ pub const FontSet = struct {
 
         for (&self.atlases) |*row| {
             for (row, theme.font_sizes) |*atlas, size| {
-                const fsize: f32 = @floatFromInt(size);
+                const phys_px = ui_display.scaledFontPixelSize(size, safe_scale);
+                const fsize: f32 = @floatFromInt(phys_px);
                 atlas.* = try zrend.FontAtlas.initMonospace(allocator, texture, fsize, fsize * 0.55);
                 built += 1;
             }
@@ -91,17 +104,19 @@ pub const FontSet = struct {
     }
 
     pub fn measureText(self: *const FontSet, text: []const u8, config: *clay.TextElementConfig) clay.Dimensions {
-        const font_size: f32 = @floatFromInt(config.font_size);
-        const line_h: f32 = if (config.line_height > 0) @floatFromInt(config.line_height) else font_size;
+        const s: f32 = if (self.raster_scale > 1e-3) self.raster_scale else 1.0;
+        const logical_size: f32 = @floatFromInt(config.font_size);
+        const logical_line_h: f32 = if (config.line_height > 0) @floatFromInt(config.line_height) else logical_size;
         if (text.len == 0) {
-            return .{ .width = 0.0, .height = line_h };
+            return .{ .width = 0.0, .height = logical_line_h };
         }
         const atlas = self.pick(config.font_id, config.font_size);
-        const spacing: f32 = @floatFromInt(config.letter_spacing);
-        const dim = atlas.measureText(text, font_size, spacing);
+        const phys_size = logical_size * s;
+        const phys_spacing = @as(f32, @floatFromInt(config.letter_spacing)) * s;
+        const phys_dim = atlas.measureText(text, phys_size, phys_spacing);
         return .{
-            .width = dim.width,
-            .height = @max(dim.height, line_h),
+            .width = phys_dim.width / s,
+            .height = @max(phys_dim.height / s, logical_line_h),
         };
     }
 };
@@ -171,4 +186,12 @@ test "FontSet monospace measurement works headlessly with zero leaks" {
     const dim = fs.measureText("Stage 1 — Ready • ‹GO›", &cfg);
     try std.testing.expect(dim.width > 0.0);
     try std.testing.expect(dim.height >= @as(f32, @floatFromInt(cfg.font_size)));
+
+    // Scaled FontSet returns consistent logical dimensions while storing physical raster_scale.
+    var fs2 = try FontSet.initMonospaceScaled(allocator, @fromBackingInt(@intCast(1)), 2.5);
+    defer fs2.deinit(allocator, null);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.5), fs2.raster_scale, 1e-5);
+    const dim2 = fs2.measureText("Stage 1 — Ready • ‹GO›", &cfg);
+    try std.testing.expectApproxEqAbs(dim.width, dim2.width, 0.5);
+    try std.testing.expectApproxEqAbs(dim.height, dim2.height, 0.5);
 }

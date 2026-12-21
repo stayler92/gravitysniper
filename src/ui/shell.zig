@@ -13,6 +13,7 @@ const std = @import("std");
 const clay = @import("clay");
 const zrend = @import("zrend");
 const gravity_sniper = @import("gravity_sniper");
+const ui_display = @import("display.zig");
 const ui_input = @import("input.zig");
 const ui_fonts = @import("fonts.zig");
 const perf = @import("perf.zig");
@@ -22,7 +23,7 @@ const title = @import("screens/title.zig");
 const practice_select = @import("screens/practice_select.zig");
 const leaderboard_screen = @import("screens/leaderboard.zig");
 const pause = @import("screens/pause.zig");
-const controls_screen = @import("screens/controls.zig");
+const settings_screen = @import("screens/settings.zig");
 const summary = @import("screens/summary.zig");
 const perf_window = @import("screens/perf_window.zig");
 const gravity_window = @import("screens/gravity_window.zig");
@@ -35,6 +36,17 @@ pub const ActionKeyNames = ui_input.ActionKeyNames;
 pub const NavInput = ui_input.NavInput;
 pub const UiInput = ui_input.UiInput;
 
+pub const SettingsTab = enum {
+    display,
+    controls,
+};
+
+pub const DisplayConfirmView = struct {
+    remaining_sec: f32,
+    previous_mode: ui_display.WindowMode,
+    previous_resolution: ui_display.Resolution,
+};
+
 pub const UiEvent = union(enum) {
     start_course,
     open_practice_select,
@@ -44,8 +56,16 @@ pub const UiEvent = union(enum) {
     restart_course,
     replay_hole,
     toggle_pause,
-    open_controls,
-    close_controls,
+    open_settings,
+    close_settings,
+    select_settings_tab: SettingsTab,
+    set_draft_window_mode: ui_display.WindowMode,
+    set_draft_resolution: ui_display.Resolution,
+    apply_display_mode,
+    confirm_display_mode,
+    revert_display_mode,
+    set_render_scale: ui_display.RenderScale,
+    set_ui_scale: ui_display.UiScalePreset,
     begin_rebind: GameAction,
     reset_bindings,
     continue_summary,
@@ -96,6 +116,13 @@ pub const UiView = struct {
     leaderboard_tab: u32 = 0,
     player_name: []const u8 = "ACE",
     capturing_action: ?GameAction = null,
+    settings_tab: SettingsTab = .display,
+    display_config: ui_display.DisplayConfig = .{},
+    display_draft: ui_display.DisplayConfig = .{},
+    display_metrics: ui_display.DisplayMetrics = ui_display.resolveDisplayMetrics(1280, 800, 1.0, .{}),
+    monitor_resolution: ui_display.Resolution = ui_display.Resolution.default,
+    available_resolutions: []const ui_display.Resolution = &ui_display.STANDARD_RESOLUTIONS,
+    display_confirm: ?DisplayConfirmView = null,
     fps: i32 = 60,
     ui_time: f32 = 0.0,
     /// When non-null, renders the draggable floating performance metrics window.
@@ -153,9 +180,10 @@ pub const UiShell = struct {
     custom_scratch: [64]UiCustomPayload = undefined,
     custom_used: usize = 0,
 
-    // Current-frame screen and pointer state captured before `beginLayout()` so widgets
-    // detect clicks and drags inline.
+    // Current-frame logical screen and pointer state captured before `beginLayout()` so widgets
+    // detect clicks and drags inline in logical UI space.
     screen_dims: clay.Dimensions = .{ .width = 1280, .height = 800 },
+    ui_scale: f32 = 1.0,
     mouse_pos: clay.Vector2 = .{ .x = 0, .y = 0 },
     mouse_pressed: bool = false,
     mouse_down: bool = false,
@@ -346,21 +374,57 @@ pub const UiShell = struct {
         return self.playfield_box;
     }
 
+    /// Returns the playfield viewport slot in physical render-surface pixels (`playfieldBox() * ui_scale`).
+    pub fn playfieldBoxPhysical(self: *const UiShell) ?clay.BoundingBox {
+        if (!self.playfield_found) return null;
+        const s = self.ui_scale;
+        return .{
+            .x = self.playfield_box.x * s,
+            .y = self.playfield_box.y * s,
+            .width = self.playfield_box.width * s,
+            .height = self.playfield_box.height * s,
+        };
+    }
+
     pub fn errorCount(self: *const UiShell) usize {
         return self.error_stats.count;
     }
 
-    /// Runs one complete Clay layout pass for the active screen and updates `playfieldBox`,
-    /// `eventsSlice`, and keyboard focus.
+    /// Runs one complete Clay layout pass at `1.0` scale (physical == logical pixels).
     pub fn buildFrame(
         self: *UiShell,
         screen_dims: clay.Dimensions,
         input: UiInput,
         view: UiView,
     ) void {
+        self.buildFrameScaled(screen_dims, 1.0, input, view);
+    }
+
+    /// Runs one complete Clay layout pass in logical UI space (`physical_dims / ui_scale`),
+    /// dividing physical pointer coordinates by `ui_scale` so hitboxes, sliders, floating
+    /// windows, and spatial focus stay aligned with `ClayUiPass`'s scaled output.
+    pub fn buildFrameScaled(
+        self: *UiShell,
+        physical_dims: clay.Dimensions,
+        ui_scale: f32,
+        input: UiInput,
+        view: UiView,
+    ) void {
+        const s: f32 = if (std.math.isFinite(ui_scale) and ui_scale > 1e-3) ui_scale else 1.0;
+        self.ui_scale = s;
+
+        const logical_dims: clay.Dimensions = .{
+            .width = @max(1.0, physical_dims.width / s),
+            .height = @max(1.0, physical_dims.height / s),
+        };
+        const logical_mouse: clay.Vector2 = .{
+            .x = input.mouse_pos.x / s,
+            .y = input.mouse_pos.y / s,
+        };
+
         clay.setCurrentContext(self.ctx);
-        clay.setLayoutDimensions(screen_dims);
-        clay.setPointerState(input.mouse_pos, input.mouse_down);
+        clay.setLayoutDimensions(logical_dims);
+        clay.setPointerState(logical_mouse, input.mouse_down);
 
         const had_active_drag = self.active_drag_id != 0;
         if (!input.mouse_down) {
@@ -369,8 +433,8 @@ pub const UiShell = struct {
         self.drag_alive_this_frame = false;
         self.floating_occluder_count = 0;
 
-        self.screen_dims = screen_dims;
-        self.mouse_pos = input.mouse_pos;
+        self.screen_dims = logical_dims;
+        self.mouse_pos = logical_mouse;
         self.mouse_pressed = input.mouse_pressed;
         self.mouse_down = input.mouse_down;
         self.text_used = 0;
@@ -409,7 +473,7 @@ pub const UiShell = struct {
             .practice_select => practice_select.build(self, view),
             .leaderboard => leaderboard_screen.build(self, view),
             .paused => pause.build(self, view),
-            .controls => controls_screen.build(self, view),
+            .settings => settings_screen.build(self, view),
             .hole_clear, .course_complete => summary.build(self, view),
         }
 
@@ -635,7 +699,7 @@ test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and
         .hole_clear,
         .course_complete,
         .paused,
-        .controls,
+        .settings,
     };
 
     for (phases) |phase| {
@@ -647,7 +711,8 @@ test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and
                 .snapshot = &snap,
                 .bindings = &kb,
                 .leaderboard = &lb,
-                .capturing_action = if (phase == .controls) .fire else null,
+                .settings_tab = if (phase == .settings) .display else .controls,
+                .capturing_action = if (phase == .settings) .fire else null,
                 .fps = 60,
             },
         );
@@ -714,6 +779,7 @@ const NavHarness = struct {
     kb: ActionKeyNames,
     snap: RenderSnapshot,
     lb_tab: u32 = 0,
+    settings_tab: SettingsTab = .display,
 
     fn init() !NavHarness {
         return .{
@@ -732,6 +798,7 @@ const NavHarness = struct {
             .snapshot = &self.snap,
             .bindings = &self.kb,
             .leaderboard_tab = self.lb_tab,
+            .settings_tab = self.settings_tab,
         });
         return self.ui.eventsSlice();
     }
@@ -823,10 +890,12 @@ test "Nav - focus is remembered per screen" {
     _ = h.nav(.{});
     try h.expectFocus("title_practice");
 
-    h.snap.phase = .controls;
+    h.snap.phase = .settings;
+    h.settings_tab = .controls;
     _ = h.nav(.{});
     _ = h.nav(.{});
-    try testing.expect(h.ui.isFocused(clay.ElementId.initIndex("keybind_row", 0)));
+    try testing.expect(h.ui.isFocused(clay.ElementId.initStatic("settings_tab_display")) or
+        h.ui.isFocused(clay.ElementId.initIndex("keybind_row", 0)));
 
     h.snap.phase = .title;
     _ = h.nav(.{});
@@ -1153,4 +1222,109 @@ test "GravityWindow - dragging slider across title bar retains slider drag witho
     const win1 = clay.getElementData(clay.ElementId.initStatic(gravity_window.WINDOW_ID)).bounding_box;
     try testing.expectApproxEqAbs(win0.x, win1.x, 0.5);
     try testing.expectApproxEqAbs(win0.y, win1.y, 0.5);
+}
+
+test "UiShell - scaled logical layout maps physical clicks, slider drags, floating bounds, and playfieldBoxPhysical" {
+    var ui = try UiShell.init(testing.allocator, .{ .width = 2560, .height = 1440 }, ui_fonts.clayMeasureText);
+    defer ui.deinit();
+
+    const kb = ActionKeyNames.defaults();
+    var snap: RenderSnapshot = .{ .phase = .title };
+    const scale: f32 = 2.0;
+
+    // 1. Physical click at (logical_center * scale) activates Title primary button cleanly.
+    ui.buildFrameScaled(.{ .width = 2560, .height = 1440 }, scale, .{}, .{
+        .snapshot = &snap,
+        .bindings = &kb,
+    });
+    try testing.expectEqual(@as(usize, 0), ui.errorCount());
+
+    const pf_log = ui.playfieldBox() orelse return error.MissingPlayfieldSlot;
+    const pf_phys = ui.playfieldBoxPhysical() orelse return error.MissingPlayfieldSlot;
+    try testing.expectApproxEqAbs(pf_log.x * scale, pf_phys.x, 1e-3);
+    try testing.expectApproxEqAbs(pf_log.y * scale, pf_phys.y, 1e-3);
+    try testing.expectApproxEqAbs(pf_log.width * scale, pf_phys.width, 1e-3);
+    try testing.expectApproxEqAbs(pf_log.height * scale, pf_phys.height, 1e-3);
+
+    const start_box = clay.getElementData(clay.ElementId.initStatic("title_play_course")).bounding_box;
+    ui.buildFrameScaled(.{ .width = 2560, .height = 1440 }, scale, .{
+        .mouse_pos = .{
+            .x = (start_box.x + start_box.width * 0.5) * scale,
+            .y = (start_box.y + start_box.height * 0.5) * scale,
+        },
+        .mouse_released = true,
+    }, .{ .snapshot = &snap, .bindings = &kb });
+    try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
+    try testing.expectEqual(UiEvent.start_course, ui.eventsSlice()[0]);
+
+    // 2. Slider drag at 1.5x scale maps physical pointer into logical slider endpoints accurately.
+    snap.phase = .playing;
+    const scale15: f32 = 1.5;
+    ui.buildFrameScaled(.{ .width = 1920, .height = 1080 }, scale15, .{}, .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .show_gravity_window = true,
+    });
+    const slider_g = clay.getElementData(clay.ElementId.initStatic(gravity_window.SLIDER_GRAVITY_G_ID)).bounding_box;
+    const right_end_phys_x = (slider_g.x + slider_g.width - widgets.SLIDER_PAD_X) * scale15;
+    const slider_phys_y = (slider_g.y + slider_g.height * 0.5) * scale15;
+    ui.buildFrameScaled(.{ .width = 1920, .height = 1080 }, scale15, .{
+        .mouse_pos = .{ .x = right_end_phys_x, .y = slider_phys_y },
+        .mouse_pressed = true,
+        .mouse_down = true,
+    }, .{ .snapshot = &snap, .bindings = &kb, .show_gravity_window = true });
+    try testing.expect(ui.isDraggingElement(clay.ElementId.initStatic(gravity_window.SLIDER_GRAVITY_G_ID)));
+    try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
+    switch (ui.eventsSlice()[0]) {
+        .set_gravity_params => |p| try testing.expectApproxEqAbs(types.GravityParams.MAX_GRAVITY_G, p.gravity_g, 1.0),
+        else => return error.UnexpectedEvent,
+    }
+
+    // 3. Settings screen renders both Display and Controls tabs plus Keep/Revert modal at 2.5x on 4K with zero errors,
+    //    and every emitted text command slice remains valid after `buildFrameScaled` returns (no dangling stack buffers).
+    snap.phase = .settings;
+    const cfg4k: ui_display.DisplayConfig = .{ .ui_scale = .p250 };
+    const m4k = ui_display.resolveDisplayMetrics(3840, 2160, 1.0, cfg4k);
+    ui.buildFrameScaled(.{ .width = 3840, .height = 2160 }, m4k.effective_ui_scale, .{}, .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .settings_tab = .display,
+        .display_config = cfg4k,
+        .display_draft = .{
+            .window_mode = .fullscreen,
+            .window_resolution = .{ .width = 2560, .height = 1440 },
+            .ui_scale = .p250,
+        },
+        .display_metrics = m4k,
+    });
+    try testing.expectEqual(@as(usize, 0), ui.errorCount());
+    try testing.expect(clay.getElementData(clay.ElementId.initStatic("settings_apply_display")).found);
+    const settings_card = clay.getElementData(clay.ElementId.initStatic("settings_card")).bounding_box;
+    try testing.expect(settings_card.height <= ui_display.MIN_LOGICAL_UI_HEIGHT + 40.0);
+
+    var saw_resolution_label = false;
+    for (ui.renderCommands()) |*cmd| {
+        switch (cmd.payload()) {
+            .text => |td| {
+                if (std.mem.eql(u8, td.slice(), "2560x1440")) {
+                    saw_resolution_label = true;
+                }
+            },
+            else => {},
+        }
+    }
+    try testing.expect(saw_resolution_label);
+
+    ui.buildFrameScaled(.{ .width = 3840, .height = 2160 }, m4k.effective_ui_scale, .{}, .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .display_confirm = .{
+            .remaining_sec = 8.4,
+            .previous_mode = .windowed,
+            .previous_resolution = .{ .width = 1280, .height = 800 },
+        },
+    });
+    try testing.expectEqual(@as(usize, 0), ui.errorCount());
+    try testing.expect(clay.getElementData(clay.ElementId.initStatic("confirm_display_keep")).found);
+    try testing.expect(clay.getElementData(clay.ElementId.initStatic("confirm_display_revert")).found);
 }

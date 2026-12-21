@@ -7,6 +7,7 @@ const std = @import("std");
 const assets = @import("assets");
 const zrend = @import("zrend");
 const c = @import("c.zig");
+const ui_display = @import("../ui/display.zig");
 const ui_fonts = @import("../ui/fonts.zig");
 const ui_theme = @import("../ui/theme.zig");
 
@@ -141,6 +142,7 @@ pub const RaylibBackend = struct {
     pub const capabilities: BackendCapabilities = .{
         .render_targets = true,
         .shaders = true,
+        .target_origin_bottom_left = true,
     };
 
     /// Maximum triangle vertices emitted per `rlBegin`/`rlEnd` chunk.
@@ -658,14 +660,16 @@ pub fn loadFontAtlasFromTtf(
 }
 
 /// Rasterizes Gravity Sniper's embedded Open Sans Regular & Semibold fonts across
-/// every size in `theme.font_sizes` into a pure-Zig `FontSet`. Must be called after `InitWindow`.
-pub fn loadFontSet(allocator: std.mem.Allocator, backend: *RaylibBackend) !ui_fonts.FontSet {
+/// every size in `theme.font_sizes` scaled by `raster_scale` into a pure-Zig `FontSet`.
+/// Must be called after `InitWindow`.
+pub fn loadFontSet(allocator: std.mem.Allocator, backend: *RaylibBackend, raster_scale: f32) !ui_fonts.FontSet {
+    const safe_scale = if (std.math.isFinite(raster_scale) and raster_scale >= 0.5) raster_scale else 1.0;
     const sources = [ui_theme.font_weight_count][]const u8{
         assets.open_sans_regular,
         assets.open_sans_semibold,
     };
 
-    var set: ui_fonts.FontSet = .{ .initialized = false };
+    var set: ui_fonts.FontSet = .{ .raster_scale = safe_scale, .initialized = false };
     var built: usize = 0;
     errdefer {
         var idx: usize = 0;
@@ -682,7 +686,8 @@ pub fn loadFontSet(allocator: std.mem.Allocator, backend: *RaylibBackend) !ui_fo
 
     for (sources, 0..) |ttf_bytes, w| {
         for (ui_theme.font_sizes, 0..) |size, s| {
-            set.atlases[w][s] = try loadFontAtlasFromTtf(allocator, backend, ttf_bytes, size);
+            const phys_px = ui_display.scaledFontPixelSize(size, safe_scale);
+            set.atlases[w][s] = try loadFontAtlasFromTtf(allocator, backend, ttf_bytes, phys_px);
             built += 1;
         }
     }
@@ -693,6 +698,7 @@ pub fn loadFontSet(allocator: std.mem.Allocator, backend: *RaylibBackend) !ui_fo
 test "RaylibBackend satisfies zrend comptime backend contract and declares full capabilities" {
     try std.testing.expect(RaylibBackend.capabilities.render_targets);
     try std.testing.expect(RaylibBackend.capabilities.shaders);
+    try std.testing.expect(RaylibBackend.capabilities.target_origin_bottom_left);
     try std.testing.expectEqual(@as(usize, 0), RaylibBackend.max_chunk_verts % 3);
 
     var backend = RaylibBackend.init(std.testing.allocator);
@@ -726,11 +732,13 @@ test "UniformLocCache caches resolved and missing uniform locations with zero le
     try std.testing.expectEqual(@as(usize, 3), resolver.calls);
 }
 
-test "FontSet extraction helpers cover size selection and full UI codepoint table" {
+test "FontSet extraction helpers cover size selection, scaling, and full UI codepoint table" {
     try std.testing.expectEqual(@as(usize, ui_fonts.ui_codepoints.len), rl_ui_codepoints.len);
     try std.testing.expectEqual(@as(usize, 0), ui_fonts.pickSizeIndex(&ui_theme.font_sizes, 13));
     try std.testing.expectEqual(@as(usize, 1), ui_fonts.pickSizeIndex(&ui_theme.font_sizes, 15));
     try std.testing.expectEqual(@as(usize, 3), ui_fonts.pickSizeIndex(&ui_theme.font_sizes, 64));
+    try std.testing.expectEqual(@as(u16, 20), ui_display.scaledFontPixelSize(13, 1.5));
+    try std.testing.expectEqual(@as(u16, 75), ui_display.scaledFontPixelSize(30, 2.5));
 }
 
 test "setTraceLogSink intercepts formatted Raylib TraceLog calls without touching stdout" {

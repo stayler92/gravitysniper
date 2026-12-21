@@ -218,7 +218,7 @@ pub const RunPhase = enum(u8) {
     hole_clear,
     course_complete,
     paused,
-    controls,
+    settings,
 };
 
 pub const SpeedZoneKind = enum(u8) {
