@@ -272,7 +272,7 @@ test "editor_overlay renders GizmoList (with screen-space handle rims across zoo
     var ed = try zlevel.core.Editor.init(alloc, &adapter.SCHEMA);
     defer ed.deinit();
 
-    const hole9 = gravity_sniper.course.holeByIndex(9);
+    const hole9 = gravity_sniper.test_fixtures.holeByIndex(9);
     var lvl = try adapter.holeSpecToLevel(alloc, &hole9);
     defer lvl.deinit(alloc);
     try ed.loadLevel(&lvl);

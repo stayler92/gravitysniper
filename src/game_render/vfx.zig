@@ -8,7 +8,6 @@ const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
 const world_pass = @import("world_pass.zig");
-const background = @import("background.zig");
 const style_mod = @import("style.zig");
 
 const types = gravity_sniper.types;
@@ -297,7 +296,6 @@ pub const VfxState = struct {
     elapsed_time: f32 = 0.0,
     shake_trauma: f32 = 0.0,
     shake_phase: f32 = 0.0,
-    parallax: background.ParallaxState = .{},
 
     sprites: [32]ActiveSprite = @splat(.{}),
     rings: [24]ShockwaveRing = @splat(.{}),
@@ -339,11 +337,6 @@ pub const VfxState = struct {
         };
     }
 
-    /// Smooth focal parallax offset in normalized world-height units for the starfield backdrop.
-    pub fn parallaxOffset(self: *const VfxState) [2]f32 {
-        return self.parallax.focal_offset;
-    }
-
     /// Consumes unseen `RenderSnapshot` events (`ev.seq > last_seen_seq`) using the default
     /// `style.tron` palette and advances all cosmetic effects by real display `frame_dt`.
     pub fn update(self: *VfxState, snap: *const RenderSnapshot, frame_dt: f32) void {
@@ -354,7 +347,6 @@ pub const VfxState = struct {
     pub fn updateStyled(self: *VfxState, snap: *const RenderSnapshot, frame_dt: f32, st: *const RenderStyle) void {
         const dt = std.math.clamp(frame_dt, 0.0, 0.1);
         self.elapsed_time += dt;
-        self.parallax.update(snap, dt, &st.starfield);
 
         for (snap.eventSlice()) |ev| {
             if (ev.seq <= self.last_seen_seq) continue;
@@ -411,7 +403,7 @@ pub const VfxState = struct {
                 self.spawnRing(pos, 4.0, 26.0 + sf.power * 10.0, 2.0, 0.22, 8, sf.aim_angle, st.vfx_muzzle_sparks);
                 self.spawnBurstParticles(pos, 6, 120.0 + sf.power * 90.0, sf.aim_angle, 0.55, .spark_arc, st.vfx_muzzle, 0.24);
                 self.spawnBurstParticles(pos, 4, 95.0 + sf.power * 60.0, sf.aim_angle, 0.72, .diamond, st.vfx_muzzle_sparks, 0.28);
-                self.shake_trauma = @min(1.0, self.shake_trauma + 0.22);
+                self.shake_trauma = @min(1.0, self.shake_trauma + 0.28);
             },
             .reflected => |rf| {
                 const pos: WorldPos = .{ .x = rf.pos.x, .y = rf.pos.y };
@@ -684,6 +676,9 @@ const testing = std.testing;
 test "VfxState consumes RenderEvents idempotently and advances impact VFX across playing -> hole_clear" {
     var game = try gravity_sniper.Game.init(testing.allocator, .{});
     defer game.deinit();
+    var test_pack = try gravity_sniper.test_fixtures.createTestPack(testing.allocator);
+    defer test_pack.deinit(testing.allocator);
+    try game.setCoursePack(&test_pack);
     try game.startCourse();
 
     var spec: types.HoleSpec = .{

@@ -628,11 +628,13 @@ pub const ObjectiveSystem = struct {
         const remaining = objectives.entities().len;
         if (remaining == 0) {
             if (run_state.play_mode == .course) {
-                const idx = std.math.clamp(run_state.hole_index, 1, @as(u32, types.COURSE_HOLE_COUNT)) - 1;
+                const total_holes = @max(@min(run_state.hole_count, @as(u32, types.MAX_COURSE_HOLES)), 1);
+                const idx = std.math.clamp(run_state.hole_index, 1, total_holes) - 1;
                 run_state.hole_strokes[idx] = run_state.strokes_this_hole;
+                run_state.hole_pars[idx] = run_state.hole_spec.par;
                 run_state.holes_completed += 1;
                 run_state.course_par_completed += run_state.hole_spec.par;
-                if (run_state.hole_index >= types.COURSE_HOLE_COUNT) {
+                if (run_state.hole_index >= total_holes) {
                     run_state.phase = .course_complete;
                 } else {
                     run_state.phase = .hole_clear;
@@ -725,6 +727,9 @@ pub const RenderSystem = struct {
         snap.stage_time = clock.stage_time;
         snap.phase = rs.phase;
         snap.play_mode = rs.play_mode;
+        snap.pack_id = rs.pack_id;
+        snap.pack_name = rs.pack_name;
+        snap.hole_count = rs.hole_count;
         snap.hole_index = rs.hole_index;
         snap.hole_name = rs.hole_spec.name;
         snap.hole_par = rs.hole_spec.par;
@@ -732,6 +737,7 @@ pub const RenderSystem = struct {
         snap.total_strokes = rs.total_strokes;
         snap.holes_completed = rs.holes_completed;
         snap.hole_strokes = rs.hole_strokes;
+        snap.hole_pars = rs.hole_pars;
         snap.course_par_completed = rs.course_par_completed;
         snap.course_total_par = rs.course_total_par;
         snap.remaining_objectives = @intCast(objectives.entities().len);

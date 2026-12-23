@@ -2,9 +2,10 @@
 //! the `zaudio` backend contract.
 //!
 //! Supports buffered sounds from `.file`, `.encoded_bytes` (WAV/OGG/MP3/FLAC), and
-//! raw `.pcm` with `LoadSoundAlias` polyphony pools, streamed `.file` / `.encoded_bytes`
-//! music, and main-thread pumped `.procedural` audio streams (`LoadAudioStream`),
-//! degrading safely to no-ops whenever `IsAudioDeviceReady()` is `false`.
+//! raw `.pcm` with `LoadSoundAlias` polyphony pools, plus streamed `.file` /
+//! `.encoded_bytes` music and `.procedural` audio streams (`LoadAudioStream`) pumped
+//! on a dedicated background thread so main-thread stalls never underrun music.
+//! Degrades safely to no-ops whenever `IsAudioDeviceReady()` is `false`.
 
 const std = @import("std");
 const zaudio = @import("zaudio");
@@ -70,7 +71,14 @@ pub const RaylibAudioBackend = struct {
         .bus_dsp = false,
     };
 
+    /// Background stream-pump cadence when at least one stream is active.
+    /// With 2048-frame double-buffered streams at 44.1 kHz (~46 ms/half-buffer),
+    /// 10 ms gives generous headroom against scheduling jitter while idling at 0% CPU
+    /// when no streams are playing.
+    const PUMP_INTERVAL_MS: i64 = 10;
+
     allocator: std.mem.Allocator,
+    io: std.Io,
     owns_device: bool = false,
     device_ready: bool = false,
 
@@ -83,10 +91,17 @@ pub const RaylibAudioBackend = struct {
     voices: std.AutoHashMapUnmanaged(BackendVoiceHandle, VoiceEntry) = .empty,
     streams: std.AutoHashMapUnmanaged(BackendStreamHandle, StreamEntry) = .empty,
 
+    // Synchronizes `streams` and pump lifecycle between the main thread and the
+    // background stream-pump thread (started lazily on first `playStream`).
+    stream_mutex: std.Io.Mutex = .init,
+    stream_cond: std.Io.Condition = .init,
+    pump_stop: bool = false,
+    pump_thread: ?std.Thread = null,
+
     /// Initializes Raylib's audio device if not already open. If no audio output
     /// device is available, `isDeviceReady()` returns `false` and all backend
     /// methods degrade cleanly to no-ops.
-    pub fn init(allocator: std.mem.Allocator) RaylibAudioBackend {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) RaylibAudioBackend {
         var owns_device = false;
         if (!rl.IsAudioDeviceReady()) {
             rl.InitAudioDevice();
@@ -94,6 +109,7 @@ pub const RaylibAudioBackend = struct {
         }
         return .{
             .allocator = allocator,
+            .io = io,
             .owns_device = owns_device,
             .device_ready = rl.IsAudioDeviceReady(),
         };
@@ -101,15 +117,18 @@ pub const RaylibAudioBackend = struct {
 
     /// Creates a backend explicitly in no-device mode (useful for headless testing
     /// of no-device fallback behavior even on hosts with audio hardware).
-    pub fn initNoDevice(allocator: std.mem.Allocator) RaylibAudioBackend {
+    pub fn initNoDevice(allocator: std.mem.Allocator, io: std.Io) RaylibAudioBackend {
         return .{
             .allocator = allocator,
+            .io = io,
             .owns_device = false,
             .device_ready = false,
         };
     }
 
     pub fn deinit(self: *RaylibAudioBackend) void {
+        self.stopPumpThread();
+
         // Release any streams still registered.
         var sit = self.streams.valueIterator();
         while (sit.next()) |entry| {
@@ -138,6 +157,10 @@ pub const RaylibAudioBackend = struct {
 
     pub fn isDeviceReady(self: *const RaylibAudioBackend) bool {
         return self.device_ready;
+    }
+
+    pub fn isPumpThreadRunning(self: *const RaylibAudioBackend) bool {
+        return self.pump_thread != null;
     }
 
     // ------------------------------------------------------------------
@@ -324,7 +347,7 @@ pub const RaylibAudioBackend = struct {
     }
 
     // ------------------------------------------------------------------
-    // Music & Main-Thread Pumped Procedural Streams
+    // Music & Background-Pumped Procedural Streams
     // ------------------------------------------------------------------
 
     pub fn createStream(self: *RaylibAudioBackend, source: StreamSource, looping: bool) !BackendStreamHandle {
@@ -366,26 +389,38 @@ pub const RaylibAudioBackend = struct {
 
         const handle: BackendStreamHandle = @fromBackingInt(@as(u32, self.next_stream_id));
         self.next_stream_id += 1;
-        self.streams.put(self.allocator, handle, .{
-            .kind = kind,
-            .looping = looping,
-        }) catch |err| {
-            var tmp: StreamEntry = .{ .kind = kind, .looping = looping };
-            self.unloadStreamEntry(&tmp);
-            return err;
-        };
+        {
+            self.stream_mutex.lockUncancelable(self.io);
+            defer self.stream_mutex.unlock(self.io);
+            self.streams.put(self.allocator, handle, .{
+                .kind = kind,
+                .looping = looping,
+            }) catch |err| {
+                var tmp: StreamEntry = .{ .kind = kind, .looping = looping };
+                self.unloadStreamEntry(&tmp);
+                return err;
+            };
+        }
         return handle;
     }
 
     pub fn destroyStream(self: *RaylibAudioBackend, handle: BackendStreamHandle) void {
         if (handle == .invalid) return;
-        const kv = self.streams.fetchRemove(handle) orelse return;
+        const removed = blk: {
+            self.stream_mutex.lockUncancelable(self.io);
+            defer self.stream_mutex.unlock(self.io);
+            break :blk self.streams.fetchRemove(handle);
+        };
+        const kv = removed orelse return;
         var entry = kv.value;
         self.unloadStreamEntry(&entry);
     }
 
     pub fn playStream(self: *RaylibAudioBackend, handle: BackendStreamHandle, params: BackendVoiceParams) void {
         if (!self.device_ready or handle == .invalid) return;
+        self.stream_mutex.lockUncancelable(self.io);
+        defer self.stream_mutex.unlock(self.io);
+
         const entry = self.streams.getPtr(handle) orelse return;
         entry.params = params;
         switch (entry.kind) {
@@ -404,10 +439,15 @@ pub const RaylibAudioBackend = struct {
                 proc.playing = true;
             },
         }
+        self.ensurePumpThreadStartedLocked();
+        self.stream_cond.signal(self.io);
     }
 
     pub fn updateStream(self: *RaylibAudioBackend, handle: BackendStreamHandle, params: BackendVoiceParams) void {
         if (!self.device_ready or handle == .invalid) return;
+        self.stream_mutex.lockUncancelable(self.io);
+        defer self.stream_mutex.unlock(self.io);
+
         const entry = self.streams.getPtr(handle) orelse return;
         entry.params = params;
         switch (entry.kind) {
@@ -418,6 +458,9 @@ pub const RaylibAudioBackend = struct {
 
     pub fn stopStream(self: *RaylibAudioBackend, handle: BackendStreamHandle) void {
         if (handle == .invalid) return;
+        self.stream_mutex.lockUncancelable(self.io);
+        defer self.stream_mutex.unlock(self.io);
+
         const entry = self.streams.getPtr(handle) orelse return;
         switch (entry.kind) {
             .music => |music| {
@@ -459,17 +502,71 @@ pub const RaylibAudioBackend = struct {
             }
         }
 
-        // Pump active music and procedural streams on the main thread.
+        // Streams are pumped on the background thread when running; fall back to
+        // main-thread pumping only if background thread creation failed.
+        if (self.pump_thread == null) {
+            self.stream_mutex.lockUncancelable(self.io);
+            defer self.stream_mutex.unlock(self.io);
+            _ = self.pumpStreamsLocked();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Background stream-pump thread
+    // ------------------------------------------------------------------
+
+    fn ensurePumpThreadStartedLocked(self: *RaylibAudioBackend) void {
+        if (self.pump_thread != null or self.pump_stop or !self.device_ready) return;
+        self.pump_thread = std.Thread.spawn(.{}, streamPumpMain, .{self}) catch null;
+    }
+
+    fn stopPumpThread(self: *RaylibAudioBackend) void {
+        const thread = self.pump_thread orelse return;
+        {
+            self.stream_mutex.lockUncancelable(self.io);
+            defer self.stream_mutex.unlock(self.io);
+            self.pump_stop = true;
+            self.stream_cond.broadcast(self.io);
+        }
+        thread.join();
+        self.pump_thread = null;
+    }
+
+    fn streamPumpMain(self: *RaylibAudioBackend) void {
+        self.stream_mutex.lockUncancelable(self.io);
+        defer self.stream_mutex.unlock(self.io);
+
+        while (!self.pump_stop) {
+            const any_active = self.pumpStreamsLocked();
+            if (self.pump_stop) break;
+
+            if (any_active) {
+                self.stream_cond.waitTimeout(self.io, &self.stream_mutex, .{
+                    .duration = .{
+                        .raw = .fromMilliseconds(PUMP_INTERVAL_MS),
+                        .clock = .awake,
+                    },
+                }) catch {};
+            } else {
+                self.stream_cond.waitUncancelable(self.io, &self.stream_mutex);
+            }
+        }
+    }
+
+    fn pumpStreamsLocked(self: *RaylibAudioBackend) bool {
+        var any_active = false;
         var sit = self.streams.valueIterator();
         while (sit.next()) |entry| {
             switch (entry.kind) {
                 .music => |music| {
                     if (rl.IsMusicStreamPlaying(music)) {
                         rl.UpdateMusicStream(music);
+                        any_active = true;
                     }
                 },
                 .procedural => |*proc| {
                     if (!proc.playing) continue;
+                    any_active = true;
                     var refills: u32 = 0;
                     while (refills < 4 and rl.IsAudioStreamProcessed(proc.stream)) : (refills += 1) {
                         @memset(proc.scratch, 0.0);
@@ -479,6 +576,7 @@ pub const RaylibAudioBackend = struct {
                 },
             }
         }
+        return any_active;
     }
 
     // ------------------------------------------------------------------
@@ -555,10 +653,11 @@ comptime {
 const testing = std.testing;
 
 test "RaylibAudioBackend degrades safely in no-device mode with zero leaks" {
-    var backend = RaylibAudioBackend.initNoDevice(testing.allocator);
+    var backend = RaylibAudioBackend.initNoDevice(testing.allocator, testing.io);
     defer backend.deinit();
 
     try testing.expect(!backend.isDeviceReady());
+    try testing.expect(!backend.isPumpThreadRunning());
     var buf = try zaudio.PcmBuffer.init(testing.allocator, 44100, 1, 0.05);
     defer buf.deinit(testing.allocator);
     buf.addTone(.{ .waveform = .sine, .freq = zaudio.FreqSweep.constant(440.0), .duration_sec = 0.05 });
@@ -590,7 +689,7 @@ test "RaylibAudioBackend loads .pcm, .encoded_bytes, .file, and .procedural sour
     rl.SetTraceLogLevel(rl.LOG_ERROR);
     defer rl.SetTraceLogLevel(rl.LOG_INFO);
 
-    var backend = RaylibAudioBackend.init(testing.allocator);
+    var backend = RaylibAudioBackend.init(testing.allocator, testing.io);
     defer backend.deinit();
 
     // Synthesize a clean test tone and encode it as WAV bytes + a temp WAV file on disk.
@@ -670,5 +769,57 @@ test "RaylibAudioBackend loads .pcm, .encoded_bytes, .file, and .procedural sour
     backend.destroySound(s_file);
     backend.destroySound(s_mem);
     backend.destroySound(s_pcm);
+    try testing.expectEqual(@as(usize, 0), backend.liveResourceCount());
+}
+
+test "RaylibAudioBackend pumps procedural streams on a background thread without main-thread update calls" {
+    rl.SetTraceLogLevel(rl.LOG_ERROR);
+    defer rl.SetTraceLogLevel(rl.LOG_INFO);
+
+    var backend = RaylibAudioBackend.init(testing.allocator, testing.io);
+    defer backend.deinit();
+
+    if (!backend.isDeviceReady()) return;
+
+    const Probe = struct {
+        main_tid: std.Thread.Id,
+        total_calls: std.atomic.Value(u32) = .init(0),
+        bg_calls: std.atomic.Value(u32) = .init(0),
+
+        fn cb(userdata: ?*anyopaque, out: []f32, _: u16, _: u32) void {
+            const self: *@This() = @ptrCast(@alignCast(userdata.?));
+            @memset(out, 0.0);
+            _ = self.total_calls.fetchAdd(1, .monotonic);
+            if (std.Thread.getCurrentId() != self.main_tid) {
+                _ = self.bg_calls.fetchAdd(1, .monotonic);
+            }
+        }
+    };
+
+    var probe: Probe = .{ .main_tid = std.Thread.getCurrentId() };
+    const st = try backend.createStream(.{ .procedural = .{
+        .sample_rate = 44100,
+        .channels = 2,
+        .buffer_frames = 512,
+        .callback = Probe.cb,
+        .userdata = &probe,
+    } }, true);
+    try testing.expect(st.isValid());
+    try testing.expect(!backend.isPumpThreadRunning());
+
+    backend.playStream(st, .{ .volume = 0.0 });
+    try testing.expect(backend.isPumpThreadRunning());
+
+    // Simulate a ~120 ms main-thread stall with ZERO `backend.update()` calls.
+    // The background pump thread must refill the stream off the main thread.
+    std.Io.sleep(testing.io, .fromMilliseconds(120), .awake) catch {};
+
+    const total = probe.total_calls.load(.monotonic);
+    const bg = probe.bg_calls.load(.monotonic);
+    try testing.expect(total >= 2);
+    try testing.expect(bg >= 1);
+
+    backend.stopStream(st);
+    backend.destroyStream(st);
     try testing.expectEqual(@as(usize, 0), backend.liveResourceCount());
 }

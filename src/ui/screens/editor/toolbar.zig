@@ -1,4 +1,5 @@
 //! Top toolbar for Level Editor Edit and Playtest modes.
+const std = @import("std");
 const clay = @import("clay");
 const theme = @import("../../theme.zig");
 const shell = @import("../../shell.zig");
@@ -46,41 +47,25 @@ pub fn build(ui: *UiShell, view: EditorView) void {
         return;
     }
 
-    // Left: Exit, New, Template Hole loader, Slot Save/Load
+    // Left: Exit, File/Pack Browser, New, Save
     if (ew.toolBtn(ui, "ed_exit", "TITLE", false, .danger)) {
         ui.emitEditor(.exit_editor);
+    }
+    if (ew.toolBtn(ui, "ed_files", "FILES", view.browser_open, .secondary)) {
+        ui.emitEditor(.toggle_browser);
     }
     if (ew.toolBtn(ui, "ed_new", "NEW", false, .secondary)) {
         ui.emitEditor(.load_starter);
     }
-
-    // Shipped hole template loader
-    if (ew.toolBtn(ui, "ed_tpl_prev", "<", false, .ghost)) {
-        ui.emitEditor(.{ .step_template_hole = -1 });
-    }
-    if (ew.toolBtn(ui, "ed_tpl_load", ui.fmt("HOLE {d}", .{view.template_hole_index}), false, .secondary)) {
-        ui.emitEditor(.{ .load_shipped_hole = view.template_hole_index });
-    }
-    if (ew.toolBtn(ui, "ed_tpl_next", ">", false, .ghost)) {
-        ui.emitEditor(.{ .step_template_hole = 1 });
-    }
-
-    ew.barSep();
-
-    // Slot save / load
-    if (ew.toolBtn(ui, "ed_slot_prev", "-", false, .ghost)) {
-        ui.emitEditor(.{ .step_slot = -1 });
-    }
-    clay.text(ui.fmt("S{d:0>2}", .{view.slot_index}), theme.strongText(theme.font.small, colors.accent_cyan));
-    if (ew.toolBtn(ui, "ed_slot_next", "+", false, .ghost)) {
-        ui.emitEditor(.{ .step_slot = 1 });
-    }
     if (ew.toolBtn(ui, "ed_save", if (view.is_dirty) "SAVE*" else "SAVE", view.is_dirty, .secondary)) {
-        ui.emitEditor(.save_slot);
+        ui.emitEditor(.save_level);
     }
-    if (ew.toolBtn(ui, "ed_load", "LOAD", false, .secondary)) {
-        ui.emitEditor(.load_slot);
-    }
+
+    const file_label: []const u8 = if (view.active_file_path) |p| std.fs.path.basename(p) else "Unsaved";
+    clay.text(
+        ui.fmt("{s}", .{file_label}),
+        theme.coloredText(theme.font.small, if (view.active_file_path != null) colors.accent_cyan else colors.text_muted),
+    );
 
     ew.barSep();
 
@@ -115,8 +100,14 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     ew.spacer();
 
     // Tier 3 Solvability + Tier 1 Playtest
-    if (ew.toolBtn(ui, "ed_solve", "SOLVE?", false, .secondary)) {
-        ui.emitEditor(.check_solvable);
+    if (view.solver_summary == .solving) {
+        if (ew.toolBtn(ui, "ed_solve", "CANCEL", true, .danger)) {
+            ui.emitEditor(.cancel_solvable);
+        }
+    } else {
+        if (ew.toolBtn(ui, "ed_solve", "SOLVE?", false, .secondary)) {
+            ui.emitEditor(.check_solvable);
+        }
     }
     if (view.solver_summary == .solvable_fresh or view.solver_summary == .solvable_stale) {
         if (ew.toolBtn(ui, "ed_pin_win", "PIN WIN", false, .secondary)) {

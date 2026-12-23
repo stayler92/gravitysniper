@@ -74,6 +74,8 @@ pub const LayoutSurface = struct {
 };
 
 pub const UiEvent = union(enum) {
+    step_pack: i32,
+    select_pack: usize,
     start_course,
     open_practice_select,
     start_practice: u32,
@@ -141,6 +143,8 @@ pub const UiCustomPayload = union(enum) {
 pub const UiView = struct {
     snapshot: *const RenderSnapshot,
     bindings: *const ActionKeyNames,
+    packs: []const gravity_sniper.CoursePack = &.{},
+    selected_pack_index: usize = 0,
     leaderboard: ?*const gravity_sniper.LeaderboardStore = null,
     leaderboard_tab: u32 = 0,
     player_name: []const u8 = "ACE",
@@ -161,6 +165,12 @@ pub const UiView = struct {
     show_gravity_window: bool = false,
     /// When non-null (and `-Denable_editor=true`), renders the read-only Level Editor workspace.
     editor: ?EditorView = null,
+
+    pub fn activePack(self: *const UiView) ?*const gravity_sniper.CoursePack {
+        if (self.packs.len == 0) return null;
+        const idx = @min(self.selected_pack_index, self.packs.len - 1);
+        return &self.packs[idx];
+    }
 };
 
 pub const FocusOpts = struct {
@@ -224,6 +234,9 @@ pub const UiShell = struct {
     // Single exclusive pointer drag owner across sliders and floating windows (0 = none).
     active_drag_id: u32 = 0,
     drag_alive_this_frame: bool = false,
+
+    // Explicit pointer suppression for underlying layers while a modal overlay is open.
+    pointer_suppressed: bool = false,
 
     // Previous-frame bounding boxes of higher-z floating windows occluding lower ones.
     floating_occluders: [8]clay.BoundingBox = undefined,
@@ -337,6 +350,7 @@ pub const UiShell = struct {
 
     /// Returns `true` and refreshes liveness when `id` owns the active pointer drag this frame.
     pub fn continueDrag(self: *UiShell, id: clay.ElementId) bool {
+        if (self.pointer_suppressed) return false;
         if (self.active_drag_id != 0 and self.active_drag_id == id.id and self.mouse_down) {
             self.drag_alive_this_frame = true;
             return true;
@@ -346,6 +360,7 @@ pub const UiShell = struct {
 
     /// Claims exclusive pointer drag ownership for `id` on mouse press if no other widget owns it.
     pub fn tryBeginDrag(self: *UiShell, id: clay.ElementId) bool {
+        if (self.pointer_suppressed) return false;
         if (self.active_drag_id == 0 and self.mouse_pressed and self.mouse_down) {
             self.active_drag_id = id.id;
             self.drag_alive_this_frame = true;
@@ -354,7 +369,14 @@ pub const UiShell = struct {
         return false;
     }
 
+    /// Suppresses pointer hover, click, and drag interactions for subsequently built
+    /// underlying layers (such as chrome behind an open modal overlay).
+    pub fn setPointerSuppressed(self: *UiShell, suppressed: bool) void {
+        self.pointer_suppressed = suppressed;
+    }
+
     pub fn isPointerOccluded(self: *const UiShell) bool {
+        if (self.pointer_suppressed) return true;
         const p = self.mouse_pos;
         for (self.floating_occluders[0..self.floating_occluder_count]) |box| {
             if (p.x >= box.x and p.x <= box.x + box.width and
@@ -503,6 +525,7 @@ pub const UiShell = struct {
             self.active_drag_id = 0;
         }
         self.drag_alive_this_frame = false;
+        self.pointer_suppressed = false;
         self.floating_occluder_count = 0;
 
         self.screen_dims = logical_dims;
@@ -548,6 +571,9 @@ pub const UiShell = struct {
         } else {
             self.buildGameScreens(view, phase);
         }
+
+        // Ensure floating tool windows are never suppressed by an underlying screen.
+        self.pointer_suppressed = false;
 
         // Optional floating tool windows evaluated in reverse z-order (z=41 -> z=40) so
         // topmost windows exclusively claim drags and occlude pointer hits on lower windows.
@@ -786,10 +812,18 @@ test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and
     defer ui.deinit();
 
     const kb = ActionKeyNames.defaults();
+    var test_pack = try gravity_sniper.test_fixtures.createTestPack(testing.allocator);
+    defer test_pack.deinit(testing.allocator);
+    const packs = [_]gravity_sniper.CoursePack{test_pack};
+
     var lb = gravity_sniper.LeaderboardStore.init();
-    _ = lb.recordCourseRun(.course, "ACE", .{ 2, 2, 3, 3, 3, 3, 3, 3, 4, 4 });
+    defer lb.deinit(testing.allocator);
+    _ = try lb.recordCourseRun(testing.allocator, &test_pack, .course, "ACE", &.{ 2, 2, 3, 3, 3, 3, 3, 3, 4, 4 });
 
     var snap: RenderSnapshot = .{
+        .pack_id = test_pack.id,
+        .pack_name = test_pack.name,
+        .hole_count = test_pack.holeCount(),
         .hole_index = 3,
         .hole_name = types.HoleName.fromSlice("Mirror Bank"),
         .hole_par = 3,
@@ -797,6 +831,7 @@ test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and
         .total_strokes = 6,
         .holes_completed = 2,
         .course_par_completed = 4,
+        .course_total_par = test_pack.totalPar(),
     };
 
     const phases = [_]types.RunPhase{
@@ -818,6 +853,7 @@ test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and
             .{
                 .snapshot = &snap,
                 .bindings = &kb,
+                .packs = &packs,
                 .leaderboard = &lb,
                 .settings_tab = if (phase == .settings) .display else .controls,
                 .capturing_action = if (phase == .settings) .fire else null,
@@ -844,13 +880,21 @@ test "UiShell - pointer clicks emit UiEvents and window resizes reflow cleanly" 
     defer ui.deinit();
 
     const kb = ActionKeyNames.defaults();
+    var test_pack = try gravity_sniper.test_fixtures.createTestPack(testing.allocator);
+    defer test_pack.deinit(testing.allocator);
+    const packs = [_]gravity_sniper.CoursePack{test_pack};
+
     var snap: RenderSnapshot = .{
         .phase = .title,
+        .pack_id = test_pack.id,
+        .pack_name = test_pack.name,
+        .hole_count = test_pack.holeCount(),
     };
 
     ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
         .snapshot = &snap,
         .bindings = &kb,
+        .packs = &packs,
     });
     const start_box = clay.getElementData(clay.ElementId.initStatic("title_play_course")).bounding_box;
     try testing.expect(start_box.width > 100.0 and start_box.height >= 30.0);
@@ -861,7 +905,7 @@ test "UiShell - pointer clicks emit UiEvents and window resizes reflow cleanly" 
             .mouse_pos = .{ .x = start_box.x + start_box.width * 0.5, .y = start_box.y + start_box.height * 0.5 },
             .mouse_released = true,
         },
-        .{ .snapshot = &snap, .bindings = &kb },
+        .{ .snapshot = &snap, .bindings = &kb, .packs = &packs },
     );
     try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
     try testing.expectEqual(UiEvent.start_course, ui.eventsSlice()[0]);
@@ -885,26 +929,39 @@ test "UiShell - pointer clicks emit UiEvents and window resizes reflow cleanly" 
 const NavHarness = struct {
     ui: UiShell,
     kb: ActionKeyNames,
+    pack: gravity_sniper.CoursePack,
     snap: RenderSnapshot,
     lb_tab: u32 = 0,
     settings_tab: SettingsTab = .display,
 
     fn init() !NavHarness {
+        var pack = try gravity_sniper.test_fixtures.createTestPack(testing.allocator);
+        errdefer pack.deinit(testing.allocator);
         return .{
             .ui = try UiShell.init(testing.allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText),
             .kb = ActionKeyNames.defaults(),
-            .snap = .{ .phase = .title },
+            .pack = pack,
+            .snap = .{
+                .phase = .title,
+                .pack_id = pack.id,
+                .pack_name = pack.name,
+                .hole_count = pack.holeCount(),
+                .course_total_par = pack.totalPar(),
+            },
         };
     }
 
     fn deinit(self: *NavHarness) void {
+        self.pack.deinit(testing.allocator);
         self.ui.deinit();
     }
 
     fn frame(self: *NavHarness, input: UiInput) []const UiEvent {
+        const packs = [_]gravity_sniper.CoursePack{self.pack};
         self.ui.buildFrame(.{ .width = 1280, .height = 800 }, input, .{
             .snapshot = &self.snap,
             .bindings = &self.kb,
+            .packs = &packs,
             .leaderboard_tab = self.lb_tab,
             .settings_tab = self.settings_tab,
         });
@@ -1372,13 +1429,22 @@ test "UiShell - scaled logical layout maps physical clicks, slider drags, floati
     defer ui.deinit();
 
     const kb = ActionKeyNames.defaults();
-    var snap: RenderSnapshot = .{ .phase = .title };
+    var test_pack = try gravity_sniper.test_fixtures.createTestPack(testing.allocator);
+    defer test_pack.deinit(testing.allocator);
+    const packs = [_]gravity_sniper.CoursePack{test_pack};
+    var snap: RenderSnapshot = .{
+        .phase = .title,
+        .pack_id = test_pack.id,
+        .pack_name = test_pack.name,
+        .hole_count = test_pack.holeCount(),
+    };
     const scale: f32 = 2.0;
 
     // 1. Physical click at (logical_center * scale) activates Title primary button cleanly.
     ui.buildFrame(.{ .width = 2560, .height = 1440, .scale = scale }, .{}, .{
         .snapshot = &snap,
         .bindings = &kb,
+        .packs = &packs,
     });
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
 
@@ -1396,7 +1462,7 @@ test "UiShell - scaled logical layout maps physical clicks, slider drags, floati
             .y = (start_box.y + start_box.height * 0.5) * scale,
         },
         .mouse_released = true,
-    }, .{ .snapshot = &snap, .bindings = &kb });
+    }, .{ .snapshot = &snap, .bindings = &kb, .packs = &packs });
     try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
     try testing.expectEqual(UiEvent.start_course, ui.eventsSlice()[0]);
 
@@ -1543,4 +1609,9 @@ test "UiShell - Settings Audio tab renders cleanly, emits audio events, and repo
         UiEvent{ .set_audio_volume = .{ .channel = .music, .percent = 75 } },
         ui.eventsSlice()[0],
     );
+}
+
+test {
+    _ = summary;
+    _ = editor_screen;
 }

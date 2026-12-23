@@ -33,15 +33,11 @@ pub const GridStyle = struct {
 pub const StarfieldStyle = struct {
     star_brightness: f32 = 0.92,
     nebula_strength: f32 = 0.16,
-    /// Ambient background drift velocity in world-height units per second.
-    drift_velocity: [2]f32 = .{ -0.022, 0.008 },
-    /// Interactive focal parallax amplitude when tracking the projectile / aim vector.
-    aim_parallax_scale: f32 = 0.055,
-    projectile_parallax_scale: f32 = 0.145,
-    /// Exponential damping rate (1/sec) for smooth focal parallax transitions.
-    parallax_damping: f32 = 4.2,
-    /// Subtle screen-shake parallax transfer into the starfield backdrop.
-    shake_parallax_scale: f32 = 0.0022,
+    /// Ambient background drift velocity in world-height units per second
+    /// (negative X drifts stars left-to-right across the playfield).
+    drift_velocity: [2]f32 = .{ -0.022, 0.0 },
+    /// Screen-shake parallax transfer into the layered starfield backdrop on firing & impacts.
+    shake_parallax_scale: f32 = 0.0045,
 };
 
 /// Post-scene GPU gravitational lensing styling parameters.

@@ -1,8 +1,9 @@
-//! Headless Cosmic Golf leaderboard model and pure text serialization.
+//! Headless per-pack Cosmic Golf leaderboard model and pure text serialization.
 //!
-//! Tracks Top `MAX_LEADERBOARD_ENTRIES` (10) scores for the full 10-hole Course AND
-//! Top 10 scores for each individual stage (Holes 1..10), sorted strictly by lowest
-//! stroke count with oldest-first deterministic tie-breaking. Zero platform/OS I/O here.
+//! Tracks Top `MAX_LEADERBOARD_ENTRIES` (10) scores for each pack's full Course AND
+//! Top 10 scores for each individual hole (`1..pack.holeCount()`), scoped by `pack_id`,
+//! sorted strictly by lowest stroke count with oldest-first deterministic tie-breaking.
+//! Zero platform/OS I/O here.
 const std = @import("std");
 const types = @import("types.zig");
 const course = @import("course.zig");
@@ -91,82 +92,148 @@ pub const LeaderboardBoard = struct {
     }
 };
 
+pub const PackLeaderboard = struct {
+    pack_id: types.PackId = types.PackId.empty,
+    course_board: LeaderboardBoard = .{},
+    stage_boards: [types.MAX_COURSE_HOLES]LeaderboardBoard = @splat(.{}),
+
+    pub fn stageBoard(self: *const PackLeaderboard, hole_index_1based: u32) ?*const LeaderboardBoard {
+        if (hole_index_1based < 1 or hole_index_1based > types.MAX_COURSE_HOLES) return null;
+        return &self.stage_boards[hole_index_1based - 1];
+    }
+};
+
 pub const RecordOutcome = struct {
     course_rank: ?usize = null,
-    stage_ranks: [types.COURSE_HOLE_COUNT]?usize = @splat(null),
+    stage_ranks: [types.MAX_COURSE_HOLES]?usize = @splat(null),
+    hole_count: usize = 0,
 };
 
 pub const LeaderboardStore = struct {
-    course_board: LeaderboardBoard = .{},
-    stage_boards: [types.COURSE_HOLE_COUNT]LeaderboardBoard = @splat(.{}),
+    packs: std.ArrayListUnmanaged(PackLeaderboard) = .empty,
     next_seq: u64 = 1,
 
+    pub const empty: LeaderboardStore = .{};
+
     pub fn init() LeaderboardStore {
-        return .{};
+        return .empty;
     }
 
-    /// Records a completed 10-hole run into both the full-course board and each individual
-    /// stage board. Strictly rejects any non-`.course` mode (Practice Mode never mutates).
+    pub fn deinit(self: *LeaderboardStore, allocator: std.mem.Allocator) void {
+        self.packs.deinit(allocator);
+        self.* = .empty;
+    }
+
+    pub fn findPack(self: *const LeaderboardStore, pack_id: []const u8) ?*const PackLeaderboard {
+        const clean_id = types.sanitizePackId(pack_id);
+        for (self.packs.items) |*p| {
+            if (p.pack_id.eql(&clean_id)) return p;
+        }
+        return null;
+    }
+
+    pub fn getOrCreatePack(
+        self: *LeaderboardStore,
+        allocator: std.mem.Allocator,
+        pack_id: []const u8,
+    ) std.mem.Allocator.Error!*PackLeaderboard {
+        const clean_id = types.sanitizePackId(pack_id);
+        for (self.packs.items) |*p| {
+            if (p.pack_id.eql(&clean_id)) return p;
+        }
+        try self.packs.append(allocator, .{
+            .pack_id = clean_id,
+        });
+        return &self.packs.items[self.packs.items.len - 1];
+    }
+
+    /// Records a completed Course Mode run for `pack` into that pack's full-course board
+    /// and each individual hole board. Strictly rejects non-`.course` modes, empty packs,
+    /// or incomplete stroke arrays.
     pub fn recordCourseRun(
         self: *LeaderboardStore,
+        allocator: std.mem.Allocator,
+        pack: *const course.CoursePack,
         mode: types.PlayMode,
         player_name: []const u8,
-        hole_strokes: [types.COURSE_HOLE_COUNT]u32,
-    ) RecordOutcome {
+        hole_strokes: []const u32,
+    ) std.mem.Allocator.Error!RecordOutcome {
         var out: RecordOutcome = .{};
         if (mode != .course) return out;
+        const holes = pack.holeSlice();
+        if (holes.len == 0 or pack.id.isEmpty()) return out;
+        if (hole_strokes.len < holes.len) return out;
 
         var total_strokes: u32 = 0;
-        for (hole_strokes) |s| {
+        for (hole_strokes[0..holes.len]) |s| {
             if (s == 0) return out;
             total_strokes += s;
         }
 
+        const board = try self.getOrCreatePack(allocator, pack.idSlice());
         const name = PlayerName.fromSlice(player_name);
         const seq = self.next_seq;
         self.next_seq += 1;
 
-        out.course_rank = self.course_board.insert(.{
+        out.hole_count = holes.len;
+        out.course_rank = board.course_board.insert(.{
             .name = name,
             .strokes = total_strokes,
-            .par = course.totalCoursePar(),
+            .par = pack.totalPar(),
             .seq = seq,
         });
 
-        for (0..types.COURSE_HOLE_COUNT) |i| {
-            const hole_par = course.COURSE_HOLES[i].par;
-            out.stage_ranks[i] = self.stage_boards[i].insert(.{
+        for (holes, 0..) |h, i| {
+            out.stage_ranks[i] = board.stage_boards[i].insert(.{
                 .name = name,
                 .strokes = hole_strokes[i],
-                .par = hole_par,
+                .par = h.par,
                 .seq = seq,
             });
         }
         return out;
     }
 
-    /// Serializes the full leaderboard store to a clean versioned line-based text format.
+    /// Serializes all pack leaderboards to a clean versioned line-based text format (`v2`).
     pub fn serialize(self: *const LeaderboardStore, writer: *std.Io.Writer) !void {
-        try writer.print("GRAVITY_SNIPER_LEADERBOARD v1\n", .{});
+        try writer.print("GRAVITY_SNIPER_LEADERBOARD v2\n", .{});
         try writer.print("NEXT_SEQ {d}\n", .{self.next_seq});
-        for (self.course_board.slice()) |e| {
-            try writer.print("C|{d}|{d}|{d}|{s}\n", .{ e.strokes, e.par, e.seq, e.name.slice() });
-        }
-        for (0..types.COURSE_HOLE_COUNT) |idx| {
-            for (self.stage_boards[idx].slice()) |e| {
-                try writer.print("S|{d}|{d}|{d}|{d}|{s}\n", .{ idx + 1, e.strokes, e.par, e.seq, e.name.slice() });
+        for (self.packs.items) |*p| {
+            const pid = p.pack_id.slice();
+            if (pid.len == 0) continue;
+            for (p.course_board.slice()) |e| {
+                try writer.print("P|{s}|C|{d}|{d}|{d}|{s}\n", .{
+                    pid,
+                    e.strokes,
+                    e.par,
+                    e.seq,
+                    e.name.slice(),
+                });
+            }
+            for (0..types.MAX_COURSE_HOLES) |idx| {
+                for (p.stage_boards[idx].slice()) |e| {
+                    try writer.print("P|{s}|S|{d}|{d}|{d}|{d}|{s}\n", .{
+                        pid,
+                        idx + 1,
+                        e.strokes,
+                        e.par,
+                        e.seq,
+                        e.name.slice(),
+                    });
+                }
             }
         }
     }
 
-    /// Parses a previously serialized leaderboard buffer. Silently ignores malformed lines
+    /// Parses a serialized `v2` leaderboard buffer. Silently ignores malformed lines
     /// and returns an empty store if the header is missing or invalid.
-    pub fn deserialize(data: []const u8) LeaderboardStore {
+    pub fn deserialize(allocator: std.mem.Allocator, data: []const u8) std.mem.Allocator.Error!LeaderboardStore {
         var store = LeaderboardStore.init();
-        var lines = std.mem.splitScalar(u8, data, '\n');
+        errdefer store.deinit(allocator);
 
+        var lines = std.mem.splitScalar(u8, data, '\n');
         const header = std.mem.trim(u8, lines.next() orelse return store, " \t\r");
-        if (!std.mem.eql(u8, header, "GRAVITY_SNIPER_LEADERBOARD v1")) {
+        if (!std.mem.eql(u8, header, "GRAVITY_SNIPER_LEADERBOARD v2")) {
             return store;
         }
 
@@ -181,34 +248,42 @@ pub const LeaderboardStore = struct {
                 continue;
             }
 
-            if (std.mem.startsWith(u8, line, "C|")) {
+            if (std.mem.startsWith(u8, line, "P|")) {
                 var parts = std.mem.splitScalar(u8, line[2..], '|');
-                const strokes = std.fmt.parseInt(u32, parts.next() orelse continue, 10) catch continue;
-                const par = std.fmt.parseInt(u32, parts.next() orelse continue, 10) catch continue;
-                const seq = std.fmt.parseInt(u64, parts.next() orelse continue, 10) catch continue;
-                const name_raw = parts.rest();
-                _ = store.course_board.insert(.{
-                    .name = PlayerName.fromSlice(name_raw),
-                    .strokes = strokes,
-                    .par = par,
-                    .seq = seq,
-                });
-                max_seq = @max(max_seq, seq);
-            } else if (std.mem.startsWith(u8, line, "S|")) {
-                var parts = std.mem.splitScalar(u8, line[2..], '|');
-                const hole_num = std.fmt.parseInt(usize, parts.next() orelse continue, 10) catch continue;
-                if (hole_num < 1 or hole_num > types.COURSE_HOLE_COUNT) continue;
-                const strokes = std.fmt.parseInt(u32, parts.next() orelse continue, 10) catch continue;
-                const par = std.fmt.parseInt(u32, parts.next() orelse continue, 10) catch continue;
-                const seq = std.fmt.parseInt(u64, parts.next() orelse continue, 10) catch continue;
-                const name_raw = parts.rest();
-                _ = store.stage_boards[hole_num - 1].insert(.{
-                    .name = PlayerName.fromSlice(name_raw),
-                    .strokes = strokes,
-                    .par = par,
-                    .seq = seq,
-                });
-                max_seq = @max(max_seq, seq);
+                const raw_pack_id = parts.next() orelse continue;
+                if (raw_pack_id.len == 0) continue;
+                const pack_id = types.sanitizePackId(raw_pack_id);
+                const kind = parts.next() orelse continue;
+
+                if (std.mem.eql(u8, kind, "C")) {
+                    const strokes = std.fmt.parseInt(u32, parts.next() orelse continue, 10) catch continue;
+                    const par = std.fmt.parseInt(u32, parts.next() orelse continue, 10) catch continue;
+                    const seq = std.fmt.parseInt(u64, parts.next() orelse continue, 10) catch continue;
+                    const name_raw = parts.rest();
+                    const pb = try store.getOrCreatePack(allocator, pack_id.slice());
+                    _ = pb.course_board.insert(.{
+                        .name = PlayerName.fromSlice(name_raw),
+                        .strokes = strokes,
+                        .par = par,
+                        .seq = seq,
+                    });
+                    max_seq = @max(max_seq, seq);
+                } else if (std.mem.eql(u8, kind, "S")) {
+                    const hole_num = std.fmt.parseInt(usize, parts.next() orelse continue, 10) catch continue;
+                    if (hole_num < 1 or hole_num > types.MAX_COURSE_HOLES) continue;
+                    const strokes = std.fmt.parseInt(u32, parts.next() orelse continue, 10) catch continue;
+                    const par = std.fmt.parseInt(u32, parts.next() orelse continue, 10) catch continue;
+                    const seq = std.fmt.parseInt(u64, parts.next() orelse continue, 10) catch continue;
+                    const name_raw = parts.rest();
+                    const pb = try store.getOrCreatePack(allocator, pack_id.slice());
+                    _ = pb.stage_boards[hole_num - 1].insert(.{
+                        .name = PlayerName.fromSlice(name_raw),
+                        .strokes = strokes,
+                        .par = par,
+                        .seq = seq,
+                    });
+                    max_seq = @max(max_seq, seq);
+                }
             }
         }
 
@@ -225,60 +300,137 @@ pub const LeaderboardStore = struct {
 
 const testing = std.testing;
 
-test "LeaderboardStore - lowest strokes rank highest, oldest wins ties, overflow evicts 11th" {
+test "LeaderboardStore - lowest strokes rank highest, oldest wins ties, overflow evicts 11th, scoped per pack" {
+    const fixtures = @import("test_fixtures.zig");
+    const alloc = testing.allocator;
+
+    var pack10 = try fixtures.createTestPack(alloc);
+    defer pack10.deinit(alloc);
+    var pack3 = try fixtures.createMiniPack(alloc, "01_black_hole", "Chapter 1: Black Hole Solo", 1);
+    defer pack3.deinit(alloc);
+
     var store = LeaderboardStore.init();
+    defer store.deinit(alloc);
 
     // Practice Mode must never mutate either Course or Per-Stage boards.
-    const prac = store.recordCourseRun(.practice, "PRAC", .{ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 });
+    const prac = try store.recordCourseRun(alloc, &pack10, .practice, "PRAC", &.{ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 });
     try testing.expectEqual(@as(?usize, null), prac.course_rank);
-    try testing.expectEqual(@as(usize, 0), store.course_board.count);
-    try testing.expectEqual(@as(usize, 0), store.stage_boards[0].count);
+    try testing.expect(store.findPack(pack10.idSlice()) == null);
 
-    // Record 11 Course Mode runs with descending/varied totals.
+    // Record 11 Course Mode runs on pack10.
     var i: u32 = 0;
     while (i < 11) : (i += 1) {
-        const base: u32 = 4 - (i % 3); // 4, 3, 2, 4, 3, 2 ...
-        var hole_s: [types.COURSE_HOLE_COUNT]u32 = @splat(base);
+        const base: u32 = 4 - (i % 3);
+        var hole_s: [10]u32 = @splat(base);
         hole_s[0] = (i % 5) + 1;
         var name_buf: [8]u8 = undefined;
         const label = std.fmt.bufPrint(&name_buf, "P{d}", .{i}) catch "P";
-        _ = store.recordCourseRun(.course, label, hole_s);
+        _ = try store.recordCourseRun(alloc, &pack10, .course, label, &hole_s);
     }
 
-    try testing.expectEqual(types.MAX_LEADERBOARD_ENTRIES, store.course_board.count);
-    // Strictly ascending strokes, and equal strokes preserve oldest seq first.
-    const entries = store.course_board.slice();
+    // Also record a 3-hole run on pack3 -> strictly isolated from pack10.
+    const r3 = try store.recordCourseRun(alloc, &pack3, .course, "SOLO", &.{ 1, 2, 2 });
+    try testing.expectEqual(@as(?usize, 0), r3.course_rank);
+    try testing.expectEqual(@as(usize, 3), r3.hole_count);
+
+    const b10 = store.findPack(pack10.idSlice()).?;
+    try testing.expectEqual(types.MAX_LEADERBOARD_ENTRIES, b10.course_board.count);
+    const entries = b10.course_board.slice();
     for (1..entries.len) |idx| {
         const prev = entries[idx - 1];
         const curr = entries[idx];
         try testing.expect(prev.strokes < curr.strokes or (prev.strokes == curr.strokes and prev.seq < curr.seq));
     }
+    try testing.expectEqual(types.MAX_LEADERBOARD_ENTRIES, b10.stage_boards[0].count);
+    try testing.expectEqual(@as(u32, 1), b10.stage_boards[0].slice()[0].strokes);
 
-    // Per-stage board for Hole 1 also capped at 10 and sorted ascending.
-    try testing.expectEqual(types.MAX_LEADERBOARD_ENTRIES, store.stage_boards[0].count);
-    try testing.expectEqual(@as(u32, 1), store.stage_boards[0].slice()[0].strokes);
+    const b3 = store.findPack(pack3.idSlice()).?;
+    try testing.expectEqual(@as(usize, 1), b3.course_board.count);
+    try testing.expectEqual(@as(u32, 5), b3.course_board.slice()[0].strokes);
+    try testing.expectEqual(@as(u32, 7), b3.course_board.slice()[0].par);
 }
 
-test "LeaderboardStore - serialize and deserialize round-trip cleanly and reject corrupt input safely" {
-    var store = LeaderboardStore.init();
-    _ = store.recordCourseRun(.course, "alice", .{ 2, 2, 3, 3, 2, 3, 3, 3, 4, 3 });
-    _ = store.recordCourseRun(.course, "bob", .{ 1, 2, 2, 3, 3, 3, 3, 2, 3, 4 });
+test "LeaderboardStore - v2 serialize and deserialize round-trip multiple packs and reject corrupt input safely" {
+    const fixtures = @import("test_fixtures.zig");
+    const alloc = testing.allocator;
 
-    var alloc_writer: std.Io.Writer.Allocating = .init(testing.allocator);
+    var pack10 = try fixtures.createTestPack(alloc);
+    defer pack10.deinit(alloc);
+    var pack3 = try fixtures.createMiniPack(alloc, "01_black_hole", "Chapter 1", 1);
+    defer pack3.deinit(alloc);
+
+    var store = LeaderboardStore.init();
+    defer store.deinit(alloc);
+    _ = try store.recordCourseRun(alloc, &pack10, .course, "alice", &.{ 2, 2, 3, 3, 2, 3, 3, 3, 4, 3 });
+    _ = try store.recordCourseRun(alloc, &pack10, .course, "bob", &.{ 1, 2, 2, 3, 3, 3, 3, 2, 3, 4 });
+    _ = try store.recordCourseRun(alloc, &pack3, .course, "carol", &.{ 2, 1, 2 });
+
+    var alloc_writer: std.Io.Writer.Allocating = .init(alloc);
     defer alloc_writer.deinit();
     try store.serialize(&alloc_writer.writer);
 
-    const reloaded = LeaderboardStore.deserialize(alloc_writer.written());
-    try testing.expectEqual(@as(usize, 2), reloaded.course_board.count);
-    try testing.expectEqualStrings("BOB", reloaded.course_board.slice()[0].name.slice());
-    try testing.expectEqual(@as(u32, 26), reloaded.course_board.slice()[0].strokes);
-    try testing.expectEqualStrings("ALICE", reloaded.course_board.slice()[1].name.slice());
-    try testing.expectEqual(@as(u32, 28), reloaded.course_board.slice()[1].strokes);
-    try testing.expectEqual(@as(u32, 1), reloaded.stage_boards[0].slice()[0].strokes);
-    try testing.expectEqualStrings("BOB", reloaded.stage_boards[0].slice()[0].name.slice());
+    var reloaded = try LeaderboardStore.deserialize(alloc, alloc_writer.written());
+    defer reloaded.deinit(alloc);
+
+    const b10 = reloaded.findPack(pack10.idSlice()).?;
+    try testing.expectEqual(@as(usize, 2), b10.course_board.count);
+    try testing.expectEqualStrings("BOB", b10.course_board.slice()[0].name.slice());
+    try testing.expectEqual(@as(u32, 26), b10.course_board.slice()[0].strokes);
+    try testing.expectEqualStrings("ALICE", b10.course_board.slice()[1].name.slice());
+    try testing.expectEqual(@as(u32, 28), b10.course_board.slice()[1].strokes);
+    try testing.expectEqual(@as(u32, 1), b10.stage_boards[0].slice()[0].strokes);
+
+    const b3 = reloaded.findPack("01_black_hole").?;
+    try testing.expectEqual(@as(usize, 1), b3.course_board.count);
+    try testing.expectEqualStrings("CAROL", b3.course_board.slice()[0].name.slice());
+    try testing.expectEqual(@as(u32, 5), b3.course_board.slice()[0].strokes);
 
     // Corrupt / garbage input produces an empty store without crashing.
-    const corrupt = LeaderboardStore.deserialize("NOT A LEADERBOARD\nC|bad|data\n");
-    try testing.expectEqual(@as(usize, 0), corrupt.course_board.count);
-    try testing.expectEqual(@as(usize, 0), corrupt.stage_boards[0].count);
+    var corrupt = try LeaderboardStore.deserialize(alloc, "NOT A LEADERBOARD\nP|x|C|bad|data\n");
+    defer corrupt.deinit(alloc);
+    try testing.expectEqual(@as(usize, 0), corrupt.packs.items.len);
+}
+
+test "LeaderboardStore - delimiter characters in pack_id sanitize safely and round-trip cleanly" {
+    const fixtures = @import("test_fixtures.zig");
+    const alloc = testing.allocator;
+
+    var dirty_pack = try fixtures.createMiniPack(alloc, "bad|pack\nid\r 01", "Dirty Pack", 1);
+    defer dirty_pack.deinit(alloc);
+    try testing.expectEqualStrings("badpackid01", dirty_pack.idSlice());
+
+    var store = LeaderboardStore.init();
+    defer store.deinit(alloc);
+
+    _ = try store.recordCourseRun(alloc, &dirty_pack, .course, "ZOE", &.{ 2, 2, 3 });
+
+    // Direct lookup & getOrCreatePack also sanitize raw delimiter-laden IDs.
+    const direct = try store.getOrCreatePack(alloc, "extra|pack\n02");
+    try testing.expectEqualStrings("extrapack02", direct.pack_id.slice());
+    _ = direct.course_board.insert(.{
+        .name = PlayerName.fromSlice("MAX"),
+        .strokes = 6,
+        .par = 7,
+        .seq = 99,
+    });
+    try testing.expect(store.findPack("extra|pack\n02") != null);
+    try testing.expect(store.findPack("extrapack02") != null);
+
+    var alloc_writer: std.Io.Writer.Allocating = .init(alloc);
+    defer alloc_writer.deinit();
+    try store.serialize(&alloc_writer.writer);
+
+    var reloaded = try LeaderboardStore.deserialize(alloc, alloc_writer.written());
+    defer reloaded.deinit(alloc);
+
+    const b1 = reloaded.findPack("bad|pack\nid\r 01").?;
+    try testing.expectEqual(@as(usize, 1), b1.course_board.count);
+    try testing.expectEqualStrings("ZOE", b1.course_board.slice()[0].name.slice());
+    try testing.expectEqual(@as(u32, 7), b1.course_board.slice()[0].strokes);
+    try testing.expectEqual(@as(u32, 2), b1.stage_boards[0].slice()[0].strokes);
+
+    const b2 = reloaded.findPack("extrapack02").?;
+    try testing.expectEqual(@as(usize, 1), b2.course_board.count);
+    try testing.expectEqualStrings("MAX", b2.course_board.slice()[0].name.slice());
+    try testing.expectEqual(@as(u32, 6), b2.course_board.slice()[0].strokes);
 }

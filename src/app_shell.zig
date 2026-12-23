@@ -88,11 +88,68 @@ pub const AppState = struct {
     /// Signals the platform shell to persist `display` + `bindings` to `gravity_sniper_settings.txt`.
     settings_dirty: bool = false,
 
+    catalog: gravity_sniper.CourseCatalog = .empty,
+    selected_pack_index: usize = 0,
     leaderboard: leaderboard_mod.LeaderboardStore = leaderboard_mod.LeaderboardStore.init(),
     leaderboard_tab: u32 = 0,
     leaderboard_dirty: bool = false,
     player_name_buf: [leaderboard_mod.MAX_NAME_LEN]u8 = initDefaultName(),
     player_name_len: usize = 3,
+
+    pub fn deinit(self: *AppState, allocator: std.mem.Allocator) void {
+        self.catalog.deinit(allocator);
+        self.leaderboard.deinit(allocator);
+    }
+
+    pub fn activePack(self: *const AppState) ?*const gravity_sniper.CoursePack {
+        if (self.catalog.isEmpty()) return null;
+        const idx = @min(self.selected_pack_index, self.catalog.len() - 1);
+        return self.catalog.get(idx);
+    }
+
+    /// Selects pack `index` (clamped) and synchronizes it into `game`.
+    pub fn selectPack(self: *AppState, index: usize, game: *Game) !void {
+        if (self.catalog.isEmpty()) {
+            self.selected_pack_index = 0;
+            self.leaderboard_tab = 0;
+            try game.clearCoursePack();
+            return;
+        }
+        const clamped = @min(index, self.catalog.len() - 1);
+        self.selected_pack_index = clamped;
+        self.leaderboard_tab = 0;
+        if (self.catalog.get(clamped)) |pack| {
+            try game.setCoursePack(pack);
+        }
+    }
+
+    /// Steps across loaded packs cyclically by `delta` and synchronizes into `game`.
+    pub fn stepPack(self: *AppState, delta: i32, game: *Game) !void {
+        if (self.catalog.len() <= 1 or delta == 0) return;
+        const n: i64 = @intCast(self.catalog.len());
+        const cur: i64 = @intCast(@min(self.selected_pack_index, self.catalog.len() - 1));
+        const next: usize = @intCast(@mod(cur + delta, n));
+        try self.selectPack(next, game);
+    }
+
+    /// Replaces the loaded `CourseCatalog` (taking ownership), preserving the previously
+    /// selected pack by `pack_id` when still present, and syncs `game`.
+    pub fn replaceCatalog(
+        self: *AppState,
+        allocator: std.mem.Allocator,
+        new_catalog: gravity_sniper.CourseCatalog,
+        game: *Game,
+    ) !void {
+        const prev_id: gravity_sniper.types.PackId = if (self.activePack()) |p| p.id else .empty;
+        self.catalog.deinit(allocator);
+        self.catalog = new_catalog;
+
+        const target_idx: usize = if (!prev_id.isEmpty())
+            self.catalog.findById(prev_id.slice()) orelse 0
+        else
+            0;
+        try self.selectPack(target_idx, game);
+    }
 
     pub fn syncDisplayDraft(self: *AppState) void {
         self.display_draft = self.display;
@@ -108,6 +165,8 @@ pub const AppState = struct {
         return .{
             .snapshot = ctx.snapshot,
             .bindings = ctx.bindings,
+            .packs = self.catalog.slice(),
+            .selected_pack_index = self.selected_pack_index,
             .leaderboard = &self.leaderboard,
             .leaderboard_tab = self.leaderboard_tab,
             .player_name = self.playerName(),
@@ -180,21 +239,24 @@ pub const AppState = struct {
 
 /// Dispatches a slice of typed `UiEvent`s against `AppState` and `Game`.
 /// Shared by both interactive play (`main.zig`) and `--debug-io` (`debug_io.zig`).
-pub fn handleUiEvents(app: *AppState, game: *Game, events: []const ui_shell.UiEvent) !void {
+pub fn handleUiEvents(allocator: std.mem.Allocator, app: *AppState, game: *Game, events: []const ui_shell.UiEvent) !void {
     for (events) |ev| {
-        try handleUiEvent(app, game, ev);
+        try handleUiEvent(allocator, app, game, ev);
     }
 }
 
 /// Dispatches a single typed `UiEvent` against `AppState` and `Game`.
-pub fn handleUiEvent(app: *AppState, game: *Game, ev: ui_shell.UiEvent) !void {
+pub fn handleUiEvent(allocator: std.mem.Allocator, app: *AppState, game: *Game, ev: ui_shell.UiEvent) !void {
     switch (ev) {
+        .step_pack => |delta| try app.stepPack(delta, game),
+        .select_pack => |idx| try app.selectPack(idx, game),
         .start_course => try game.startCourse(),
         .open_practice_select => game.openPracticeSelect(),
         .start_practice => |hole_idx| try game.startPractice(hole_idx),
         .open_leaderboard => game.openLeaderboard(),
         .select_leaderboard_tab => |tab| {
-            app.leaderboard_tab = @min(tab, @as(u32, gravity_sniper.types.COURSE_HOLE_COUNT));
+            const max_tab: u32 = if (app.activePack()) |p| p.holeCount() else 0;
+            app.leaderboard_tab = @min(tab, max_tab);
         },
         .restart_course => try game.restartCourse(),
         .replay_hole => _ = try game.replayHole(),
@@ -275,9 +337,18 @@ pub fn handleUiEvent(app: *AppState, game: *Game, ev: ui_shell.UiEvent) !void {
         .submit_course_score => {
             const rs = game.runState();
             if (rs.phase == .course_complete and rs.play_mode == .course and !rs.score_submitted) {
-                _ = app.leaderboard.recordCourseRun(.course, app.playerName(), rs.hole_strokes);
-                game.markScoreSubmitted();
-                app.leaderboard_dirty = true;
+                const pack = game.activePack();
+                if (!pack.isEmpty()) {
+                    _ = try app.leaderboard.recordCourseRun(
+                        allocator,
+                        pack,
+                        .course,
+                        app.playerName(),
+                        rs.hole_strokes[0..pack.holeCount()],
+                    );
+                    game.markScoreSubmitted();
+                    app.leaderboard_dirty = true;
+                }
             }
         },
         .return_to_title => {
@@ -573,12 +644,18 @@ test "logFn captures scoped .sim logs during capture window and restores default
     try testing.expect(!isDebugIoLogMode());
 }
 
-test "handleUiEvents shares unified dispatch across Cosmic Golf modes and toggles" {
+test "handleUiEvents shares unified dispatch across Cosmic Golf modes, pack switching, and toggles" {
+    const fixtures = gravity_sniper.test_fixtures;
     var app: AppState = .{};
+    defer app.deinit(testing.allocator);
     var game = try Game.init(testing.allocator, .{});
     defer game.deinit();
 
-    try handleUiEvents(&app, &game, &.{
+    try app.catalog.addPack(testing.allocator, try fixtures.createTestPack(testing.allocator));
+    try app.catalog.addPack(testing.allocator, try fixtures.createMiniPack(testing.allocator, "mini_3", "Mini 3", 2));
+    try app.selectPack(0, &game);
+
+    try handleUiEvents(testing.allocator, &app, &game, &.{
         .toggle_perf,
         .{ .start_practice = 5 },
     });
@@ -588,8 +665,10 @@ test "handleUiEvents shares unified dispatch across Cosmic Golf modes and toggle
     try testing.expectEqual(@as(u32, 5), game.runState().hole_index);
     try testing.expectEqual(gravity_sniper.types.RunPhase.playing, game.runState().phase);
 
-    try handleUiEvents(&app, &game, &.{.start_course});
+    try handleUiEvents(testing.allocator, &app, &game, &.{ .{ .step_pack = 1 }, .start_course });
+    try testing.expectEqual(@as(usize, 1), app.selected_pack_index);
     try testing.expectEqual(gravity_sniper.types.PlayMode.course, game.runState().play_mode);
+    try testing.expectEqual(@as(u32, 3), game.runState().hole_count);
     try testing.expectEqual(@as(u32, 1), game.runState().hole_index);
 }
 
@@ -599,7 +678,7 @@ test "handleUiEvents handles immediate UI scale / render res and Apply -> Keep /
     defer game.deinit();
 
     // 1. Open Settings -> immediate UI scale & render scale update + persist flag, no confirm modal.
-    try handleUiEvents(&app, &game, &.{
+    try handleUiEvents(testing.allocator, &app, &game, &.{
         .open_settings,
         .{ .set_ui_scale = .p150 },
         .{ .set_render_scale = .p150 },
@@ -612,7 +691,7 @@ test "handleUiEvents handles immediate UI scale / render res and Apply -> Keep /
     app.settings_dirty = false;
 
     // 2. Stage Window Mode + Resolution -> Apply -> Revert restores prior mode & resolution.
-    try handleUiEvents(&app, &game, &.{
+    try handleUiEvents(testing.allocator, &app, &game, &.{
         .{ .set_draft_window_mode = .fullscreen },
         .{ .set_draft_resolution = .{ .width = 1920, .height = 1080 } },
         .apply_display_mode,
@@ -623,7 +702,7 @@ test "handleUiEvents handles immediate UI scale / render res and Apply -> Keep /
     try testing.expectEqual(ui_display.WindowMode.fullscreen, app.display.window_mode);
     app.display_apply_requested = false;
 
-    try handleUiEvent(&app, &game, .revert_display_mode);
+    try handleUiEvent(testing.allocator, &app, &game, .revert_display_mode);
     try testing.expect(app.display_confirm == null);
     try testing.expect(app.display_apply_requested);
     try testing.expectEqual(ui_display.WindowMode.windowed, app.display.window_mode);
@@ -631,7 +710,7 @@ test "handleUiEvents handles immediate UI scale / render res and Apply -> Keep /
     app.display_apply_requested = false;
 
     // 3. Stage Borderless -> Apply -> 10s timeout auto-reverts cleanly.
-    try handleUiEvents(&app, &game, &.{
+    try handleUiEvents(testing.allocator, &app, &game, &.{
         .{ .set_draft_window_mode = .borderless },
         .apply_display_mode,
     });
@@ -643,7 +722,7 @@ test "handleUiEvents handles immediate UI scale / render res and Apply -> Keep /
 
     // 4. Stage 1600x900 Windowed -> Apply -> Keep commits & marks settings_dirty.
     app.display_apply_requested = false;
-    try handleUiEvents(&app, &game, &.{
+    try handleUiEvents(testing.allocator, &app, &game, &.{
         .{ .set_draft_resolution = .{ .width = 1600, .height = 900 } },
         .apply_display_mode,
         .confirm_display_mode,
@@ -713,7 +792,7 @@ test "handleUiEvents applies audio volume and mute changes immediately with sett
     var game = try Game.init(testing.allocator, .{});
     defer game.deinit();
 
-    try handleUiEvents(&app, &game, &.{
+    try handleUiEvents(testing.allocator, &app, &game, &.{
         .open_settings,
         .{ .select_settings_tab = .audio },
         .{ .set_audio_volume = .{ .channel = .master, .percent = 60 } },

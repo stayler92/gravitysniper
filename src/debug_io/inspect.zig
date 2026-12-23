@@ -17,6 +17,12 @@ pub fn writeSnapshotJson(session: anytype, jw: *std.json.Stringify) !void {
     try jw.write(@tagName(s.phase));
     try jw.objectField("play_mode");
     try jw.write(@tagName(s.play_mode));
+    try jw.objectField("pack_id");
+    try jw.write(s.packIdSlice());
+    try jw.objectField("pack_name");
+    try jw.write(s.packNameSlice());
+    try jw.objectField("hole_count");
+    try jw.write(s.hole_count);
     try jw.objectField("hole_index");
     try jw.write(s.hole_index);
     try jw.objectField("hole_name");

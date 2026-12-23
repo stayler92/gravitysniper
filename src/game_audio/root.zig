@@ -15,6 +15,9 @@ pub const TronMusicSynth = sound_bank.TronMusicSynth;
 pub const MusicSynthPair = sound_bank.MusicSynthPair;
 pub const ProceduralSoundBank = sound_bank.ProceduralSoundBank;
 
+pub const MusicTrackPaths = director.MusicTrackPaths;
+pub const ActiveStreamSource = director.ActiveStreamSource;
+pub const InitOptions = director.InitOptions;
 pub const AudioFrameInput = director.AudioFrameInput;
 pub const GameAudio = director.GameAudio;
 

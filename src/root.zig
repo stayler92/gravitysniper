@@ -1,5 +1,6 @@
 //! Public module surface for `gravity_sniper` (strictly headless, `zecs`-only).
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const log = @import("sim/log.zig");
 pub const types = @import("sim/types.zig");
@@ -14,12 +15,17 @@ pub const systems = @import("sim/systems.zig");
 pub const schedules = @import("sim/schedules.zig");
 pub const game = @import("sim/game.zig");
 
+/// Headless-testing-only fixture set — strictly excluded from non-test builds.
+pub const test_fixtures = if (builtin.is_test) @import("sim/test_fixtures.zig") else struct {};
+
 pub const Game = game.Game;
 pub const SniperPose = game.SniperPose;
 pub const GameWorld = world.GameWorld;
 pub const SimSchedule = schedules.SimSchedule;
 pub const RenderSchedule = schedules.RenderSchedule;
 pub const RenderSnapshot = snapshot.RenderSnapshot;
+pub const CoursePack = course.CoursePack;
+pub const CourseCatalog = course.CourseCatalog;
 pub const LeaderboardStore = leaderboard.LeaderboardStore;
 
 test {
@@ -28,6 +34,7 @@ test {
     _ = types;
     _ = physics;
     _ = course;
+    _ = test_fixtures;
     _ = level_adapter;
     _ = leaderboard;
     _ = game;

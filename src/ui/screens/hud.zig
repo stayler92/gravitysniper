@@ -63,8 +63,9 @@ fn buildTopBar(ui: *UiShell, view: UiView) void {
     defer clay.close();
 
     const mode_col = if (snap.play_mode == .course) colors.accent_cyan else colors.accent_gold;
+    const total_holes = @max(snap.hole_count, 1);
     widgets.statBadge("MODE", snap.play_mode.label(), mode_col);
-    widgets.statBadge("HOLE", ui.fmt("{d}/{d}", .{ snap.hole_index, types.COURSE_HOLE_COUNT }), colors.accent_cyan);
+    widgets.statBadge("HOLE", ui.fmt("{d}/{d}", .{ snap.hole_index, total_holes }), colors.accent_cyan);
     widgets.statBadge("PAR", ui.fmt("{d}", .{snap.hole_par}), colors.accent_green);
     widgets.statBadge("STROKES", ui.fmt("{d}", .{snap.strokes_this_hole}), colors.text_primary);
 

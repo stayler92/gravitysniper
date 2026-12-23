@@ -36,6 +36,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
 
     const solver_label: []const u8 = switch (view.solver_summary) {
         .unchecked => "SOLVER: --",
+        .solving => ui.fmt("SOLVING {d}%...", .{view.solver_progress_pct}),
         .solvable_fresh => "SOLVABLE",
         .solvable_stale => "SOLVABLE (stale)",
         .unsolvable_fresh => "UNSOLVABLE",
@@ -43,6 +44,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     };
     const solver_col = switch (view.solver_summary) {
         .unchecked => colors.text_muted,
+        .solving => colors.accent_cyan,
         .solvable_fresh => colors.accent_green,
         .solvable_stale => colors.accent_gold,
         .unsolvable_fresh, .unsolvable_stale => colors.accent_coral,

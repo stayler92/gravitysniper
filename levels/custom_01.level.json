@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "custom_01",
+  "name": "Custom Hole",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 1
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 360.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "black_hole",
+      "pos": { "x": 600.0, "y": 320.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 24.0 },
+      "props": {
+        "mass": 2400.0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "target",
+      "pos": { "x": 1040.0, "y": 340.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 28.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

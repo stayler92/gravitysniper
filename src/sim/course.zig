@@ -1,338 +1,165 @@
-//! Predetermined 10-level shipped Cosmic Golf course catalog.
+//! Data-driven course pack model (`CoursePack`, `CourseCatalog`) and deterministic
+//! hole solvability search (`findWinningShot`).
 //!
-//! Each hole specifies a fixed left-boundary tee (`tee_y`), Par benchmark, static or
-//! moving goal, and curated combinations of all six obstacle types (Black Holes,
-//! Reflectors, White Holes, Accelerators, Decelerators, and Wormholes).
+//! Strictly headless and I/O-free: platform storage loads `.pack.json` + `.level.json`
+//! files into `CourseCatalog`, and `Game` plays any loaded pack with variable hole count
+//! up to `types.MAX_COURSE_HOLES`.
 const std = @import("std");
 const types = @import("types.zig");
 const physics = @import("physics.zig");
 
 const HoleSpec = types.HoleSpec;
-const WellSpec = types.WellSpec;
-const ReflectorSpec = types.ReflectorSpec;
-const SpeedZoneSpec = types.SpeedZoneSpec;
-const WormholePairSpec = types.WormholePairSpec;
-const BlockSpec = types.BlockSpec;
-const TargetSpec = types.TargetSpec;
 
-fn makeHole(cfg: struct {
-    hole_index: u32,
-    name: []const u8,
-    par: u32,
-    tee_y: f32,
-    wells: []const WellSpec = &.{},
-    reflectors: []const ReflectorSpec = &.{},
-    speed_zones: []const SpeedZoneSpec = &.{},
-    wormholes: []const WormholePairSpec = &.{},
-    blocks: []const BlockSpec = &.{},
-    targets: []const TargetSpec = &.{},
-}) HoleSpec {
-    var spec: HoleSpec = .{
-        .hole_index = cfg.hole_index,
-        .name = types.HoleName.fromSlice(cfg.name),
-        .par = cfg.par,
-        .tee_y = std.math.clamp(cfg.tee_y, types.SNIPER_MIN_Y, types.SNIPER_MAX_Y),
-    };
-    for (cfg.wells) |w| {
-        spec.wells[spec.well_count] = w;
-        spec.well_count += 1;
-    }
-    for (cfg.reflectors) |r| {
-        spec.reflectors[spec.reflector_count] = r;
-        spec.reflector_count += 1;
-    }
-    for (cfg.speed_zones) |z| {
-        spec.speed_zones[spec.speed_zone_count] = z;
-        spec.speed_zone_count += 1;
-    }
-    for (cfg.wormholes) |wh| {
-        spec.wormholes[spec.wormhole_count] = wh;
-        spec.wormhole_count += 1;
-    }
-    for (cfg.blocks) |b| {
-        spec.blocks[spec.block_count] = b;
-        spec.block_count += 1;
-    }
-    for (cfg.targets) |t| {
-        spec.targets[spec.target_count] = t;
-        spec.target_count += 1;
-    }
-    return spec;
+/// Returns `true` when pack `(a_chapter, a_id)` sorts before `(b_chapter, b_id)`:
+/// non-zero `chapter` before `0`, then ascending `chapter`, then lexicographic `id`.
+pub fn comparePackOrder(a_chapter: u32, a_id: []const u8, b_chapter: u32, b_id: []const u8) bool {
+    const a_has = a_chapter > 0;
+    const b_has = b_chapter > 0;
+    if (a_has != b_has) return a_has;
+    if (a_chapter != b_chapter) return a_chapter < b_chapter;
+    return std.mem.order(u8, a_id, b_id) == .lt;
 }
 
-/// The 10 predetermined Cosmic Golf levels shipped with the game (Course Par = 30).
-pub const COURSE_HOLES: [types.COURSE_HOLE_COUNT]HoleSpec = .{
-    // Hole 1 (Par 2): Single Black Hole — learn gravity curve & power-scaled straight ray.
-    makeHole(.{
-        .hole_index = 1,
-        .name = "First Pull",
-        .par = 2,
-        .tee_y = 440.0,
-        .wells = &.{
-            .{ .core_radius = 24.0, .mass = 2400.0, .motion = .{ .static = .{ .x = 580.0, .y = 290.0 } } },
-        },
-        .targets = &.{
-            .{ .radius = 28.0, .motion = .{ .static = .{ .x = 1020.0, .y = 400.0 } } },
-        },
-    }),
+/// Immutable gameplay course pack holding an ordered sequence of holes (`0..MAX_COURSE_HOLES`).
+pub const CoursePack = struct {
+    id: types.PackId = types.PackId.empty,
+    name: types.PackName = types.PackName.fromSlice("No Pack Loaded"),
+    chapter: u32 = 0,
+    holes: []HoleSpec = &.{},
 
-    // Hole 2 (Par 2): Black Hole + Moving Goal — release timing meets gravity bend.
-    makeHole(.{
-        .hole_index = 2,
-        .name = "Orbital Cadence",
-        .par = 2,
-        .tee_y = 360.0,
-        .wells = &.{
-            .{ .core_radius = 22.0, .mass = 2200.0, .motion = .{ .static = .{ .x = 560.0, .y = 230.0 } } },
-        },
-        .targets = &.{
-            .{
-                .radius = 28.0,
-                .motion = .{ .patrol = .{
-                    .origin = .{ .x = 1020.0, .y = 360.0 },
-                    .delta = .{ .x = 0.0, .y = 120.0 },
-                    .freq_hz = 0.22,
-                    .phase = 0.0,
-                } },
-            },
-        },
-    }),
+    pub const empty: CoursePack = .{};
 
-    // Hole 3 (Par 3): Reflector Bank Shot — flat angled mirror over a central barrier.
-    makeHole(.{
-        .hole_index = 3,
-        .name = "Mirror Bank",
-        .par = 3,
-        .tee_y = 500.0,
-        .wells = &.{
-            .{ .core_radius = 20.0, .mass = 1500.0, .motion = .{ .static = .{ .x = 800.0, .y = 340.0 } } },
-        },
-        .reflectors = &.{
-            .{
-                .half_length = 110.0,
-                .angle = 0.20,
-                .thickness = 6.0,
-                .motion = .{ .static = .{ .x = 540.0, .y = 150.0 } },
-            },
-        },
-        .blocks = &.{
-            .{ .half_extents = .{ .x = 16.0, .y = 165.0 }, .max_hp = 0, .motion = .{ .static = .{ .x = 580.0, .y = 505.0 } } },
-        },
-        .targets = &.{
-            .{ .radius = 28.0, .motion = .{ .static = .{ .x = 1020.0, .y = 480.0 } } },
-        },
-    }),
+    /// Creates a value-owning `CoursePack` by copying up to `MAX_COURSE_HOLES` specs
+    /// and normalizing 1-based `hole_index` to match pack order.
+    pub fn init(
+        allocator: std.mem.Allocator,
+        id: []const u8,
+        name: []const u8,
+        chapter: u32,
+        holes_in: []const HoleSpec,
+    ) std.mem.Allocator.Error!CoursePack {
+        const count = @min(holes_in.len, types.MAX_COURSE_HOLES);
+        const owned: []HoleSpec = if (count > 0) blk: {
+            const buf = try allocator.alloc(HoleSpec, count);
+            for (holes_in[0..count], 0..) |h, idx| {
+                buf[idx] = h;
+                buf[idx].hole_index = @intCast(idx + 1);
+            }
+            break :blk buf;
+        } else &.{};
 
-    // Hole 4 (Par 3): White Hole Slalom — ride downward repulsive push from an upper White Hole.
-    makeHole(.{
-        .hole_index = 4,
-        .name = "White Crest",
-        .par = 3,
-        .tee_y = 310.0,
-        .wells = &.{
-            .{ .core_radius = 24.0, .mass = -2200.0, .motion = .{ .static = .{ .x = 540.0, .y = 210.0 } } },
-        },
-        .blocks = &.{
-            .{ .half_extents = .{ .x = 16.0, .y = 90.0 }, .max_hp = 0, .motion = .{ .static = .{ .x = 610.0, .y = 580.0 } } },
-        },
-        .targets = &.{
-            .{ .radius = 28.0, .motion = .{ .static = .{ .x = 1020.0, .y = 490.0 } } },
-        },
-    }),
+        return .{
+            .id = types.sanitizePackId(id),
+            .name = types.PackName.fromSlice(name),
+            .chapter = chapter,
+            .holes = owned,
+        };
+    }
 
-    // Hole 5 (Par 3): Black + White S-Curve — thread between pull and push.
-    makeHole(.{
-        .hole_index = 5,
-        .name = "Binary Slalom",
-        .par = 3,
-        .tee_y = 360.0,
-        .wells = &.{
-            .{ .core_radius = 22.0, .mass = 2400.0, .motion = .{ .static = .{ .x = 470.0, .y = 215.0 } } },
-            .{ .core_radius = 22.0, .mass = -2400.0, .motion = .{ .static = .{ .x = 760.0, .y = 475.0 } } },
-        },
-        .targets = &.{
-            .{ .radius = 28.0, .motion = .{ .static = .{ .x = 1045.0, .y = 250.0 } } },
-        },
-    }),
+    pub fn clone(self: *const CoursePack, allocator: std.mem.Allocator) std.mem.Allocator.Error!CoursePack {
+        if (self.isEmpty() and self.id.isEmpty()) return .empty;
+        return CoursePack.init(allocator, self.id.slice(), self.name.slice(), self.chapter, self.holes);
+    }
 
-    // Hole 6 (Par 3): Accelerator Slingshot — boost zone flattens curve past a deep black hole.
-    makeHole(.{
-        .hole_index = 6,
-        .name = "Afterburner",
-        .par = 3,
-        .tee_y = 520.0,
-        .wells = &.{
-            .{ .core_radius = 26.0, .mass = 3400.0, .motion = .{ .static = .{ .x = 620.0, .y = 290.0 } } },
-        },
-        .speed_zones = &.{
-            .{
-                .kind = .accelerator,
-                .shape = .{ .circle = 95.0 },
-                .rate = 2.2,
-                .motion = .{ .static = .{ .x = 330.0, .y = 440.0 } },
-            },
-        },
-        .targets = &.{
-            .{ .radius = 28.0, .motion = .{ .static = .{ .x = 1055.0, .y = 270.0 } } },
-        },
-    }),
+    pub fn deinit(self: *CoursePack, allocator: std.mem.Allocator) void {
+        if (self.holes.len > 0) {
+            allocator.free(self.holes);
+        }
+        self.* = .empty;
+    }
 
-    // Hole 7 (Par 3): Decelerator Hook — drag nebula slows shot so black hole hooks it tightly.
-    makeHole(.{
-        .hole_index = 7,
-        .name = "Nebula Hook",
-        .par = 3,
-        .tee_y = 185.0,
-        .wells = &.{
-            .{ .core_radius = 24.0, .mass = 2600.0, .motion = .{ .static = .{ .x = 660.0, .y = 390.0 } } },
-        },
-        .speed_zones = &.{
-            .{
-                .kind = .decelerator,
-                .shape = .{ .circle = 95.0 },
-                .rate = 2.4,
-                .motion = .{ .static = .{ .x = 420.0, .y = 215.0 } },
-            },
-        },
-        .blocks = &.{
-            .{ .half_extents = .{ .x = 16.0, .y = 95.0 }, .max_hp = 0, .motion = .{ .static = .{ .x = 660.0, .y = 130.0 } } },
-        },
-        .targets = &.{
-            .{ .radius = 30.0, .motion = .{ .static = .{ .x = 975.0, .y = 540.0 } } },
-        },
-    }),
+    pub fn idSlice(self: *const CoursePack) []const u8 {
+        return self.id.slice();
+    }
 
-    // Hole 8 (Par 3): Wormhole Shortcut — warp across a full-height dividing wall.
-    makeHole(.{
-        .hole_index = 8,
-        .name = "Event Warp",
-        .par = 3,
-        .tee_y = 480.0,
-        .wells = &.{
-            .{ .core_radius = 20.0, .mass = 1800.0, .motion = .{ .static = .{ .x = 410.0, .y = 440.0 } } },
-            .{ .core_radius = 20.0, .mass = -1700.0, .motion = .{ .static = .{ .x = 890.0, .y = 220.0 } } },
-        },
-        .wormholes = &.{
-            .{
-                .pair_id = 0,
-                .radius = 30.0,
-                .motion_a = .{ .static = .{ .x = 400.0, .y = 215.0 } },
-                .motion_b = .{ .static = .{ .x = 760.0, .y = 515.0 } },
-            },
-        },
-        .blocks = &.{
-            .{ .half_extents = .{ .x = 16.0, .y = 355.0 }, .max_hp = 0, .motion = .{ .static = .{ .x = 610.0, .y = 360.0 } } },
-        },
-        .targets = &.{
-            .{ .radius = 30.0, .motion = .{ .static = .{ .x = 1045.0, .y = 360.0 } } },
-        },
-    }),
+    pub fn nameSlice(self: *const CoursePack) []const u8 {
+        return self.name.slice();
+    }
 
-    // Hole 9 (Par 4): Combo puzzle — Reflector + Wormhole + Wells + Orbiting Goal.
-    makeHole(.{
-        .hole_index = 9,
-        .name = "Ricochet Rift",
-        .par = 4,
-        .tee_y = 220.0,
-        .wells = &.{
-            .{ .core_radius = 20.0, .mass = 1900.0, .motion = .{ .static = .{ .x = 520.0, .y = 250.0 } } },
-            .{ .core_radius = 20.0, .mass = -1800.0, .motion = .{ .static = .{ .x = 810.0, .y = 500.0 } } },
-        },
-        .reflectors = &.{
-            .{
-                .half_length = 100.0,
-                .angle = -0.32,
-                .thickness = 6.0,
-                .motion = .{ .static = .{ .x = 430.0, .y = 560.0 } },
-            },
-        },
-        .wormholes = &.{
-            .{
-                .pair_id = 0,
-                .radius = 26.0,
-                .motion_a = .{ .static = .{ .x = 635.0, .y = 435.0 } },
-                .motion_b = .{ .static = .{ .x = 745.0, .y = 185.0 } },
-            },
-        },
-        .targets = &.{
-            .{
-                .radius = 28.0,
-                .motion = .{ .orbit = .{
-                    .center = .{ .x = 1005.0, .y = 345.0 },
-                    .radius = 65.0,
-                    .angular_vel = 0.80,
-                    .phase = 0.0,
-                } },
-            },
-        },
-    }),
+    pub fn holeSlice(self: *const CoursePack) []const HoleSpec {
+        return self.holes;
+    }
 
-    // Hole 10 (Par 4): Grand Finale — all 6 obstacle types + patrolling moving goal.
-    makeHole(.{
-        .hole_index = 10,
-        .name = "Cosmic Finale",
-        .par = 4,
-        .tee_y = 380.0,
-        .wells = &.{
-            .{ .core_radius = 22.0, .mass = 2400.0, .motion = .{ .static = .{ .x = 520.0, .y = 235.0 } } },
-            .{ .core_radius = 22.0, .mass = -2100.0, .motion = .{ .static = .{ .x = 520.0, .y = 515.0 } } },
-        },
-        .reflectors = &.{
-            .{
-                .half_length = 90.0,
-                .angle = 0.24,
-                .thickness = 6.0,
-                .motion = .{ .static = .{ .x = 755.0, .y = 140.0 } },
-            },
-        },
-        .speed_zones = &.{
-            .{
-                .kind = .accelerator,
-                .shape = .{ .circle = 72.0 },
-                .rate = 1.8,
-                .motion = .{ .static = .{ .x = 290.0, .y = 290.0 } },
-            },
-            .{
-                .kind = .decelerator,
-                .shape = .{ .circle = 80.0 },
-                .rate = 1.9,
-                .motion = .{ .static = .{ .x = 795.0, .y = 485.0 } },
-            },
-        },
-        .wormholes = &.{
-            .{
-                .pair_id = 0,
-                .radius = 26.0,
-                .motion_a = .{ .static = .{ .x = 670.0, .y = 355.0 } },
-                .motion_b = .{ .static = .{ .x = 895.0, .y = 225.0 } },
-            },
-        },
-        .targets = &.{
-            .{
-                .radius = 28.0,
-                .motion = .{ .patrol = .{
-                    .origin = .{ .x = 1070.0, .y = 360.0 },
-                    .delta = .{ .x = 0.0, .y = 110.0 },
-                    .freq_hz = 0.20,
-                    .phase = 0.0,
-                } },
-            },
-        },
-    }),
+    pub fn holeCount(self: *const CoursePack) u32 {
+        return @intCast(self.holes.len);
+    }
+
+    pub fn isEmpty(self: *const CoursePack) bool {
+        return self.holes.len == 0;
+    }
+
+    /// Returns the 1-based hole specification clamped to `[1, holeCount()]`, or `null` if empty.
+    pub fn holeByIndex(self: *const CoursePack, hole_index: u32) ?HoleSpec {
+        if (self.holes.len == 0) return null;
+        const clamped = std.math.clamp(hole_index, 1, self.holeCount());
+        return self.holes[clamped - 1];
+    }
+
+    /// Returns total Par across all holes in this pack.
+    pub fn totalPar(self: *const CoursePack) u32 {
+        var sum: u32 = 0;
+        for (self.holes) |h| sum += h.par;
+        return sum;
+    }
 };
 
-/// Returns the 1-based hole specification clamped to `[1, COURSE_HOLE_COUNT]`.
-pub fn holeByIndex(hole_index: u32) HoleSpec {
-    const clamped = std.math.clamp(hole_index, 1, @as(u32, types.COURSE_HOLE_COUNT));
-    return COURSE_HOLES[clamped - 1];
-}
+/// Ordered catalog of playable `CoursePack`s owned by the application shell.
+pub const CourseCatalog = struct {
+    packs: std.ArrayListUnmanaged(CoursePack) = .empty,
 
-/// Returns total Par across all 10 shipped holes.
-pub fn totalCoursePar() u32 {
-    var sum: u32 = 0;
-    for (COURSE_HOLES) |h| sum += h.par;
-    return sum;
-}
+    pub const empty: CourseCatalog = .{};
+
+    pub fn deinit(self: *CourseCatalog, allocator: std.mem.Allocator) void {
+        self.clear(allocator);
+        self.packs.deinit(allocator);
+        self.* = .empty;
+    }
+
+    pub fn clear(self: *CourseCatalog, allocator: std.mem.Allocator) void {
+        for (self.packs.items) |*p| p.deinit(allocator);
+        self.packs.clearRetainingCapacity();
+    }
+
+    /// Transfers ownership of `pack` into the catalog.
+    pub fn addPack(self: *CourseCatalog, allocator: std.mem.Allocator, pack: CoursePack) std.mem.Allocator.Error!void {
+        try self.packs.append(allocator, pack);
+    }
+
+    pub fn slice(self: *const CourseCatalog) []const CoursePack {
+        return self.packs.items;
+    }
+
+    pub fn len(self: *const CourseCatalog) usize {
+        return self.packs.items.len;
+    }
+
+    pub fn isEmpty(self: *const CourseCatalog) bool {
+        return self.packs.items.len == 0;
+    }
+
+    pub fn get(self: *const CourseCatalog, index: usize) ?*const CoursePack {
+        if (index >= self.packs.items.len) return null;
+        return &self.packs.items[index];
+    }
+
+    pub fn findById(self: *const CourseCatalog, id: []const u8) ?usize {
+        for (self.packs.items, 0..) |*p, idx| {
+            if (p.id.eqlSlice(id)) return idx;
+        }
+        return null;
+    }
+
+    /// Deterministically orders packs by ascending non-zero `chapter`, then unnumbered packs,
+    /// breaking ties lexicographically by `id`.
+    pub fn sortByChapter(self: *CourseCatalog) void {
+        const Less = struct {
+            fn lessThan(_: void, a: CoursePack, b: CoursePack) bool {
+                return comparePackOrder(a.chapter, a.idSlice(), b.chapter, b.idSlice());
+            }
+        };
+        std.mem.sort(CoursePack, self.packs.items, {}, Less.lessThan);
+    }
+};
 
 /// Result of a deterministic solvability search on a hole.
 pub const WinningShot = struct {
@@ -343,12 +170,24 @@ pub const WinningShot = struct {
     warps: u32,
 };
 
+/// Total candidate shots evaluated by `findWinningShot` in the worst case.
+pub const SHOT_SEARCH_TOTAL_CANDIDATES: u32 = 4 * 11 * 73;
+
+/// Optional cooperative cancellation and progress hooks for running `findWinningShot`
+/// asynchronously on a background worker thread without coupling `src/sim/` to threading.
+pub const ShotSearchControl = struct {
+    cancel: ?*const std.atomic.Value(bool) = null,
+    evaluated: ?*std.atomic.Value(u32) = null,
+};
+
 /// Options controlling deterministic solvability search on a hole.
 pub const ShotSearchOpts = struct {
     gravity: types.GravityParams = types.GravityParams.defaults,
+    control: ShotSearchControl = .{},
 };
 
 /// Searches for a deterministic winning shot on `hole` using the shared physics kernel.
+/// Returns `null` if no winning shot is found or if `opts.control.cancel` is set.
 pub fn findWinningShot(hole: *const HoleSpec, opts: ShotSearchOpts) ?WinningShot {
     var bufs: physics.FieldBuffers = .{};
     const field = physics.packHoleBodies(hole, opts.gravity, &bufs);
@@ -357,17 +196,25 @@ pub fn findWinningShot(hole: *const HoleSpec, opts: ShotSearchOpts) ?WinningShot
     const angle_steps: usize = 73;
     const power_steps: usize = 11;
     const time_samples = [_]f32{ 0.0, 0.8, 1.6, 2.4 };
+    var evaluated_count: u32 = 0;
 
     for (time_samples) |st| {
         for (0..power_steps) |pi| {
             const power = 0.15 + (@as(f32, @floatFromInt(pi)) / @as(f32, @floatFromInt(power_steps - 1))) * 0.85;
             const speed = types.launchSpeedFromPower(power);
             for (0..angle_steps) |ai| {
+                if (opts.control.cancel) |cancel_flag| {
+                    if (cancel_flag.load(.acquire)) return null;
+                }
                 const frac = @as(f32, @floatFromInt(ai)) / @as(f32, @floatFromInt(angle_steps - 1));
                 const angle = types.AIM_MIN_ANGLE + frac * (types.AIM_MAX_ANGLE - types.AIM_MIN_ANGLE);
                 const start_pos = physics.muzzlePosition(sniper_pos, angle);
                 const start_vel = types.Vec2.fromAngle(angle, speed);
                 const res = physics.simulateShot(start_pos, start_vel, st, field, .{});
+                evaluated_count += 1;
+                if (opts.control.evaluated) |progress_counter| {
+                    progress_counter.store(evaluated_count, .monotonic);
+                }
                 if (res.outcome == .hit_target) {
                     return .{
                         .angle = angle,
@@ -389,64 +236,57 @@ pub fn findWinningShot(hole: *const HoleSpec, opts: ShotSearchOpts) ?WinningShot
 
 const testing = std.testing;
 
-test "COURSE_HOLES - all 10 shipped levels satisfy bounds, obstacle coverage, and deterministic solvability" {
-    try testing.expectEqual(@as(usize, 10), COURSE_HOLES.len);
-    try testing.expectEqual(@as(u32, 30), totalCoursePar());
+test "CoursePack & CourseCatalog handle variable hole counts and chapter ordering" {
+    const fixtures = @import("test_fixtures.zig");
+    const alloc = testing.allocator;
 
-    var saw_black_hole = false;
-    var saw_white_hole = false;
-    var saw_reflector = false;
-    var saw_accelerator = false;
-    var saw_decelerator = false;
-    var saw_wormhole = false;
-    var saw_moving_goal = false;
+    var catalog: CourseCatalog = .empty;
+    defer catalog.deinit(alloc);
 
-    for (COURSE_HOLES, 0..) |hole, idx| {
-        try testing.expectEqual(@as(u32, @intCast(idx + 1)), hole.hole_index);
-        try testing.expect(hole.par >= 1);
-        try testing.expect(hole.tee_y >= types.SNIPER_MIN_Y and hole.tee_y <= types.SNIPER_MAX_Y);
-        try testing.expect(hole.target_count >= 1);
+    try catalog.addPack(alloc, try fixtures.createMiniPack(alloc, "02_white_hole", "Chapter 2: White Hole", 2));
+    try catalog.addPack(alloc, try fixtures.createMiniPack(alloc, "bonus_pack", "Bonus Pack", 0));
+    try catalog.addPack(alloc, try fixtures.createTestPack(alloc)); // chapter 1
 
-        for (hole.wellSlice()) |w| {
-            const p = w.motion.anchorCenter();
-            try testing.expect(p.x > types.SNIPER_RAIL_X + 60.0 and p.x < types.WORLD_WIDTH - 20.0);
-            try testing.expect(p.y > 20.0 and p.y < types.WORLD_HEIGHT - 20.0);
-            if (w.mass > 0.0) saw_black_hole = true;
-            if (w.mass < 0.0) saw_white_hole = true;
-        }
-        if (hole.reflector_count > 0) saw_reflector = true;
-        for (hole.speedZoneSlice()) |z| {
-            if (z.kind == .accelerator) saw_accelerator = true;
-            if (z.kind == .decelerator) saw_decelerator = true;
-        }
-        if (hole.wormhole_count > 0) saw_wormhole = true;
-        for (hole.targetSlice()) |t| {
-            const p = t.motion.anchorCenter();
-            try testing.expect(p.x > types.SNIPER_RAIL_X + 100.0 and p.x < types.WORLD_WIDTH - 20.0);
-            try testing.expect(p.y > 20.0 and p.y < types.WORLD_HEIGHT - 20.0);
-            if (t.motion.isMoving()) saw_moving_goal = true;
-        }
+    catalog.sortByChapter();
+    try testing.expectEqual(@as(usize, 3), catalog.len());
+    try testing.expectEqualStrings(fixtures.TEST_PACK_ID, catalog.get(0).?.idSlice());
+    try testing.expectEqual(@as(u32, 10), catalog.get(0).?.holeCount());
+    try testing.expectEqual(@as(u32, 30), catalog.get(0).?.totalPar());
 
-        // Every single shipped hole must have a verified deterministic winning shot!
-        const win = findWinningShot(&hole, .{});
-        try testing.expect(win != null);
-    }
+    try testing.expectEqualStrings("02_white_hole", catalog.get(1).?.idSlice());
+    try testing.expectEqual(@as(u32, 3), catalog.get(1).?.holeCount());
+    try testing.expectEqual(@as(u32, 7), catalog.get(1).?.totalPar());
 
-    try testing.expect(saw_black_hole);
-    try testing.expect(saw_white_hole);
-    try testing.expect(saw_reflector);
-    try testing.expect(saw_accelerator);
-    try testing.expect(saw_decelerator);
-    try testing.expect(saw_wormhole);
-    try testing.expect(saw_moving_goal);
+    try testing.expectEqualStrings("bonus_pack", catalog.get(2).?.idSlice());
+    try testing.expectEqual(@as(?usize, 1), catalog.findById("02_white_hole"));
+    try testing.expectEqual(@as(?usize, null), catalog.findById("missing"));
 
-    // Hole 8 specifically separates the arena with a full wall — winning shot must use the wormhole.
-    const hole8 = holeByIndex(8);
-    const win8 = findWinningShot(&hole8, .{}).?;
-    try testing.expect(win8.warps >= 1);
+    // Empty pack returns null safely
+    const empty_pack: CoursePack = .empty;
+    try testing.expect(empty_pack.isEmpty());
+    try testing.expect(empty_pack.holeByIndex(1) == null);
+    try testing.expectEqual(@as(u32, 0), empty_pack.totalPar());
+}
 
-    // Varied gravity config uses the exact same search path and produces a valid winning shot on Hole 1.
-    const hole1 = holeByIndex(1);
-    const win_hyper = findWinningShot(&hole1, .{ .gravity = types.GravityParams.hyper });
-    try testing.expect(win_hyper != null);
+test "findWinningShot honors cooperative cancel flag and reports monotonic evaluation progress" {
+    const fixtures = @import("test_fixtures.zig");
+    const hole1 = fixtures.holeByIndex(1);
+
+    // 1. Pre-canceled search aborts before evaluating any candidate.
+    var cancel = std.atomic.Value(bool).init(true);
+    var evaluated = std.atomic.Value(u32).init(0);
+    const canceled_res = findWinningShot(&hole1, .{
+        .control = .{ .cancel = &cancel, .evaluated = &evaluated },
+    });
+    try testing.expect(canceled_res == null);
+    try testing.expectEqual(@as(u32, 0), evaluated.load(.monotonic));
+
+    // 2. Active search reports positive evaluation count and matches default winning shot.
+    cancel.store(false, .release);
+    const win = findWinningShot(&hole1, .{
+        .control = .{ .cancel = &cancel, .evaluated = &evaluated },
+    });
+    try testing.expect(win != null);
+    const count = evaluated.load(.monotonic);
+    try testing.expect(count > 0 and count <= SHOT_SEARCH_TOTAL_CANDIDATES);
 }

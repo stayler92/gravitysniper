@@ -6,6 +6,7 @@
 //! writes exactly one JSON response object per line to `stdout` (or any `*std.Io.Writer`),
 //! capturing per-command `.sim`/`.zecs` logs into each response's `"logs"` array.
 const std = @import("std");
+const builtin = @import("builtin");
 const assets = @import("assets");
 const ecs = @import("ecs");
 const gravity_sniper = @import("gravity_sniper");
@@ -18,6 +19,7 @@ const debug_json = @import("debug_io/json.zig");
 const game_audio = @import("game_audio/root.zig");
 const game_render = @import("game_render/root.zig");
 const render_raylib = @import("platform/render_raylib.zig");
+const content_storage = @import("platform/content_storage.zig");
 const rl = @import("platform/c.zig").rl;
 const ui_display = @import("ui/display.zig");
 const ui_fonts = @import("ui/fonts.zig");
@@ -188,6 +190,18 @@ pub fn DebugSession(comptime Backend: type) type {
             var game = try Game.init(allocator, .{});
             errdefer game.deinit();
 
+            var app: app_shell.AppState = .{};
+            errdefer app.deinit(allocator);
+
+            if (comptime builtin.is_test) {
+                try app.catalog.addPack(allocator, try gravity_sniper.test_fixtures.createTestPack(allocator));
+                try app.catalog.addPack(allocator, try gravity_sniper.test_fixtures.createMiniPack(allocator, "mini_3", "Mini 3-Hole Pack", 2));
+                try app.selectPack(0, &game);
+            } else {
+                const cat = try content_storage.loadCatalogFromDisk(io, allocator, content_storage.DEFAULT_LEVELS_DIR);
+                try app.replaceCatalog(allocator, cat, &game);
+            }
+
             const audio_backend = try allocator.create(zaudio.NullBackend);
             errdefer allocator.destroy(audio_backend);
             audio_backend.* = zaudio.NullBackend.init(allocator);
@@ -205,7 +219,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 .proc_atlas = proc_atlas,
                 .pipeline = pipeline,
                 .ui = ui,
-                .app = .{},
+                .app = app,
                 .game = game,
                 .vfx_state = game_render.VfxState.init(),
                 .audio_backend = audio_backend,
@@ -227,6 +241,7 @@ pub fn DebugSession(comptime Backend: type) type {
             self.audio.deinit();
             self.audio_backend.deinit();
             self.allocator.destroy(self.audio_backend);
+            self.app.deinit(self.allocator);
             self.game.deinit();
             self.ui.deinit();
             self.pipeline.deinit(&self.backend);
@@ -513,11 +528,11 @@ pub fn DebugSession(comptime Backend: type) type {
             };
             const commands_meta = [_]CommandMeta{
                 .{ .name = "schema", .params = "{}", .fields = &debug_json.schema_fields, .description = "Describe active backend mode, all supported commands, and reflected field/enum types" },
-                .{ .name = "load_stage", .params = "{ hole?, mode?, gravity?, phase? }", .fields = &debug_json.load_stage_fields, .description = "Jump directly to a shipped Cosmic Golf hole (1..10) with optional mode/gravity/phase" },
+                .{ .name = "load_stage", .params = "{ pack?, hole?, mode?, gravity?, phase? }", .fields = &debug_json.load_stage_fields, .description = "Jump directly to a course pack hole with optional pack/mode/gravity/phase" },
                 .{ .name = "set_sniper", .params = "{ aim_rad? | aim_deg?, power? }", .fields = &debug_json.set_sniper_fields, .description = "Clamp and set aim angle / power on the fixed tee and refresh aim ray" },
                 .{ .name = "set_gravity", .params = "{ preset? | gravity_g?, softening_radius?, min_accel?, max_accel?, mass_scale? }", .fields = debug_json.set_gravity_fields, .description = "Update runtime GravityParams for physics testing" },
                 .{ .name = "set_display", .params = "{ width?, height?, window_mode?, render_scale?, ui_scale?, dpi_scale?, render? }", .fields = &debug_json.set_display_fields, .description = "Update display surface size, window mode, internal .scene render scale, and UI scale" },
-                .{ .name = "ui_event", .params = "{ event, hole?, tab?, settings_tab?, action?, gravity?, window_mode?, width?, height?, render_scale?, ui_scale?, audio_channel?, volume?, render? }", .fields = &debug_json.ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
+                .{ .name = "ui_event", .params = "{ event, pack?, pack_delta?, hole?, tab?, settings_tab?, action?, gravity?, window_mode?, width?, height?, render_scale?, ui_scale?, audio_channel?, volume?, render? }", .fields = &debug_json.ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
                 .{ .name = "ui_input", .params = "{ width?, height?, mouse_x?, mouse_y?, mouse_pressed?, mouse_down?, mouse_released?, nav?, render? }", .fields = &debug_json.ui_input_fields, .description = "Inject synthetic pointer/navigation input into UiShell" },
                 .{ .name = "step", .params = "{ ticks?, input?, render? }", .fields = &debug_json.step_fields, .description = "Advance fixed simulation ticks with optional SimInput" },
                 .{ .name = "step_until", .params = "{ outcome?, phase?, projectile_inactive?, max_ticks?, input?, render? }", .fields = &debug_json.step_until_fields, .description = "Step fixed ticks until stop condition or bounded max_ticks" },
@@ -577,6 +592,16 @@ pub fn DebugSession(comptime Backend: type) type {
             else
                 null;
 
+            const maybe_pack = debug_json.optString(arena, root, "pack", &ferr) catch return .{ .err = ferr };
+            if (maybe_pack) |pack_id| {
+                const pack_idx = self.app.catalog.findById(pack_id) orelse return .{ .err = "unknown pack id" };
+                self.app.selectPack(pack_idx, &self.game) catch return .{ .err = "failed to select pack" };
+            }
+
+            if (!self.game.hasActivePack()) {
+                return .{ .err = "no playable pack loaded" };
+            }
+
             const hole_index: u32 = (debug_json.optU32(arena, root, "hole", &ferr) catch return .{ .err = ferr }) orelse 1;
             const mode: types.PlayMode = if (debug_json.optString(arena, root, "mode", &ferr) catch return .{ .err = ferr }) |ms|
                 std.meta.stringToEnum(types.PlayMode, ms) orelse return .{ .err = "invalid mode (expected course|practice)" }
@@ -600,12 +625,16 @@ pub fn DebugSession(comptime Backend: type) type {
 
             if (maybe_phase) |target_phase| {
                 self.game.world.stores.run.getMut().phase = target_phase;
-                self.game.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };
             }
+            self.game.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };
 
             self.vfx_state.update(self.game.renderSnapshot(), 0.0);
             const snap = self.game.renderSnapshot();
 
+            jw.objectField("pack") catch return .{ .err = "write failed" };
+            jw.write(snap.packIdSlice()) catch return .{ .err = "write failed" };
+            jw.objectField("hole_count") catch return .{ .err = "write failed" };
+            jw.write(snap.hole_count) catch return .{ .err = "write failed" };
             jw.objectField("hole") catch return .{ .err = "write failed" };
             jw.write(snap.hole_index) catch return .{ .err = "write failed" };
             jw.objectField("name") catch return .{ .err = "write failed" };
@@ -754,7 +783,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 return .{ .err = "open_editor is not supported in --debug-io sessions" };
             }
 
-            app_shell.handleUiEvent(&self.app, &self.game, ev) catch return .{ .err = "failed to handle ui_event" };
+            app_shell.handleUiEvent(self.allocator, &self.app, &self.game, ev) catch return .{ .err = "failed to handle ui_event" };
             self.game.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };
             self.vfx_state.update(self.game.renderSnapshot(), 0.0);
             self.audio.update(.{
@@ -826,7 +855,7 @@ pub fn DebugSession(comptime Backend: type) type {
             const events = self.ui.eventsSlice();
             const dispatched_count = events.len;
             if (dispatched_count > 0) {
-                app_shell.handleUiEvents(&self.app, &self.game, events) catch return .{ .err = "handleUiEvents failed" };
+                app_shell.handleUiEvents(self.allocator, &self.app, &self.game, events) catch return .{ .err = "handleUiEvents failed" };
                 self.game.refreshSnapshot(0.0) catch return .{ .err = "refreshSnapshot failed" };
                 self.vfx_state.update(self.game.renderSnapshot(), 0.0);
             }
@@ -1012,11 +1041,17 @@ pub fn DebugSession(comptime Backend: type) type {
             const snap = self.snapshots.getPtr(name) orelse return .{ .err = "unknown snapshot name" };
 
             snap.restore(&self.game) catch return .{ .err = "failed to restore snapshot" };
+            if (self.app.catalog.findById(self.game.activePack().idSlice())) |idx| {
+                self.app.selected_pack_index = idx;
+                self.app.leaderboard_tab = 0;
+            }
             self.vfx_state.update(self.game.renderSnapshot(), 0.0);
 
             const rs = self.game.renderSnapshot();
             jw.objectField("name") catch return .{ .err = "write failed" };
             jw.write(name) catch return .{ .err = "write failed" };
+            jw.objectField("pack") catch return .{ .err = "write failed" };
+            jw.write(rs.packIdSlice()) catch return .{ .err = "write failed" };
             jw.objectField("tick") catch return .{ .err = "write failed" };
             jw.write(rs.tick) catch return .{ .err = "write failed" };
             jw.objectField("phase") catch return .{ .err = "write failed" };
@@ -1605,5 +1640,107 @@ test "DebugSession(NullBackend) - set_display updates UI scale, safety clamp, an
         try testing.expect(r_obj.get("scene_width").?.integer >= 1000);
         try testing.expectEqual(@as(i64, 0), r_obj.get("unbalanced_scissor_passes").?.integer);
         try testing.expectEqual(@as(i64, 0), r_obj.get("invalid_handle_uses").?.integer);
+    }
+}
+
+test "DebugSession(NullBackend) - multi-pack load_stage, ui_event pack switching, and cross-pack snapshot restore" {
+    const allocator = testing.allocator;
+    var session = try DebugSession(zrend.NullBackend).init(allocator, testing.io, .{});
+    defer session.deinit();
+
+    // 1. load_stage with explicit pack switches packs cleanly
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"load_stage\",\"pack\":\"mini_3\",\"hole\":2,\"mode\":\"course\"}");
+        defer p.deinit();
+        const obj = p.value.object;
+        try testing.expect(obj.get("ok").?.bool);
+        try testing.expectEqualStrings("mini_3", obj.get("pack").?.string);
+        try testing.expectEqual(@as(i64, 3), obj.get("hole_count").?.integer);
+        try testing.expectEqual(@as(i64, 2), obj.get("hole").?.integer);
+        try testing.expectEqualStrings("course", obj.get("mode").?.string);
+    }
+    try testing.expectEqual(@as(usize, 1), session.app.selected_pack_index);
+    try testing.expectEqualStrings("mini_3", session.game.activePack().idSlice());
+    try testing.expectEqual(@as(u32, 3), session.game.activePack().holeCount());
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"snapshot\"}");
+        defer p.deinit();
+        const snap = p.value.object.get("snapshot").?.object;
+        try testing.expectEqualStrings("mini_3", snap.get("pack_id").?.string);
+        try testing.expectEqual(@as(i64, 3), snap.get("hole_count").?.integer);
+        try testing.expectEqual(@as(i64, 2), snap.get("hole_index").?.integer);
+    }
+
+    // 2. ui_event step_pack (-1) switches back to test_course and updates inspect snapshot
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"ui_event\",\"event\":\"step_pack\",\"pack_delta\":-1}");
+        defer p.deinit();
+        try testing.expect(p.value.object.get("ok").?.bool);
+    }
+    try testing.expectEqual(@as(usize, 0), session.app.selected_pack_index);
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"snapshot\"}");
+        defer p.deinit();
+        const snap = p.value.object.get("snapshot").?.object;
+        try testing.expectEqualStrings("test_course", snap.get("pack_id").?.string);
+        try testing.expectEqual(@as(i64, 10), snap.get("hole_count").?.integer);
+    }
+
+    // 3. ui_event select_pack (1) switches to mini_3 and updates inspect snapshot
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"ui_event\",\"event\":\"select_pack\",\"pack\":1}");
+        defer p.deinit();
+        try testing.expect(p.value.object.get("ok").?.bool);
+    }
+    try testing.expectEqual(@as(usize, 1), session.app.selected_pack_index);
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"snapshot\"}");
+        defer p.deinit();
+        const snap = p.value.object.get("snapshot").?.object;
+        try testing.expectEqualStrings("mini_3", snap.get("pack_id").?.string);
+        try testing.expectEqual(@as(i64, 3), snap.get("hole_count").?.integer);
+    }
+
+    // 4. Cross-pack snapshot_save / snapshot_restore: save on test_course (10 holes), switch to mini_3 (3 holes), restore
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"load_stage\",\"pack\":\"test_course\",\"hole\":4,\"mode\":\"practice\"}");
+        defer p.deinit();
+        const obj = p.value.object;
+        try testing.expect(obj.get("ok").?.bool);
+        try testing.expectEqualStrings("test_course", obj.get("pack").?.string);
+        try testing.expectEqual(@as(i64, 10), obj.get("hole_count").?.integer);
+    }
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"snapshot_save\",\"name\":\"test_course_snap\"}");
+        defer p.deinit();
+        try testing.expect(p.value.object.get("ok").?.bool);
+    }
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"load_stage\",\"pack\":\"mini_3\",\"hole\":2,\"mode\":\"course\"}");
+        defer p.deinit();
+        try testing.expect(p.value.object.get("ok").?.bool);
+        try testing.expectEqualStrings("mini_3", p.value.object.get("pack").?.string);
+    }
+    try testing.expectEqual(@as(usize, 1), session.app.selected_pack_index);
+    try testing.expectEqual(@as(u32, 3), session.game.activePack().holeCount());
+
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"snapshot_restore\",\"name\":\"test_course_snap\"}");
+        defer p.deinit();
+        const obj = p.value.object;
+        try testing.expect(obj.get("ok").?.bool);
+        try testing.expectEqualStrings("test_course", obj.get("pack").?.string);
+        try testing.expectEqual(@as(i64, 4), obj.get("hole").?.integer);
+    }
+    try testing.expectEqualStrings("test_course", session.game.activePack().idSlice());
+    try testing.expectEqual(@as(u32, 10), session.game.activePack().holeCount());
+    try testing.expectEqual(@as(usize, 0), session.app.selected_pack_index);
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"snapshot\"}");
+        defer p.deinit();
+        const snap = p.value.object.get("snapshot").?.object;
+        try testing.expectEqualStrings("test_course", snap.get("pack_id").?.string);
+        try testing.expectEqual(@as(i64, 10), snap.get("hole_count").?.integer);
+        try testing.expectEqual(@as(i64, 4), snap.get("hole_index").?.integer);
     }
 }

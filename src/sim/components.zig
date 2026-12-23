@@ -316,12 +316,16 @@ pub const StageClock = struct {
 pub const RunState = struct {
     phase: RunPhase = .title,
     play_mode: PlayMode = .course,
+    pack_id: types.PackId = types.PackId.empty,
+    pack_name: types.PackName = types.PackName.fromSlice("No Pack Loaded"),
+    hole_count: u32 = 0,
     hole_index: u32 = 1,
 
     strokes_this_hole: u32 = 0,
     total_strokes: u32 = 0,
     holes_completed: u32 = 0,
-    hole_strokes: [types.COURSE_HOLE_COUNT]u32 = @splat(0),
+    hole_strokes: [types.MAX_COURSE_HOLES]u32 = @splat(0),
+    hole_pars: [types.MAX_COURSE_HOLES]u32 = @splat(0),
     course_par_completed: u32 = 0,
     course_total_par: u32 = 0,
     last_outcome: ShotOutcome = .in_flight,

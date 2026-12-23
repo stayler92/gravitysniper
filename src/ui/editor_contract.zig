@@ -26,10 +26,28 @@ pub const PinnedShot = struct {
 
 pub const SolverSummary = enum {
     unchecked,
+    solving,
     solvable_fresh,
     solvable_stale,
     unsolvable_fresh,
     unsolvable_stale,
+};
+
+pub const BrowserLevelItem = struct {
+    path: []const u8,
+    id: []const u8,
+    name: []const u8,
+    par: u32 = 3,
+    valid: bool = true,
+};
+
+pub const BrowserPackItem = struct {
+    pack_path: []const u8,
+    dir_path: []const u8,
+    pack_id: []const u8,
+    name: []const u8,
+    chapter: u32 = 0,
+    levels: []const BrowserLevelItem = &.{},
 };
 
 pub const EditorView = if (!ENABLED) struct {} else struct {
@@ -52,8 +70,12 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
     playtest_par: u32,
     playtest_cleared: bool,
 
-    template_hole_index: u32,
-    slot_index: u32,
+    active_file_path: ?[]const u8 = null,
+    active_pack_path: ?[]const u8 = null,
+    browser_open: bool = false,
+    browser_packs: []const BrowserPackItem = &.{},
+    browser_loose: []const BrowserLevelItem = &.{},
+    selected_browser_pack: usize = 0,
 
     pinned_shot: PinnedShot,
     pinned_outcome: types.ShotOutcome,
@@ -61,6 +83,7 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
     pinned_warps: u32,
 
     solver_summary: SolverSummary,
+    solver_progress_pct: u8,
     validation_errors: usize,
     status_text: []const u8,
     status_is_error: bool,
@@ -70,14 +93,19 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
 pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
     const zlevel = @import("zlevel_editor");
 
-    // Lifecycle & file/template management
+    // Lifecycle & file/pack browser management
     exit_editor,
     load_starter,
-    step_template_hole: i32,
-    load_shipped_hole: u32,
-    step_slot: i32,
-    save_slot,
-    load_slot,
+    toggle_browser,
+    close_browser,
+    refresh_library,
+    select_browser_pack: usize,
+    open_pack_level: struct { pack_idx: usize, level_idx: usize },
+    open_loose_level: usize,
+    save_level,
+    create_level_in_pack: usize,
+    create_loose_level,
+    move_pack_level: struct { pack_idx: usize, level_idx: usize, delta: i32 },
 
     // Tier 1: Playtest
     enter_playtest,
@@ -97,6 +125,7 @@ pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
 
     // Tier 2 & 3
     check_solvable,
+    cancel_solvable,
     pin_solver_winning_shot,
     set_pinned_shot: PinnedShot,
 

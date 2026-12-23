@@ -1,8 +1,7 @@
-//! Cosmic Golf title screen overlay: Play 10-Hole Course, Practice, Leaderboard, Controls, and Quit.
+//! Cosmic Golf title screen overlay: Pack selection, Course Mode, Practice, Leaderboard, Settings, and Quit.
 const app_build_options = @import("app_build_options");
 const clay = @import("clay");
 const zrend = @import("zrend");
-const gravity_sniper = @import("gravity_sniper");
 const theme = @import("../theme.zig");
 const widgets = @import("../widgets.zig");
 const shell = @import("../shell.zig");
@@ -16,7 +15,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
     widgets.openModalBackdrop("title_backdrop");
     defer clay.close();
 
-    widgets.openCard("title_card", 520);
+    widgets.openCard("title_card", 540);
     defer clay.close();
 
     // Header
@@ -60,32 +59,38 @@ pub fn build(ui: *UiShell, view: UiView) void {
 
             clay.textStatic("GRAVITY SNIPER", theme.strongText(theme.font.title, colors.accent_cyan));
         }
-        clay.textStatic("COSMIC GOLF  |  10-HOLE COURSE  |  NO HANDICAPS", theme.coloredText(theme.font.small, colors.accent_gold));
+        clay.textStatic("COSMIC GOLF  |  CHAPTER PACKS  |  NO HANDICAPS", theme.coloredText(theme.font.small, colors.accent_gold));
         clay.textStatic("Read the spacetime warp, dial in angle & power, and sink every hole under par.", theme.mutedText());
     }
 
     widgets.divider();
 
+    // Active Chapter / Course Pack Selector
+    widgets.packPicker(ui, "title_pack_picker", view.packs, view.selected_pack_index);
+
     // Primary Course & Practice actions
-    if (widgets.fullButton(ui, "title_play_course", "Play 10-Hole Course (Ranked)", .primary, .{ .preferred = true })) {
-        ui.emit(.start_course);
-    }
-
-    {
-        clay.openAuto(.{
-            .layout = .{
-                .layout_direction = .left_to_right,
-                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
-                .child_gap = space.sm,
-            },
-        });
-        defer clay.close();
-
-        if (widgets.fullButton(ui, "title_practice", "Practice Mode", .secondary, .{})) {
-            ui.emit(.open_practice_select);
+    if (view.activePack()) |pack| {
+        const play_label = ui.fmt("Play {d}-Hole Course (Ranked)", .{pack.holeCount()});
+        if (widgets.fullButton(ui, "title_play_course", play_label, .primary, .{ .preferred = true })) {
+            ui.emit(.start_course);
         }
-        if (widgets.fullButton(ui, "title_leaderboard", "Leaderboards", .secondary, .{})) {
-            ui.emit(.open_leaderboard);
+
+        {
+            clay.openAuto(.{
+                .layout = .{
+                    .layout_direction = .left_to_right,
+                    .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                    .child_gap = space.sm,
+                },
+            });
+            defer clay.close();
+
+            if (widgets.fullButton(ui, "title_practice", "Practice Mode", .secondary, .{})) {
+                ui.emit(.open_practice_select);
+            }
+            if (widgets.fullButton(ui, "title_leaderboard", "Leaderboards", .secondary, .{})) {
+                ui.emit(.open_leaderboard);
+            }
         }
     }
 
@@ -101,7 +106,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
         });
         defer clay.close();
 
-        if (widgets.fullButton(ui, "title_settings", "Settings", .secondary, .{})) {
+        if (widgets.fullButton(ui, "title_settings", "Settings", .secondary, .{ .preferred = view.activePack() == null })) {
             ui.emit(.open_settings);
         }
         if (widgets.fullButton(ui, "title_quit", "Quit", .danger, .{})) {

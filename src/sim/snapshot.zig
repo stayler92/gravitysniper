@@ -92,6 +92,9 @@ pub const RenderSnapshot = struct {
 
     phase: RunPhase = .title,
     play_mode: PlayMode = .course,
+    pack_id: types.PackId = types.PackId.empty,
+    pack_name: types.PackName = types.PackName.fromSlice("No Pack Loaded"),
+    hole_count: u32 = 0,
     hole_index: u32 = 1,
     hole_name: types.HoleName = types.HoleName.fromSlice("Hole 1"),
     hole_par: u32 = 2,
@@ -99,9 +102,10 @@ pub const RenderSnapshot = struct {
     strokes_this_hole: u32 = 0,
     total_strokes: u32 = 0,
     holes_completed: u32 = 0,
-    hole_strokes: [types.COURSE_HOLE_COUNT]u32 = @splat(0),
+    hole_strokes: [types.MAX_COURSE_HOLES]u32 = @splat(0),
+    hole_pars: [types.MAX_COURSE_HOLES]u32 = @splat(0),
     course_par_completed: u32 = 0,
-    course_total_par: u32 = 30,
+    course_total_par: u32 = 0,
     remaining_objectives: u32 = 0,
     last_outcome: ShotOutcome = .in_flight,
     score_submitted: bool = false,
@@ -154,6 +158,14 @@ pub const RenderSnapshot = struct {
         self.sniper = .{};
         self.projectile = .{};
         self.active_trail.clear();
+    }
+
+    pub fn packIdSlice(self: *const RenderSnapshot) []const u8 {
+        return self.pack_id.slice();
+    }
+
+    pub fn packNameSlice(self: *const RenderSnapshot) []const u8 {
+        return self.pack_name.slice();
     }
 
     pub fn holeNameSlice(self: *const RenderSnapshot) []const u8 {

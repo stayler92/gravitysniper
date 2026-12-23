@@ -30,7 +30,6 @@ pub const FrameCtx = struct {
     /// Uniform logical-to-physical UI scale applied by `ClayUiPass` (`1.0` = 100%).
     ui_scale: f32 = 1.0,
     shake_offset: [2]f32 = .{ 0.0, 0.0 },
-    parallax_offset: [2]f32 = .{ 0.0, 0.0 },
     display_time: f32 = 0.0,
     clay_commands: []const clay.RenderCommand,
     fonts: *const ui_fonts.FontSet,
@@ -373,7 +372,6 @@ pub fn renderGameFrame(pipeline: anytype, backend: anytype, sub: RenderSubmissio
         .playfield_slot = playfield_slot,
         .ui_scale = sub.ui_scale,
         .shake_offset = sub.vfx.shakeOffset(),
-        .parallax_offset = sub.vfx.parallaxOffset(),
         .display_time = sub.vfx.elapsed_time,
         .clay_commands = sub.clay_commands,
         .fonts = sub.fonts,
@@ -427,6 +425,10 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
 
     var game = try gravity_sniper.Game.init(allocator, .{});
     defer game.deinit();
+    var test_pack = try gravity_sniper.test_fixtures.createTestPack(allocator);
+    defer test_pack.deinit(allocator);
+    try game.setCoursePack(&test_pack);
+    const packs = [_]gravity_sniper.CoursePack{test_pack};
 
     var vfx_state = VfxState.init();
     const kb = ui_shell.ActionKeyNames.defaults();
@@ -445,6 +447,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
         .snapshot = game.renderSnapshot(),
         .bindings = &kb,
+        .packs = &packs,
         .ui_time = vfx_state.elapsed_time,
     });
     const title_ctx: FrameCtx = .{
@@ -466,7 +469,8 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     try pipe.renderFrame(&nb, 1280, 800, &title_ctx);
     try testing.expectEqual(PIPELINE_PASS_COUNT, nb.stats.pass_count);
     try testing.expect(nb.stats.triangle_count > 4000);
-    try testing.expectEqual(@as(u32, 4 * title_bh_wells + fixed_uniform_uploads), nb.stats.uniform_uploads);
+    const bh_uniform_count: u32 = @intCast(zrend.backend.uniformFieldCount(world_pass.BlackHoleUniforms));
+    try testing.expectEqual(@as(u32, bh_uniform_count * title_bh_wells + fixed_uniform_uploads), nb.stats.uniform_uploads);
     try testing.expect(nb.stats.batch_count > 0 and nb.stats.batch_count < 64);
     try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);
     try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
@@ -580,20 +584,27 @@ test "End-to-end Cosmic Golf: 10-hole Course submission, Practice exclusion, and
     defer ui.deinit();
 
     var app: app_shell.AppState = .{};
+    defer app.deinit(allocator);
     var game = try gravity_sniper.Game.init(allocator, .{});
     defer game.deinit();
+    const test_pack = try gravity_sniper.test_fixtures.createTestPack(allocator);
+    try app.catalog.addPack(allocator, test_pack);
+    try app.selectPack(0, &game);
+    const active_pack = app.activePack().?;
+    const total_holes = active_pack.holeCount();
     var vfx_state = VfxState.init();
     const kb = ui_shell.ActionKeyNames.defaults();
 
-    // 1. Complete a full 10-hole Course Mode run (verifying each hole advances and locks strokes).
-    try app_shell.handleUiEvent(&app, &game, .start_course);
+    // 1. Complete a full Course Mode run (verifying each hole advances and locks strokes).
+    try app_shell.handleUiEvent(allocator, &app, &game, .start_course);
     var h: u32 = 1;
-    while (h <= types.COURSE_HOLE_COUNT) : (h += 1) {
+    while (h <= total_holes) : (h += 1) {
         try testing.expectEqual(h, game.runState().hole_index);
+        const orig_hole = active_pack.holeByIndex(h).?;
         var simple_hole: types.HoleSpec = .{
             .hole_index = h,
-            .name = gravity_sniper.course.COURSE_HOLES[h - 1].name,
-            .par = gravity_sniper.course.COURSE_HOLES[h - 1].par,
+            .name = orig_hole.name,
+            .par = orig_hole.par,
             .tee_y = 360.0,
             .target_count = 1,
         };
@@ -607,30 +618,31 @@ test "End-to-end Cosmic Golf: 10-hole Course submission, Practice exclusion, and
             _ = try game.stepFrame(types.FIXED_DT);
             if (game.runState().phase != .playing) break;
         }
-        if (h < types.COURSE_HOLE_COUNT) {
+        if (h < total_holes) {
             try testing.expectEqual(types.RunPhase.hole_clear, game.runState().phase);
-            try app_shell.handleUiEvent(&app, &game, .continue_summary);
+            try app_shell.handleUiEvent(allocator, &app, &game, .continue_summary);
         } else {
             try testing.expectEqual(types.RunPhase.course_complete, game.runState().phase);
         }
     }
 
-    // Submit score -> populates both Course Leaderboard and all 10 Per-Stage Leaderboards.
-    try app_shell.handleUiEvent(&app, &game, .submit_course_score);
+    // Submit score -> populates both Course Leaderboard and all Per-Stage Leaderboards for this pack.
+    try app_shell.handleUiEvent(allocator, &app, &game, .submit_course_score);
     try testing.expect(game.runState().score_submitted);
-    try testing.expectEqual(@as(usize, 1), app.leaderboard.course_board.count);
-    try testing.expectEqual(@as(u32, 10), app.leaderboard.course_board.slice()[0].strokes);
-    for (0..types.COURSE_HOLE_COUNT) |idx| {
-        try testing.expectEqual(@as(usize, 1), app.leaderboard.stage_boards[idx].count);
-        try testing.expectEqual(@as(u32, 1), app.leaderboard.stage_boards[idx].slice()[0].strokes);
+    const pboard = app.leaderboard.findPack(active_pack.idSlice()).?;
+    try testing.expectEqual(@as(usize, 1), pboard.course_board.count);
+    try testing.expectEqual(total_holes, pboard.course_board.slice()[0].strokes);
+    for (0..total_holes) |idx| {
+        try testing.expectEqual(@as(usize, 1), pboard.stage_boards[idx].count);
+        try testing.expectEqual(@as(u32, 1), pboard.stage_boards[idx].slice()[0].strokes);
     }
 
     // 2. Practice Mode hole selection, replay, and sink NEVER mutates leaderboards.
-    try app_shell.handleUiEvent(&app, &game, .{ .start_practice = 5 });
+    try app_shell.handleUiEvent(allocator, &app, &game, .{ .start_practice = 5 });
     try testing.expectEqual(types.PlayMode.practice, game.runState().play_mode);
     try testing.expect(try game.replayHole());
-    try app_shell.handleUiEvent(&app, &game, .submit_course_score);
-    try testing.expectEqual(@as(usize, 1), app.leaderboard.course_board.count);
+    try app_shell.handleUiEvent(allocator, &app, &game, .submit_course_score);
+    try testing.expectEqual(@as(usize, 1), pboard.course_board.count);
 
     // 3. Render every single Golf UI phase through the full headless pipeline with zero errors/leaks.
     const all_phases = [_]types.RunPhase{
@@ -651,6 +663,8 @@ test "End-to-end Cosmic Golf: 10-hole Course submission, Practice exclusion, and
         ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
             .snapshot = game.renderSnapshot(),
             .bindings = &kb,
+            .packs = app.catalog.slice(),
+            .selected_pack_index = app.selected_pack_index,
             .leaderboard = &app.leaderboard,
             .leaderboard_tab = 0,
             .player_name = app.playerName(),

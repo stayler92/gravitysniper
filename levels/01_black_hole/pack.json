@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 1: Black Hole Solo",
+  "meta": {
+    "chapter": 1,
+    "group": "BH",
+    "elements": "black_hole",
+    "course_par": 13
+  },
+  "levels": [
+    "bh_01_first_pull.level.json",
+    "bh_02_power_curve.level.json",
+    "bh_03_event_horizon_hook.level.json",
+    "bh_04_binary_slalom.level.json",
+    "bh_05_lagrange_needle.level.json"
+  ]
+}

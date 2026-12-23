@@ -117,7 +117,7 @@ pub const MAX_SUBSTEP_BOUNCES: usize = 4;
 pub const MAX_SUBSTEP_WARPS: usize = 2;
 
 /// Course & leaderboard fixed capacity bounds.
-pub const COURSE_HOLE_COUNT: usize = 10;
+pub const MAX_COURSE_HOLES: usize = 32;
 pub const MAX_LEADERBOARD_ENTRIES: usize = 10;
 
 /// Fixed capacity bounds for zero-allocation snapshots, collision queries, and trails.
@@ -376,32 +376,67 @@ pub const TargetSpec = struct {
 };
 
 pub const MAX_HOLE_NAME_LEN: usize = 64;
+pub const MAX_PACK_ID_LEN: usize = 64;
+pub const MAX_PACK_NAME_LEN: usize = 64;
+
+/// Fixed-capacity value-owned ASCII/UTF-8 string safe across POD snapshots,
+/// `HoleSpec` copies, and zero-allocation simulation state.
+pub fn FixedString(comptime capacity: usize) type {
+    return struct {
+        const Self = @This();
+        buf: [capacity]u8 = @splat(0),
+        len: u8 = 0,
+
+        pub const empty: Self = .{};
+
+        pub fn fromSlice(raw: []const u8) Self {
+            var out: Self = .{};
+            const n = @min(raw.len, capacity);
+            @memcpy(out.buf[0..n], raw[0..n]);
+            out.len = @intCast(n);
+            return out;
+        }
+
+        pub fn slice(self: *const Self) []const u8 {
+            return self.buf[0..self.len];
+        }
+
+        pub fn isEmpty(self: *const Self) bool {
+            return self.len == 0;
+        }
+
+        pub fn eql(a: *const Self, b: *const Self) bool {
+            return std.mem.eql(u8, a.slice(), b.slice());
+        }
+
+        pub fn eqlSlice(self: *const Self, other: []const u8) bool {
+            return std.mem.eql(u8, self.slice(), other);
+        }
+    };
+}
 
 /// Fixed-capacity value-owned hole name safe across `HoleSpec` and `RenderSnapshot`
-/// value copies, comptime `COURSE_HOLES` definitions, and heap-loaded `.level.json` documents.
-pub const HoleName = struct {
-    buf: [MAX_HOLE_NAME_LEN]u8 = initBuf("Hole 1"),
-    len: u8 = 6,
+/// value copies and heap-loaded `.level.json` documents.
+pub const HoleName = FixedString(MAX_HOLE_NAME_LEN);
+pub const PackId = FixedString(MAX_PACK_ID_LEN);
+pub const PackName = FixedString(MAX_PACK_NAME_LEN);
 
-    fn initBuf(raw: []const u8) [MAX_HOLE_NAME_LEN]u8 {
-        var b: [MAX_HOLE_NAME_LEN]u8 = @splat(0);
-        const n = @min(raw.len, MAX_HOLE_NAME_LEN);
-        @memcpy(b[0..n], raw[0..n]);
-        return b;
+/// Sanitizes a raw pack identifier to delimiter-safe ASCII characters
+/// (`[A-Za-z0-9_.-]`, up to `MAX_PACK_ID_LEN`), falling back to `"pack"` if empty.
+pub fn sanitizePackId(raw: []const u8) PackId {
+    var out: PackId = .empty;
+    for (raw) |ch| {
+        if (out.len >= MAX_PACK_ID_LEN) break;
+        if (std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '-' or ch == '.') {
+            out.buf[out.len] = ch;
+            out.len += 1;
+        }
     }
-
-    pub fn fromSlice(raw: []const u8) HoleName {
-        const n = @min(raw.len, MAX_HOLE_NAME_LEN);
-        return .{
-            .buf = initBuf(raw[0..n]),
-            .len = @intCast(n),
-        };
+    if (out.len == 0) {
+        return PackId.fromSlice("pack");
     }
-
-    pub fn slice(self: *const HoleName) []const u8 {
-        return self.buf[0..self.len];
-    }
-};
+    return out;
+}
 
 /// Complete declarative definition of a predetermined Cosmic Golf hole.
 pub const HoleSpec = struct {
@@ -578,4 +613,14 @@ test "GravityParams - presets and fieldScale" {
     try testing.expect(GravityParams.approxEql(GravityParams.classic, GravityParams.classic.clamped()));
     try testing.expect(GravityParams.approxEql(GravityParams.defaults, GravityParams.defaults.clamped()));
     try testing.expect(GravityParams.approxEql(GravityParams.hyper, GravityParams.hyper.clamped()));
+}
+
+test "sanitizePackId preserves valid IDs, strips delimiters, and falls back when empty" {
+    const testing = std.testing;
+
+    try testing.expectEqualStrings("01_black_hole", sanitizePackId("01_black_hole").slice());
+    try testing.expectEqualStrings("pack-v1.2", sanitizePackId("pack-v1.2").slice());
+    try testing.expectEqualStrings("badidhere", sanitizePackId("bad|id\n\r here").slice());
+    try testing.expectEqualStrings("pack", sanitizePackId("").slice());
+    try testing.expectEqualStrings("pack", sanitizePackId("||| \n\r\t").slice());
 }

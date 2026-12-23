@@ -4,6 +4,7 @@
 //! Focusable widgets register with `UiShell.interact` and draw a focus ring when focused.
 const std = @import("std");
 const clay = @import("clay");
+const gravity_sniper = @import("gravity_sniper");
 const theme = @import("theme.zig");
 const shell = @import("shell.zig");
 
@@ -194,6 +195,87 @@ pub fn segmentedOption(ui: *UiShell, comptime id_label: []const u8, label: []con
 
     clay.text(label, if (selected) theme.labelText() else theme.coloredText(theme.font.body, colors.text_muted));
     return it.activated;
+}
+
+/// Shared chapter/course pack selector bar used on Title, Practice Select, and Leaderboards.
+/// Emits `.step_pack` via Left/Right keyboard picker navigation or `<` / `>` arrow buttons.
+pub fn packPicker(
+    ui: *UiShell,
+    comptime id_label: []const u8,
+    packs: []const gravity_sniper.CoursePack,
+    selected_index: usize,
+) void {
+    if (packs.len == 0) {
+        clay.openAuto(.{
+            .layout = .{
+                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                .padding = clay.Padding.axes(space.md, 8),
+                .child_alignment = .{ .x = .center, .y = .center },
+            },
+            .background_color = colors.surface,
+            .corner_radius = clay.CornerRadius.all(radius.md),
+            .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
+        });
+        defer clay.close();
+        clay.textStatic("No level packs found in levels/ — create one in the Level Editor.", theme.coloredText(theme.font.small, colors.accent_coral));
+        return;
+    }
+
+    const idx = @min(selected_index, packs.len - 1);
+    const pack = &packs[idx];
+    const summary_txt = ui.fmt("{s}  ({d} Holes, Par {d})", .{
+        pack.nameSlice(),
+        pack.holeCount(),
+        pack.totalPar(),
+    });
+
+    if (packs.len == 1) {
+        clay.openAuto(.{
+            .layout = .{
+                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                .padding = clay.Padding.axes(space.md, 8),
+                .child_alignment = .{ .x = .center, .y = .center },
+            },
+            .background_color = colors.surface,
+            .corner_radius = clay.CornerRadius.all(radius.md),
+            .border = .{ .color = colors.border_accent, .width = clay.BorderWidth.outside(1) },
+        });
+        defer clay.close();
+        clay.text(summary_txt, theme.strongText(theme.font.body, colors.accent_cyan));
+        return;
+    }
+
+    const picker = openPicker(ui, id_label);
+    defer closePicker(picker);
+
+    if (picker.delta != 0) {
+        ui.emit(.{ .step_pack = picker.delta });
+    }
+
+    if (button(ui, id_label ++ "_prev", "<", .secondary, .{ .focusable = false })) {
+        ui.emit(.{ .step_pack = -1 });
+    }
+
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .layout_direction = .top_to_bottom,
+                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                .child_alignment = .{ .x = .center, .y = .center },
+                .child_gap = 2,
+            },
+        });
+        defer clay.close();
+        clay.text(summary_txt, theme.strongText(theme.font.body, colors.accent_cyan));
+        clay.text(
+            ui.fmt("Pack {d}/{d}", .{ idx + 1, packs.len }),
+            theme.coloredText(theme.font.small, colors.text_muted),
+        );
+    }
+
+    if (button(ui, id_label ++ "_next", ">", .secondary, .{ .focusable = false })) {
+        ui.emit(.{ .step_pack = 1 });
+    }
 }
 
 /// Compact HUD metric pill with muted caption and colored value.

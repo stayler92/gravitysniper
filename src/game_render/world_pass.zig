@@ -35,11 +35,13 @@ pub const BlackHoleUniforms = struct {
     u_strength: f32,
     u_seed: f32,
     u_moving: f32,
+    /// 3D overhead-camera parallax shift of the deep singularity floor in `core_radius` units.
+    u_tilt: [2]f32,
 };
 
 /// Half-extent of each black hole's shader quad in `core_radius` units.
 /// Must match `QUAD_RADIUS_MULT` in `assets/shaders/black_hole.fs`.
-pub const BLACK_HOLE_QUAD_RADIUS_MULT: f32 = 3.0;
+pub const BLACK_HOLE_QUAD_RADIUS_MULT: f32 = 3.8;
 
 /// Explicit back-to-front draw layers for `WorldPass`.
 pub const Layer = struct {
@@ -88,7 +90,6 @@ pub fn resolvePlayfieldViewport(
 pub const DrawWorldOpts = struct {
     slot: Rect,
     shake_offset: [2]f32 = .{ 0.0, 0.0 },
-    parallax_offset: [2]f32 = .{ 0.0, 0.0 },
     display_time: f32 = 0.0,
     style: *const RenderStyle = &style_mod.tron,
     editor_overlay: ?*const editor_overlay.EditorRenderOverlay = null,
@@ -114,7 +115,7 @@ pub fn drawSceneRaw(
     defer batch.setScissor(null);
 
     const arena_rect = vp.drawRect();
-    try starfield_shader.bind(batch, background.buildStarfieldUniforms(snap, arena_rect, opts.parallax_offset, opts.shake_offset, opts.display_time, st));
+    try starfield_shader.bind(batch, background.buildStarfieldUniforms(snap, arena_rect, opts.shake_offset, opts.display_time, st));
     try batch.drawSprite(
         Layer.arena_bg,
         arena_rect,
@@ -488,6 +489,26 @@ fn wellSeed(hole_index: u32, well_index: usize) f32 {
     return spin_half + phase_frac * 0.5;
 }
 
+/// Computes the 3D overhead-camera parallax shift (in `core_radius` units) of a black hole's
+/// deep singularity pinpoint toward the arena center, matching `grid.zig`'s centered camera.
+/// Smoothly bounded so the distant floor stays framed inside the event horizon even near walls.
+pub fn wellParallaxTilt(well_pos: types.Vec2, strength: f32) [2]f32 {
+    const cx = types.WORLD_WIDTH * 0.5;
+    const cy = types.WORLD_HEIGHT * 0.5;
+    const ref_span = types.WORLD_HEIGHT * 0.5;
+    const nx = (cx - well_pos.x) / ref_span;
+    const ny = (cy - well_pos.y) / ref_span;
+    const dist = @sqrt(nx * nx + ny * ny);
+    if (dist <= 1e-5) return .{ 0.0, 0.0 };
+
+    const s = std.math.clamp(strength, 0.0, 1.0);
+    const max_tilt: f32 = 0.72 + 0.12 * s;
+    const gain: f32 = 1.15 + 0.35 * s;
+    const dg = dist * gain;
+    const mag = max_tilt * (dg / (1.0 + dg));
+    return .{ (nx / dist) * mag, (ny / dist) * mag };
+}
+
 fn drawGravityWells(
     vp: ViewportTransform,
     snap: *const RenderSnapshot,
@@ -563,6 +584,7 @@ fn drawGravityWells(
             .u_strength = strength_t,
             .u_seed = wellSeed(snap.hole_index, idx),
             .u_moving = if (w.is_moving) 1.0 else 0.0,
+            .u_tilt = wellParallaxTilt(w.pos, strength_t),
         });
         bound_any = true;
 
@@ -941,7 +963,6 @@ pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
             try drawSceneRaw(ctx.snapshot, starfield, .{
                 .slot = scene_rect,
                 .shake_offset = ctx.shake_offset,
-                .parallax_offset = ctx.parallax_offset,
                 .display_time = ctx.display_time,
                 .style = ctx.style,
                 .editor_overlay = ctx.editor_overlay,
@@ -1006,6 +1027,9 @@ test "WorldPass and WellOverlayPass render Hole 10 with all six obstacle types i
 
     var game = try gravity_sniper.Game.init(allocator, .{});
     defer game.deinit();
+    var test_pack = try gravity_sniper.test_fixtures.createTestPack(allocator);
+    defer test_pack.deinit(allocator);
+    try game.setCoursePack(&test_pack);
     try game.startPractice(10);
 
     var batch = try SortedBatch.init(allocator, .{});
@@ -1024,7 +1048,7 @@ test "WorldPass and WellOverlayPass render Hole 10 with all six obstacle types i
     batch.reset(nb.whiteTexture());
     try drawSceneRaw(snap, sf_shader, .{
         .slot = slot,
-        .parallax_offset = .{ 0.02, -0.01 },
+        .shake_offset = .{ 1.0, -0.5 },
         .display_time = 1.25,
     }, &batch);
     try batch.flush(&nb);
@@ -1043,7 +1067,11 @@ test "WorldPass and WellOverlayPass render Hole 10 with all six obstacle types i
     // Pass 1: starfield shader batch + untextured world batch = 2.
     // Pass 2: white hole untextured + black hole shader + arena perimeter untextured = 3 -> 5 total!
     try std.testing.expectEqual(@as(u32, 5), nb.stats.batch_count);
-    try std.testing.expectEqual(@as(u32, 8 + 4), nb.stats.uniform_uploads);
+    const expected_uniforms: u32 = @intCast(
+        zrend.backend.uniformFieldCount(background.StarfieldUniforms) +
+            zrend.backend.uniformFieldCount(BlackHoleUniforms),
+    );
+    try std.testing.expectEqual(expected_uniforms, nb.stats.uniform_uploads);
     try std.testing.expect(nb.stats.triangle_count > 4000);
     try std.testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
     try std.testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
@@ -1103,4 +1131,24 @@ test "WorldPass renders indestructible solid block (max_hp == 0) without HP diam
 
     // Each HP pip renders a 2-layer diamond (4 + 4 = 8 tris); 2 HP pips add 16 tris over solid block.
     try std.testing.expectEqual(solid_tris + 16, hp2_tris);
+}
+
+test "wellParallaxTilt points toward arena center, scales with strength, and stays bounded" {
+    const center: types.Vec2 = .{ .x = types.WORLD_WIDTH * 0.5, .y = types.WORLD_HEIGHT * 0.5 };
+    const zero_tilt = wellParallaxTilt(center, 0.5);
+    try std.testing.expectEqual(@as(f32, 0.0), zero_tilt[0]);
+    try std.testing.expectEqual(@as(f32, 0.0), zero_tilt[1]);
+
+    // Well in upper-right quadrant tilts down-left (toward arena center: -x, +y).
+    const off_well: types.Vec2 = .{ .x = 920.0, .y = 180.0 };
+    const weak = wellParallaxTilt(off_well, 0.0);
+    const strong = wellParallaxTilt(off_well, 1.0);
+    try std.testing.expect(weak[0] < 0.0 and weak[1] > 0.0);
+    try std.testing.expect(strong[0] < weak[0] and strong[1] > weak[1]);
+
+    // Even at extreme corner coordinates, tilt stays strictly inside the monotonic shader bound (< 0.85).
+    const corner = wellParallaxTilt(.{ .x = 0.0, .y = 0.0 }, 1.0);
+    const corner_len = @sqrt(corner[0] * corner[0] + corner[1] * corner[1]);
+    try std.testing.expect(corner[0] > 0.0 and corner[1] > 0.0);
+    try std.testing.expect(corner_len < 0.85);
 }

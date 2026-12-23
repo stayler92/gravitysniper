@@ -34,10 +34,10 @@ pub const sim_input_fields: []const []const u8 = structFieldNames(components.Sim
 pub const ui_nav_fields: []const []const u8 = structFieldNames(ui_shell.NavInput);
 
 pub const schema_fields = [_][]const u8{"cmd"};
-pub const load_stage_fields = [_][]const u8{ "cmd", "hole", "mode", "gravity", "phase" };
+pub const load_stage_fields = [_][]const u8{ "cmd", "pack", "hole", "mode", "gravity", "phase" };
 pub const set_sniper_fields = [_][]const u8{ "cmd", "aim_rad", "aim_deg", "power" };
 pub const set_gravity_fields: []const []const u8 = &(.{ "cmd", "preset" } ++ @typeInfo(types.GravityParams).@"struct".field_names.*);
-pub const ui_event_fields = [_][]const u8{ "cmd", "event", "hole", "tab", "settings_tab", "action", "gravity", "window_mode", "width", "height", "render_scale", "ui_scale", "audio_channel", "volume", "render" };
+pub const ui_event_fields = [_][]const u8{ "cmd", "event", "pack", "pack_delta", "hole", "tab", "settings_tab", "action", "gravity", "window_mode", "width", "height", "render_scale", "ui_scale", "audio_channel", "volume", "render" };
 pub const ui_input_fields = [_][]const u8{ "cmd", "width", "height", "mouse_x", "mouse_y", "mouse_pressed", "mouse_down", "mouse_released", "nav", "render" };
 pub const set_display_fields = [_][]const u8{ "cmd", "width", "height", "window_mode", "render_scale", "ui_scale", "dpi_scale", "render" };
 pub const step_fields = [_][]const u8{ "cmd", "ticks", "input", "render" };
@@ -310,6 +310,20 @@ pub fn parseUiEvent(
         return error.InvalidField;
     };
     return switch (tag) {
+        .step_pack => blk: {
+            const raw = root.get("pack_delta") orelse {
+                break :blk .{ .step_pack = 1 };
+            };
+            const d: i32 = switch (raw) {
+                .integer => |n| @intCast(std.math.clamp(n, -100, 100)),
+                else => {
+                    ferr.* = "field 'pack_delta' must be an integer";
+                    return error.InvalidField;
+                },
+            };
+            break :blk .{ .step_pack = d };
+        },
+        .select_pack => .{ .select_pack = @intCast((try optU32(arena, root, "pack", ferr)) orelse 0) },
         .start_course => .start_course,
         .open_practice_select => .open_practice_select,
         .start_practice => .{ .start_practice = (try optU32(arena, root, "hole", ferr)) orelse 1 },

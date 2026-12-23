@@ -6,11 +6,22 @@
 const std = @import("std");
 const zlevel = @import("zlevel_editor");
 const types = @import("types.zig");
-const course = @import("course.zig");
 
 pub const fmt = zlevel.format;
 
 pub const GAME_ID = "gravity_sniper";
+
+pub const PACK_META_ID = "id";
+pub const PACK_META_CHAPTER = "chapter";
+pub const PACK_META_GROUP = "group";
+pub const PACK_META_COURSE_PAR = "course_par";
+
+pub const MIN_PAR: i64 = 1;
+pub const MAX_PAR: i64 = 9;
+
+pub fn clampPar(raw: i64) u32 {
+    return @intCast(std.math.clamp(raw, MIN_PAR, MAX_PAR));
+}
 
 pub const SCHEMA: fmt.Schema = .{
     .game_id = GAME_ID,
@@ -363,7 +374,7 @@ fn populateHoleSpec(
     var hole: types.HoleSpec = .{
         .hole_index = @intCast(std.math.clamp(level.getIntMeta("hole_index", 1), 1, 99)),
         .name = types.HoleName.fromSlice(level.name),
-        .par = @intCast(std.math.clamp(level.getIntMeta("par", 3), 1, 9)),
+        .par = clampPar(level.getIntMeta("par", 3)),
         .tee_y = 360.0,
     };
 
@@ -556,10 +567,11 @@ fn expectMotionEql(a: types.MotionPath, b: types.MotionPath) !void {
     }
 }
 
-test "level_adapter round-trips all 10 shipped COURSE_HOLES through JSON losslessly" {
+test "level_adapter round-trips all 10 fixture TEST_HOLES through JSON losslessly" {
+    const fixtures = @import("test_fixtures.zig");
     const alloc = testing.allocator;
 
-    for (course.COURSE_HOLES) |orig| {
+    for (fixtures.TEST_HOLES) |orig| {
         var lvl = try holeSpecToLevel(alloc, &orig);
         defer lvl.deinit(alloc);
 

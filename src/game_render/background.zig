@@ -1,6 +1,6 @@
-//! Parallax starfield camera state and GPU gravitational lensing uniform builders.
+//! Starfield uniform builders and GPU gravitational lensing uniform builders.
 //!
-//! Keeps all background depth tracking, per-hole starfield seeding, and world-to-FBO-UV
+//! Keeps all per-hole starfield seeding, drift/shake uniform packing, and world-to-FBO-UV
 //! well projection pure-Zig and backend-agnostic so `RaylibBackend` (bottom-left FBO
 //! origin) and `zrend.NullBackend` (top-left origin) stay mathematically identical.
 const std = @import("std");
@@ -45,56 +45,6 @@ pub const GravityLensUniforms = struct {
     u_wells: [types.MAX_WELLS][4]f32,
 };
 
-/// Renderer-owned smooth focal parallax tracker stepped by real display `frame_dt`.
-///
-/// Tracks the active projectile while a shot is in flight (giving tactile background depth
-/// as the shot arcs across the playfield) and smoothly glides to the sniper's aim direction
-/// and power when aiming.
-pub const ParallaxState = struct {
-    focal_offset: [2]f32 = .{ 0.0, 0.0 },
-    initialized: bool = false,
-
-    pub fn reset(self: *ParallaxState) void {
-        self.focal_offset = .{ 0.0, 0.0 };
-        self.initialized = false;
-    }
-
-    pub fn targetOffset(snap: *const RenderSnapshot, st: *const style_mod.StarfieldStyle) [2]f32 {
-        const cx = types.WORLD_WIDTH * 0.5;
-        const cy = types.WORLD_HEIGHT * 0.5;
-        if (snap.projectile.active) {
-            const nx = (snap.projectile.pos.x - cx) / types.WORLD_HEIGHT;
-            const ny = (snap.projectile.pos.y - cy) / types.WORLD_HEIGHT;
-            return .{
-                nx * st.projectile_parallax_scale,
-                ny * st.projectile_parallax_scale,
-            };
-        }
-        if (snap.sniper.present) {
-            const aim = snap.sniper.aim_angle;
-            const pwr = 0.35 + 0.65 * std.math.clamp(snap.sniper.power, 0.0, 1.0);
-            const tee_ny = (snap.sniper.tee_y - cy) / types.WORLD_HEIGHT;
-            return .{
-                @cos(aim) * pwr * st.aim_parallax_scale,
-                (@sin(aim) * pwr + tee_ny * 0.35) * st.aim_parallax_scale,
-            };
-        }
-        return .{ 0.0, 0.0 };
-    }
-
-    pub fn update(self: *ParallaxState, snap: *const RenderSnapshot, dt: f32, st: *const style_mod.StarfieldStyle) void {
-        const target = targetOffset(snap, st);
-        if (!self.initialized or dt <= 0.0) {
-            self.focal_offset = target;
-            self.initialized = true;
-            return;
-        }
-        const alpha = 1.0 - @exp(-@max(st.parallax_damping, 0.1) * dt);
-        self.focal_offset[0] += (target[0] - self.focal_offset[0]) * alpha;
-        self.focal_offset[1] += (target[1] - self.focal_offset[1]) * alpha;
-    }
-};
-
 /// Deterministic per-hole starfield seed so each Cosmic Golf stage sits in its own star sector.
 pub fn starfieldSeed(hole_index: u32) f32 {
     var h: u64 = (@as(u64, hole_index) +% 1) *% 0x9E37_79B9_7F4A_7C15;
@@ -105,11 +55,10 @@ pub fn starfieldSeed(hole_index: u32) f32 {
 }
 
 /// Builds typed `StarfieldUniforms` for `WorldPass` from snapshot, arena pixel dimensions,
-/// parallax state, and style.
+/// screen-shake offset, display time, and style.
 pub fn buildStarfieldUniforms(
     snap: *const RenderSnapshot,
     arena_rect: Rect,
-    parallax_offset: [2]f32,
     shake_offset: [2]f32,
     display_time: f32,
     st: *const RenderStyle,
@@ -121,8 +70,8 @@ pub fn buildStarfieldUniforms(
         .u_aspect = types.WORLD_WIDTH / types.WORLD_HEIGHT,
         .u_seed = starfieldSeed(snap.hole_index),
         .u_parallax = .{
-            parallax_offset[0] + shake_offset[0] * sf.shake_parallax_scale,
-            parallax_offset[1] + shake_offset[1] * sf.shake_parallax_scale,
+            shake_offset[0] * sf.shake_parallax_scale,
+            shake_offset[1] * sf.shake_parallax_scale,
         },
         .u_drift = .{
             display_time * sf.drift_velocity[0],
@@ -199,27 +148,42 @@ pub fn buildGravityLensUniforms(
 
 const testing = std.testing;
 
-test "ParallaxState tracks active projectile and damps smoothly back to sniper aim" {
-    var ps: ParallaxState = .{};
-    const sf = &style_mod.tron.starfield;
+test "buildStarfieldUniforms drifts horizontally left-to-right and only shifts parallax on shake" {
+    const arena: Rect = .{ .x = 0.0, .y = 0.0, .width = 1200.0, .height = 720.0 };
 
-    var snap: RenderSnapshot = .{};
-    snap.sniper = .{ .present = true, .pos = .{ .x = 72.0, .y = 360.0 }, .tee_y = 360.0, .aim_angle = 0.0, .power = 0.5 };
-    ps.update(&snap, 0.016, sf);
-    const aim_x = ps.focal_offset[0];
-    try testing.expect(aim_x > 0.0);
+    var snap_aim_a: RenderSnapshot = .{};
+    snap_aim_a.sniper = .{ .present = true, .pos = .{ .x = 72.0, .y = 360.0 }, .tee_y = 360.0, .aim_angle = -0.6, .power = 0.25 };
 
-    // Projectile flying far right & up shifts parallax smoothly over multiple frames.
-    snap.projectile = .{ .active = true, .pos = .{ .x = 1050.0, .y = 120.0 } };
-    const before_y = ps.focal_offset[1];
-    ps.update(&snap, 0.05, sf);
-    const mid_y = ps.focal_offset[1];
-    for (0..30) |_| ps.update(&snap, 0.05, sf);
-    const settled_y = ps.focal_offset[1];
+    var snap_aim_b = snap_aim_a;
+    snap_aim_b.sniper.aim_angle = 0.8;
+    snap_aim_b.sniper.power = 1.0;
+    snap_aim_b.projectile = .{ .active = true, .pos = .{ .x = 1050.0, .y = 120.0 } };
 
-    try testing.expect(mid_y < before_y);
-    try testing.expect(settled_y < mid_y);
-    try testing.expect(ps.focal_offset[0] > aim_x);
+    // Default style: slow left-to-right drift (negative u_drift.x moves stars rightward in shader), zero vertical drift,
+    // and identical uniforms regardless of aim angle, power, or projectile position when shake is zero.
+    const u_a = buildStarfieldUniforms(&snap_aim_a, arena, .{ 0.0, 0.0 }, 2.0, &style_mod.tron);
+    const u_b = buildStarfieldUniforms(&snap_aim_b, arena, .{ 0.0, 0.0 }, 2.0, &style_mod.tron);
+    try testing.expect(u_a.u_drift[0] < 0.0);
+    try testing.expectEqual(@as(f32, 0.0), u_a.u_drift[1]);
+    try testing.expectEqual(@as(f32, 0.0), u_a.u_parallax[0]);
+    try testing.expectEqual(@as(f32, 0.0), u_a.u_parallax[1]);
+    try testing.expectEqual(u_a.u_parallax, u_b.u_parallax);
+    try testing.expectEqual(u_a.u_drift, u_b.u_drift);
+
+    // Screen shake (e.g. from firing) transfers proportionally into starfield parallax.
+    const u_shake = buildStarfieldUniforms(&snap_aim_b, arena, .{ 1.5, -0.75 }, 2.0, &style_mod.tron);
+    try testing.expect(u_shake.u_parallax[0] > 0.0);
+    try testing.expect(u_shake.u_parallax[1] < 0.0);
+
+    // Varied custom StarfieldStyle overrides drift and shake response cleanly.
+    var custom_style = style_mod.tron;
+    custom_style.starfield.drift_velocity = .{ -0.05, 0.01 };
+    custom_style.starfield.shake_parallax_scale = 0.01;
+    const u_custom = buildStarfieldUniforms(&snap_aim_a, arena, .{ 2.0, -1.0 }, 3.0, &custom_style);
+    try testing.expectApproxEqAbs(@as(f32, -0.15), u_custom.u_drift[0], 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.03), u_custom.u_drift[1], 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.02), u_custom.u_parallax[0], 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, -0.01), u_custom.u_parallax[1], 1e-5);
 }
 
 test "buildGravityLensUniforms respects target UV origin, GravityParams scaling, and BH/WH polarity" {

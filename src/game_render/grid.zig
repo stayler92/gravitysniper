@@ -17,12 +17,12 @@ pub const GRID_LINE_STEP: f32 = 40.0;
 pub const GRID_SAMPLE_STEP: f32 = 20.0;
 pub const GRID_EDGE_MARGIN: f32 = 72.0;
 pub const GRID_SOFTENING_SQ: f32 = 3600.0; // 60^2 smooths funnel throats near well cores
-pub const GRID_MAX_SINK_DEPTH: f32 = 300.0;
+pub const GRID_MAX_SINK_DEPTH: f32 = 340.0;
 pub const GRID_DEPTH_KNEE: f32 = 0.72;
 pub const GRID_CAMERA_HEIGHT: f32 = 1350.0;
 pub const GRID_COLOR_REF_DEPTH: f32 = 210.0;
-pub const GRID_MAX_PINCH_FRAC: f32 = 0.36;
-pub const GRID_PINCH_KNEE: f32 = 0.90;
+pub const GRID_MAX_PINCH_FRAC: f32 = 0.42;
+pub const GRID_PINCH_KNEE: f32 = 0.86;
 
 pub const GridSample = struct {
     pos: WorldPos,

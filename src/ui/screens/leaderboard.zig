@@ -1,5 +1,4 @@
-//! Course & Per-Stage High Score Leaderboard viewer overlay.
-const std = @import("std");
+//! Per-Pack Course & Per-Stage High Score Leaderboard viewer overlay.
 const clay = @import("clay");
 const gravity_sniper = @import("gravity_sniper");
 const theme = @import("../theme.zig");
@@ -7,19 +6,20 @@ const widgets = @import("../widgets.zig");
 const shell = @import("../shell.zig");
 
 const types = gravity_sniper.types;
-const course = gravity_sniper.course;
 const UiShell = shell.UiShell;
 const UiView = shell.UiView;
 const colors = theme.colors;
 const space = theme.space;
 
 pub fn build(ui: *UiShell, view: UiView) void {
-    const tab = @min(view.leaderboard_tab, @as(u32, types.COURSE_HOLE_COUNT));
+    const active_pack = view.activePack();
+    const hole_count: u32 = if (active_pack) |p| p.holeCount() else 0;
+    const tab = @min(view.leaderboard_tab, hole_count);
 
     widgets.openModalBackdrop("leaderboard_backdrop");
     defer clay.close();
 
-    widgets.openCard("leaderboard_card", 620);
+    widgets.openCard("leaderboard_card", 640);
     defer clay.close();
 
     // Header
@@ -35,27 +35,37 @@ pub fn build(ui: *UiShell, view: UiView) void {
         defer clay.close();
 
         clay.textStatic("LEADERBOARDS", theme.strongText(theme.font.heading, colors.accent_cyan));
-        if (tab == 0) {
-            clay.text(
-                ui.fmt("10-Hole Course Totals  (Course Par {d})  |  Ranked Course Runs Only", .{course.totalCoursePar()}),
-                theme.coloredText(theme.font.small, colors.accent_gold),
-            );
-        } else {
-            const hole = course.holeByIndex(tab);
-            clay.text(
-                ui.fmt("Hole {d}: {s}  (Par {d})  |  Per-Stage Best Scores", .{ hole.hole_index, hole.nameSlice(), hole.par }),
-                theme.coloredText(theme.font.small, colors.accent_gold),
-            );
+        if (active_pack) |pack| {
+            if (tab == 0) {
+                clay.text(
+                    ui.fmt("{d}-Hole Course Totals  (Course Par {d})  |  Ranked Runs Only", .{
+                        pack.holeCount(),
+                        pack.totalPar(),
+                    }),
+                    theme.coloredText(theme.font.small, colors.accent_gold),
+                );
+            } else if (pack.holeByIndex(tab)) |hole| {
+                clay.text(
+                    ui.fmt("Hole {d}: {s}  (Par {d})  |  Per-Stage Best Scores", .{
+                        hole.hole_index,
+                        hole.nameSlice(),
+                        hole.par,
+                    }),
+                    theme.coloredText(theme.font.small, colors.accent_gold),
+                );
+            }
         }
     }
 
-    // Board selector picker (Left/Right steps across Course + Holes 1..10)
-    {
+    widgets.packPicker(ui, "lb_pack_picker", view.packs, view.selected_pack_index);
+
+    // Board selector picker (Left/Right steps across Course + Holes 1..N)
+    if (hole_count > 0) {
         const picker = widgets.openPicker(ui, "lb_board_picker");
         defer widgets.closePicker(picker);
 
         if (picker.delta != 0) {
-            const total_tabs: i32 = @intCast(types.COURSE_HOLE_COUNT + 1);
+            const total_tabs: i32 = @intCast(hole_count + 1);
             const cur: i32 = @intCast(tab);
             const next: u32 = @intCast(@mod(cur + picker.delta, total_tabs));
             if (next != tab) ui.emit(.{ .select_leaderboard_tab = next });
@@ -65,7 +75,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
             ui.emit(.{ .select_leaderboard_tab = 0 });
         }
         var h: u32 = 1;
-        while (h <= types.COURSE_HOLE_COUNT) : (h += 1) {
+        while (h <= hole_count) : (h += 1) {
             const opt_id = clay.ElementId.initIndex("lb_tab_hole", h);
             const selected = (tab == h);
             const hov = !ui.isPointerOccluded() and clay.pointerOver(opt_id);
@@ -88,9 +98,19 @@ pub fn build(ui: *UiShell, view: UiView) void {
 
     widgets.divider();
 
-    // Score Table
-    const entries = if (view.leaderboard) |lb|
-        if (tab == 0) lb.course_board.slice() else lb.stage_boards[tab - 1].slice()
+    // Score Table scoped to the active pack
+    const pack_board = if (active_pack) |pack|
+        if (view.leaderboard) |lb| lb.findPack(pack.idSlice()) else null
+    else
+        null;
+
+    const entries = if (pack_board) |pb|
+        if (tab == 0)
+            pb.course_board.slice()
+        else if (pb.stageBoard(tab)) |sb|
+            sb.slice()
+        else
+            &[_]gravity_sniper.leaderboard.ScoreEntry{}
     else
         &[_]gravity_sniper.leaderboard.ScoreEntry{};
 
@@ -105,7 +125,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
         defer clay.close();
 
         if (entries.len == 0) {
-            clay.textStatic("No ranked scores recorded yet. Complete a 10-Hole Course run to post!", theme.mutedText());
+            clay.textStatic("No ranked scores recorded for this pack yet. Complete a Course run to post!", theme.mutedText());
         } else {
             for (entries, 0..) |entry, idx| {
                 var delta_buf: [16]u8 = undefined;

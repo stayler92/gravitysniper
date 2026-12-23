@@ -22,6 +22,29 @@ pub const SoundId = GameAudioSchema.SoundId;
 pub const StreamId = GameAudioSchema.StreamId;
 pub const BusId = GameAudioSchema.BusId;
 
+/// Disk file paths for streamed music tracks (`null` uses the procedural `TronMusicSynth`).
+pub const MusicTrackPaths = struct {
+    bgm_title: ?[:0]const u8 = null,
+    bgm_play: ?[:0]const u8 = null,
+
+    pub const shipped_files: MusicTrackPaths = .{
+        .bgm_title = "assets/music/menu_of_the_void.ogg",
+        .bgm_play = "assets/music/orbital_mechanics.ogg",
+    };
+};
+
+/// Active backing source resolved for a music stream slot.
+pub const ActiveStreamSource = enum {
+    procedural,
+    file,
+};
+
+/// Cohesive initialization options for `GameAudio`.
+pub const InitOptions = struct {
+    audio_config: ui_audio.AudioConfig = .{},
+    music_paths: MusicTrackPaths = .{},
+};
+
 /// Cohesive per-frame input context for `GameAudio.update`.
 pub const AudioFrameInput = struct {
     snapshot: *const RenderSnapshot,
@@ -47,8 +70,9 @@ pub fn GameAudio(comptime Backend: type) type {
         music_ducked: bool = false,
         flight_voice: zaudio.VoiceHandle = .invalid,
         last_config: ?ui_audio.AudioConfig = null,
+        stream_sources: [GameAudioSchema.stream_count]ActiveStreamSource = @splat(.procedural),
 
-        pub fn init(allocator: std.mem.Allocator, backend: *Backend, initial_config: ui_audio.AudioConfig) !Self {
+        pub fn init(allocator: std.mem.Allocator, backend: *Backend, opts: InitOptions) !Self {
             const music_synths = try allocator.create(sound_bank.MusicSynthPair);
             errdefer allocator.destroy(music_synths);
             music_synths.* = sound_bank.MusicSynthPair.init();
@@ -56,16 +80,57 @@ pub fn GameAudio(comptime Backend: type) type {
             var bank = try sound_bank.ProceduralSoundBank.init(allocator);
             defer bank.deinit(allocator);
 
-            var engine = try Engine.init(backend, bank.initDesc(music_synths));
+            var desc = bank.initDesc(music_synths);
+            if (opts.music_paths.bgm_title != null) desc.streams.bgm_title = .unloaded;
+            if (opts.music_paths.bgm_play != null) desc.streams.bgm_play = .unloaded;
+
+            var engine = try Engine.init(backend, desc);
             errdefer engine.deinit();
+
+            var stream_sources: [GameAudioSchema.stream_count]ActiveStreamSource = @splat(.procedural);
+            if (opts.music_paths.bgm_title) |path| {
+                stream_sources[GameAudioSchema.streamIndex(.bgm_title)] = try loadMusicWithFallback(
+                    &engine,
+                    .bgm_title,
+                    path,
+                    .{ .procedural = music_synths.title.streamDesc() },
+                );
+            }
+            if (opts.music_paths.bgm_play) |path| {
+                stream_sources[GameAudioSchema.streamIndex(.bgm_play)] = try loadMusicWithFallback(
+                    &engine,
+                    .bgm_play,
+                    path,
+                    .{ .procedural = music_synths.play.streamDesc() },
+                );
+            }
 
             var self: Self = .{
                 .allocator = allocator,
                 .music_synths = music_synths,
                 .engine = engine,
+                .stream_sources = stream_sources,
             };
-            self.syncAudioConfig(initial_config);
+            self.syncAudioConfig(opts.audio_config);
             return self;
+        }
+
+        fn loadMusicWithFallback(
+            engine: *Engine,
+            id: StreamId,
+            path: [:0]const u8,
+            fallback: zaudio.StreamSource,
+        ) !ActiveStreamSource {
+            if (engine.loadStream(id, .{ .file = path })) {
+                return .file;
+            } else |_| {
+                try engine.loadStream(id, fallback);
+                return .procedural;
+            }
+        }
+
+        pub fn streamSourceKind(self: *const Self, id: StreamId) ActiveStreamSource {
+            return self.stream_sources[GameAudioSchema.streamIndex(id)];
         }
 
         pub fn deinit(self: *Self) void {
@@ -401,4 +466,48 @@ test "GameAudio drives flight hum modulation, pause ducking, music crossfade, st
     try testing.expectEqual(audio.engine.resources.soundHandle(.ui_back), nb.played_history.items[2].sound);
     try testing.expectEqual(@as(u32, 0), nb.non_finite_procedural_samples);
     try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+}
+
+test "GameAudio loads file music tracks when configured and falls back to procedural synth on load failure" {
+    // 1. Valid file paths resolve to `.file` streams without touching procedural synths.
+    {
+        var nb = zaudio.NullBackend.init(testing.allocator);
+        defer nb.deinit();
+
+        var audio = try GameAudio(zaudio.NullBackend).init(testing.allocator, &nb, .{
+            .music_paths = MusicTrackPaths.shipped_files,
+        });
+        defer audio.deinit();
+
+        try testing.expectEqual(ActiveStreamSource.file, audio.streamSourceKind(.bgm_title));
+        try testing.expectEqual(ActiveStreamSource.file, audio.streamSourceKind(.bgm_play));
+
+        const snap: RenderSnapshot = .{ .phase = .title };
+        audio.update(.{ .snapshot = &snap, .dt = 0.05 });
+        try testing.expect(audio.engine.isStreamPlaying(.bgm_title));
+        try testing.expectEqual(@as(u32, 0), nb.total_procedural_pumps);
+    }
+
+    // 2. When a backend fails to open a file path, `GameAudio` transparently falls back to `.procedural`.
+    {
+        var nb = zaudio.NullBackend.init(testing.allocator);
+        defer nb.deinit();
+
+        // Empty path triggers `error.InvalidAudioPath` in NullBackend.createStream -> fallback to synth.
+        var audio = try GameAudio(zaudio.NullBackend).init(testing.allocator, &nb, .{
+            .music_paths = .{
+                .bgm_title = "",
+                .bgm_play = MusicTrackPaths.shipped_files.bgm_play,
+            },
+        });
+        defer audio.deinit();
+
+        try testing.expectEqual(ActiveStreamSource.procedural, audio.streamSourceKind(.bgm_title));
+        try testing.expectEqual(ActiveStreamSource.file, audio.streamSourceKind(.bgm_play));
+
+        const snap: RenderSnapshot = .{ .phase = .title };
+        audio.update(.{ .snapshot = &snap, .dt = 0.05 });
+        try testing.expect(audio.engine.isStreamPlaying(.bgm_title));
+        try testing.expect(nb.total_procedural_pumps >= 1);
+    }
 }

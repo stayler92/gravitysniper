@@ -10,6 +10,7 @@ const gravity_sniper = @import("gravity_sniper");
 const rl = @import("platform/c.zig").rl;
 const app_shell = @import("app_shell.zig");
 const audio_raylib = @import("platform/audio_raylib.zig");
+const content_storage = @import("platform/content_storage.zig");
 const controls = @import("platform/controls.zig");
 const display_raylib = @import("platform/display_raylib.zig");
 const render_raylib = @import("platform/render_raylib.zig");
@@ -199,9 +200,12 @@ pub fn main(init: std.process.Init) !void {
     var backend = RaylibBackend.init(gpa);
     defer backend.deinit();
 
-    var audio_backend = audio_raylib.RaylibAudioBackend.init(gpa);
+    var audio_backend = audio_raylib.RaylibAudioBackend.init(gpa, init.io);
     defer audio_backend.deinit();
-    var audio = try game_audio.GameAudio(audio_raylib.RaylibAudioBackend).init(gpa, &audio_backend, loaded_settings.audio);
+    var audio = try game_audio.GameAudio(audio_raylib.RaylibAudioBackend).init(gpa, &audio_backend, .{
+        .audio_config = loaded_settings.audio,
+        .music_paths = game_audio.MusicTrackPaths.shipped_files,
+    });
     defer audio.deinit();
 
     const init_mon = display_raylib.queryCurrentMonitor();
@@ -251,9 +255,11 @@ pub fn main(init: std.process.Init) !void {
         .display = loaded_settings.display,
         .display_draft = loaded_settings.display,
     };
+    defer app.deinit(gpa);
     app.leaderboard = storage.loadLeaderboard(init.io, gpa, storage.DEFAULT_LEADERBOARD_FILENAME);
     var game = try Game.init(gpa, .{});
     defer game.deinit();
+    try app.replaceCatalog(gpa, try content_storage.loadCatalogFromDisk(init.io, gpa, content_storage.DEFAULT_LEVELS_DIR), &game);
 
     const editor_host_mod = @import("editor/host.zig");
     var editor_host: if (app_build_options.enable_editor) ?editor_host_mod.EditorHost else void =
@@ -350,10 +356,9 @@ pub fn main(init: std.process.Init) !void {
         if (comptime app_build_options.enable_editor) {
             if (in_editor) {
                 if (editor_host == null) {
-                    editor_host = try editor_host_mod.EditorHost.init(gpa);
+                    editor_host = try editor_host_mod.EditorHost.init(gpa, init.io);
                 }
                 const eh = &editor_host.?;
-                try processEditorStorageRequests(init.io, gpa, eh);
 
                 if (eh.submode == .edit) {
                     const ed_in = controls.pollEditorInput();
@@ -432,7 +437,7 @@ pub fn main(init: std.process.Init) !void {
         // (e.g. F3 Performance close button) remain interactive in Editor mode as well.
         // Any `display_apply_requested` flag raised by UI events applies cleanly at the top
         // of the next frame before surface dimensions, fonts, and Clay layout are resolved.
-        try app_shell.handleUiEvents(&app, &game, ui.eventsSlice());
+        try app_shell.handleUiEvents(gpa, &app, &game, ui.eventsSlice());
 
         var overlay_storage: game_render.EditorRenderOverlay = undefined;
         var maybe_editor_overlay: ?*const game_render.EditorRenderOverlay = null;
@@ -441,11 +446,14 @@ pub fn main(init: std.process.Init) !void {
             if (in_editor) {
                 const eh = &editor_host.?;
                 try eh.handleEvents(ui.editorEventsSlice());
-                try processEditorStorageRequests(init.io, gpa, eh);
 
                 if (eh.exit_requested) {
                     eh.exit_requested = false;
                     if (eh.submode == .playtest) try eh.exitPlaytest();
+                    if (eh.catalog_dirty) {
+                        eh.catalog_dirty = false;
+                        try app.replaceCatalog(gpa, try content_storage.loadCatalogFromDisk(init.io, gpa, content_storage.DEFAULT_LEVELS_DIR), &game);
+                    }
                     app.mode = .game;
                     game.returnToTitle();
                     active_snapshot = game.renderSnapshot();
@@ -516,38 +524,6 @@ pub fn main(init: std.process.Init) !void {
                 .ui_ms = @floatCast(@max(0.0, (t_ui_end - t_ui_start) * 1000.0)),
                 .render_ms = backend.last_render_ms,
             });
-        }
-    }
-}
-
-fn processEditorStorageRequests(
-    io: std.Io,
-    gpa: std.mem.Allocator,
-    eh: *@import("editor/host.zig").EditorHost,
-) !void {
-    if (comptime !app_build_options.enable_editor) return;
-
-    if (eh.save_requested) {
-        eh.save_requested = false;
-        var pbuf: [128]u8 = undefined;
-        const path = storage.formatLevelSlotPath(&pbuf, eh.slot_index);
-        if (storage.saveLevelJson(io, gpa, path, &eh.editor.level)) {
-            eh.editor.markSaved();
-            eh.setStatus(false, "Saved {s}", .{path});
-        } else |err| {
-            eh.setStatus(true, "Save failed ({s}): {s}", .{ path, @errorName(err) });
-        }
-    }
-    if (eh.load_requested) {
-        eh.load_requested = false;
-        var pbuf: [128]u8 = undefined;
-        const path = storage.formatLevelSlotPath(&pbuf, eh.slot_index);
-        if (storage.loadLevelJson(io, gpa, path)) |loaded_lvl| {
-            var lvl = loaded_lvl;
-            defer lvl.deinit(gpa);
-            try eh.applyLoadedLevel(&lvl, path);
-        } else |err| {
-            eh.setStatus(true, "Load failed ({s}): {s}", .{ path, @errorName(err) });
         }
     }
 }
@@ -675,6 +651,7 @@ test "platform, game_render, and Clay UI modules" {
         _ = @import("ui/screens/editor/root.zig");
     }
     _ = controls;
+    _ = content_storage;
     _ = audio_raylib;
     _ = display_raylib;
     _ = render_raylib;
@@ -731,13 +708,15 @@ test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle
     var vfx_state = game_render.VfxState.init();
     const kb = ui_shell.ActionKeyNames.defaults();
 
-    var host = try editor_host_mod.EditorHost.init(alloc);
+    var host = try editor_host_mod.EditorHost.init(alloc, testing.io);
     defer host.deinit();
     host.editor.camera.grid_snap = false;
 
-    // 1. Load shipped Hole 9 (Black Hole, White Hole, Reflector, Wormhole pair, orbiting Target)
-    try host.loadShippedHole(9);
-    try host.checkSolvable();
+    // 1. Load fixture Hole 9 (Black Hole, White Hole, Reflector, Wormhole pair, orbiting Target)
+    const hole9 = gravity_sniper.test_fixtures.holeByIndex(9);
+    try host.loadHoleSpec(&hole9, "Test Hole 9");
+    try host.startSolveCheck();
+    host.waitForSolve();
     try testing.expect(host.solver_status == .solvable);
     host.pinSolverWinningShot();
     const orig_arc_end = host.pinned_sim.final_pos;
@@ -836,13 +815,58 @@ test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle
     var expected_copy = try host.editor.level.clone(alloc);
     defer expected_copy.deinit(alloc);
 
-    try storage.saveLevelJson(testing.io, alloc, tmp_path, &host.editor.level);
+    try content_storage.saveLevelJson(testing.io, alloc, tmp_path, &host.editor.level);
     host.editor.markSaved();
     try testing.expect(!host.editor.isDirty());
 
-    var reloaded = try storage.loadLevelJson(testing.io, alloc, tmp_path);
+    var reloaded = try content_storage.loadLevelJson(testing.io, alloc, tmp_path);
     defer reloaded.deinit(alloc);
-    try host.applyLoadedLevel(&reloaded, tmp_path);
+    try host.applyLoadedLevel(&reloaded, tmp_path, null);
     try testing.expect(host.editor.level.eql(&expected_copy));
+    try testing.expectEqualStrings(tmp_path, host.active_file_path.?);
     try testing.expect(!host.editor.isDirty());
+}
+
+test "GameAudio with RaylibAudioBackend streams shipped OGG music files and falls back to synth when missing" {
+    const testing = std.testing;
+    rl.SetTraceLogLevel(rl.LOG_ERROR);
+    defer rl.SetTraceLogLevel(rl.LOG_INFO);
+
+    var backend = audio_raylib.RaylibAudioBackend.init(testing.allocator, testing.io);
+    defer backend.deinit();
+
+    // 1. Shipped OGG files in assets/music/ load cleanly as `.file` streams.
+    {
+        var audio = try game_audio.GameAudio(audio_raylib.RaylibAudioBackend).init(testing.allocator, &backend, .{
+            .audio_config = .{ .master_volume = 0 },
+            .music_paths = game_audio.MusicTrackPaths.shipped_files,
+        });
+        defer audio.deinit();
+
+        try testing.expectEqual(game_audio.ActiveStreamSource.file, audio.streamSourceKind(.bgm_title));
+        try testing.expectEqual(game_audio.ActiveStreamSource.file, audio.streamSourceKind(.bgm_play));
+
+        const snap: gravity_sniper.RenderSnapshot = .{ .phase = .title };
+        audio.update(.{ .snapshot = &snap, .audio_config = .{ .master_volume = 0 }, .dt = 0.016 });
+        if (backend.isDeviceReady()) {
+            try testing.expect(backend.isPumpThreadRunning());
+        }
+    }
+
+    // 2. Missing file falls back transparently to procedural synth when audio device is active.
+    if (backend.isDeviceReady()) {
+        var audio = try game_audio.GameAudio(audio_raylib.RaylibAudioBackend).init(testing.allocator, &backend, .{
+            .audio_config = .{ .master_volume = 0 },
+            .music_paths = .{
+                .bgm_title = "assets/music/nonexistent_track.ogg",
+                .bgm_play = game_audio.MusicTrackPaths.shipped_files.bgm_play,
+            },
+        });
+        defer audio.deinit();
+
+        try testing.expectEqual(game_audio.ActiveStreamSource.procedural, audio.streamSourceKind(.bgm_title));
+        try testing.expectEqual(game_audio.ActiveStreamSource.file, audio.streamSourceKind(.bgm_play));
+    }
+
+    try testing.expectEqual(@as(usize, 0), backend.liveResourceCount());
 }
