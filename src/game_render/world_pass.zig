@@ -11,6 +11,7 @@ const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
 const grid = @import("grid.zig");
+const background = @import("background.zig");
 const style_mod = @import("style.zig");
 
 const types = gravity_sniper.types;
@@ -69,8 +70,54 @@ pub fn fitPlayfield(slot: Rect, shake_offset: [2]f32) ViewportTransform {
     return base.withOffset(shake_offset[0] * base.scale, shake_offset[1] * base.scale);
 }
 
-/// Emits all playfield visuals for `snap` into `batch` using `st`.
-pub fn drawWorldStyled(
+/// Emits all pre-lensing playfield visuals (parallax starfield backdrop, warped grid,
+/// obstacles, aim ray, sniper, and active projectile + trail) into `batch` so
+/// `GravityLensPass` can optically bend both the background stars and grazing bullets.
+pub fn drawSceneRawStyled(
+    snap: *const RenderSnapshot,
+    slot: Rect,
+    shake_offset: [2]f32,
+    parallax_offset: [2]f32,
+    display_time: f32,
+    starfield_shader: anytype,
+    st: *const RenderStyle,
+    batch: *SortedBatch,
+) !void {
+    if (slot.width <= 2.0 or slot.height <= 2.0) return;
+    const vp = fitPlayfield(slot, shake_offset);
+
+    batch.setScissor(slot);
+    defer batch.setScissor(null);
+
+    const arena_rect = vp.drawRect();
+    try starfield_shader.bind(batch, background.buildStarfieldUniforms(snap, arena_rect, parallax_offset, shake_offset, display_time, st));
+    try batch.drawSprite(
+        Layer.arena_bg,
+        arena_rect,
+        batch.white_texture,
+        .full,
+        Color.white,
+        0.0,
+        .{ 0.5, 0.5 },
+    );
+    try starfield_shader.unbind(batch);
+
+    try drawWarpedGrid(vp, snap, st, batch);
+    try drawSpeedZones(vp, snap, display_time, st, batch);
+    try drawTeeBoundary(vp, snap, st, batch);
+    try drawGhostTrails(vp, snap, st, batch);
+    try drawWormholes(vp, snap, display_time, st, batch);
+    try drawBlocks(vp, snap, st, batch);
+    try drawReflectors(vp, snap, st, batch);
+    try drawTargets(vp, snap, display_time, st, batch);
+    try drawAimRay(vp, snap, st, batch);
+    try drawSniper(vp, snap, st, batch);
+    try drawActiveProjectile(vp, snap, st, batch);
+}
+
+/// Emits post-lensing sharp playfield overlays: Black Hole singularities & White Hole domes
+/// at their exact physical collision radii, plus the crisp unwarped neon arena perimeter frame.
+pub fn drawWellOverlayStyled(
     snap: *const RenderSnapshot,
     slot: Rect,
     shake_offset: [2]f32,
@@ -86,33 +133,8 @@ pub fn drawWorldStyled(
     defer batch.setScissor(null);
 
     const arena_rect = vp.drawRect();
-    try batch.drawRect(Layer.arena_bg, arena_rect, st.arena_bg);
-
-    try drawWarpedGrid(vp, snap, st, batch);
-    try drawSpeedZones(vp, snap, display_time, st, batch);
-    try drawTeeBoundary(vp, snap, st, batch);
-    try drawGhostTrails(vp, snap, st, batch);
-    try drawWormholes(vp, snap, display_time, st, batch);
     try drawGravityWells(vp, snap, display_time, black_hole_shader, st, batch);
-    try drawBlocks(vp, snap, st, batch);
-    try drawReflectors(vp, snap, st, batch);
-    try drawTargets(vp, snap, display_time, st, batch);
-    try drawAimRay(vp, snap, st, batch);
-    try drawSniper(vp, snap, st, batch);
-    try drawActiveProjectile(vp, snap, st, batch);
     try drawArenaPerimeter(vp, arena_rect, st, batch);
-}
-
-/// Convenience wrapper rendering with the default `style.tron` palette.
-pub fn drawWorld(
-    snap: *const RenderSnapshot,
-    slot: Rect,
-    shake_offset: [2]f32,
-    display_time: f32,
-    black_hole_shader: anytype,
-    batch: *SortedBatch,
-) !void {
-    return drawWorldStyled(snap, slot, shake_offset, display_time, black_hole_shader, &style_mod.tron, batch);
 }
 
 fn drawArenaPerimeter(vp: ViewportTransform, arena_rect: Rect, st: *const RenderStyle, batch: *SortedBatch) !void {
@@ -873,12 +895,44 @@ fn drawActiveProjectile(vp: ViewportTransform, snap: *const RenderSnapshot, st: 
 }
 
 /// Comptime-typed pass constructor parameterized by the application's `FrameCtx` and `SchemaType`.
-/// Renders the entire playfield into the offscreen `.scene` render target.
+/// Renders the parallax starfield, warped grid, obstacles, sniper, and active projectile into `.scene_raw`
+/// so `GravityLensPass` can optically distort both the starfield and grazing projectiles.
 pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
     return struct {
         pub fn run(
             ctx: *const FrameCtx,
-            out: zrend.WriteTarget(.scene, .{ .load = .clear, .clear_color = clear_color }),
+            out: zrend.WriteTarget(.scene_raw, .{ .load = .clear, .clear_color = clear_color }),
+            starfield: zrend.UseShader(SchemaType, .starfield),
+            batch: *SortedBatch,
+        ) !void {
+            const scene_rect: Rect = .{
+                .x = 0.0,
+                .y = 0.0,
+                .width = @floatFromInt(@max(out.width, 1)),
+                .height = @floatFromInt(@max(out.height, 1)),
+            };
+            try drawSceneRawStyled(
+                ctx.snapshot,
+                scene_rect,
+                ctx.shake_offset,
+                ctx.parallax_offset,
+                ctx.display_time,
+                starfield,
+                ctx.style,
+                batch,
+            );
+        }
+    };
+}
+
+/// Comptime-typed post-lensing overlay pass rendering Black Holes, White Holes, and the crisp
+/// arena perimeter frame onto `.scene` after `GravityLensPass` so lethal event horizons and
+/// borders stay razor-sharp and hitbox-exact.
+pub fn WellOverlayPass(comptime FrameCtx: type, comptime SchemaType: type) type {
+    return struct {
+        pub fn run(
+            ctx: *const FrameCtx,
+            out: zrend.WriteTarget(.scene, .{ .load = .load }),
             black_hole: zrend.UseShader(SchemaType, .black_hole),
             batch: *SortedBatch,
         ) !void {
@@ -888,25 +942,30 @@ pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
                 .width = @floatFromInt(@max(out.width, 1)),
                 .height = @floatFromInt(@max(out.height, 1)),
             };
-            try drawWorldStyled(ctx.snapshot, scene_rect, ctx.shake_offset, ctx.display_time, black_hole, ctx.style, batch);
+            try drawWellOverlayStyled(ctx.snapshot, scene_rect, ctx.shake_offset, ctx.display_time, black_hole, ctx.style, batch);
         }
     };
 }
 
-test "WorldPass renders Hole 10 with all six obstacle types in minimal sorted batches" {
+test "WorldPass and WellOverlayPass render Hole 10 with all six obstacle types in minimal sorted batches" {
     const allocator = std.testing.allocator;
     const TestSchema = zrend.Schema(.{
         .shaders = .{
+            .starfield = .{ .Uniforms = background.StarfieldUniforms },
             .black_hole = .{ .Uniforms = BlackHoleUniforms },
         },
     });
+    const StarfieldBinding = zrend.UseShader(TestSchema, .starfield);
     const BlackHoleBinding = zrend.UseShader(TestSchema, .black_hole);
 
     var nb = zrend.NullBackend.init(allocator);
     defer nb.deinit();
 
+    const sf_handle = try nb.createShader(.{});
+    defer nb.destroyShader(sf_handle);
     const bh_handle = try nb.createShader(.{});
     defer nb.destroyShader(bh_handle);
+    const sf_shader: StarfieldBinding = .{ .handle = sf_handle };
     const bh_shader: BlackHoleBinding = .{ .handle = bh_handle };
 
     var game = try gravity_sniper.Game.init(allocator, .{});
@@ -922,17 +981,26 @@ test "WorldPass renders Hole 10 with all six obstacle types in minimal sorted ba
     try std.testing.expectEqual(@as(usize, 2), snap.speedZoneSlice().len);
     try std.testing.expectEqual(@as(usize, 1), snap.wormholeSlice().len);
 
+    const slot: Rect = .{ .x = 0, .y = 48, .width = 1280, .height = 636 };
+
     nb.beginFrame(1280, 720);
     nb.beginPass(null, clear_color);
     batch.reset(nb.whiteTexture());
-    try drawWorld(snap, .{ .x = 0, .y = 48, .width = 1280, .height = 636 }, .{ 0, 0 }, 1.25, bh_shader, &batch);
+    try drawSceneRawStyled(snap, slot, .{ 0, 0 }, .{ 0.02, -0.01 }, 1.25, sf_shader, &style_mod.tron, &batch);
+    try batch.flush(&nb);
+    nb.endPass();
+
+    nb.beginPass(null, null);
+    batch.reset(nb.whiteTexture());
+    try drawWellOverlayStyled(snap, slot, .{ 0, 0 }, 1.25, bh_shader, &style_mod.tron, &batch);
     try batch.flush(&nb);
     nb.endPass();
     nb.endFrame();
 
-    // 1 black hole shader batch + pre/post untextured batches = 3 total batches!
-    try std.testing.expectEqual(@as(u32, 3), nb.stats.batch_count);
-    try std.testing.expectEqual(@as(u32, 4), nb.stats.uniform_uploads);
+    // Pass 1: starfield shader batch + untextured world batch = 2.
+    // Pass 2: white hole untextured + black hole shader + arena perimeter untextured = 3 -> 5 total!
+    try std.testing.expectEqual(@as(u32, 5), nb.stats.batch_count);
+    try std.testing.expectEqual(@as(u32, 8 + 4), nb.stats.uniform_uploads);
     try std.testing.expect(nb.stats.triangle_count > 4000);
     try std.testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
     try std.testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
@@ -943,16 +1011,16 @@ test "WorldPass renders indestructible solid block (max_hp == 0) without HP diam
     const allocator = std.testing.allocator;
     const TestSchema = zrend.Schema(.{
         .shaders = .{
-            .black_hole = .{ .Uniforms = BlackHoleUniforms },
+            .starfield = .{ .Uniforms = background.StarfieldUniforms },
         },
     });
-    const BlackHoleBinding = zrend.UseShader(TestSchema, .black_hole);
+    const StarfieldBinding = zrend.UseShader(TestSchema, .starfield);
 
     var nb = zrend.NullBackend.init(allocator);
     defer nb.deinit();
-    const bh_handle = try nb.createShader(.{});
-    defer nb.destroyShader(bh_handle);
-    const bh_shader: BlackHoleBinding = .{ .handle = bh_handle };
+    const sf_handle = try nb.createShader(.{});
+    defer nb.destroyShader(sf_handle);
+    const sf_shader: StarfieldBinding = .{ .handle = sf_handle };
 
     var batch = try SortedBatch.init(allocator, .{});
     defer batch.deinit();
@@ -971,7 +1039,7 @@ test "WorldPass renders indestructible solid block (max_hp == 0) without HP diam
     nb.beginFrame(1280, 720);
     nb.beginPass(null, clear_color);
     batch.reset(nb.whiteTexture());
-    try drawWorld(&snap_solid, slot, .{ 0, 0 }, 0.0, bh_shader, &batch);
+    try drawSceneRawStyled(&snap_solid, slot, .{ 0, 0 }, .{ 0, 0 }, 0.0, sf_shader, &style_mod.tron, &batch);
     try batch.flush(&nb);
     nb.endPass();
     nb.endFrame();
@@ -984,7 +1052,7 @@ test "WorldPass renders indestructible solid block (max_hp == 0) without HP diam
     nb.beginFrame(1280, 720);
     nb.beginPass(null, clear_color);
     batch.reset(nb.whiteTexture());
-    try drawWorld(&snap_hp2, slot, .{ 0, 0 }, 0.0, bh_shader, &batch);
+    try drawSceneRawStyled(&snap_hp2, slot, .{ 0, 0 }, .{ 0, 0 }, 0.0, sf_shader, &style_mod.tron, &batch);
     try batch.flush(&nb);
     nb.endPass();
     nb.endFrame();

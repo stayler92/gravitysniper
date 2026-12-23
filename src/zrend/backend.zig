@@ -59,32 +59,69 @@ pub const ShaderSource = struct {
     fragment_src: ?[:0]const u8 = null,
 };
 
-/// Comptime-checks that every field in a shader `Uniforms` struct maps cleanly to `UniformValue`.
+pub const MAX_UNIFORM_ARRAY_LEN: usize = 32;
+
+fn isScalarOrVecUniformType(comptime T: type) bool {
+    return T == f32 or T == [2]f32 or T == [3]f32 or T == [4]f32 or T == i32 or T == TextureHandle;
+}
+
+fn isUniformArrayType(comptime T: type) bool {
+    const info = @typeInfo(T);
+    if (info != .array) return false;
+    const arr = info.array;
+    if (arr.len == 0 or arr.len > MAX_UNIFORM_ARRAY_LEN) return false;
+    // Fixed-size arrays of scalars or vec2/vec3/vec4 (avoid treating [2]f32/[3]f32/[4]f32 as arrays).
+    if (T == [2]f32 or T == [3]f32 or T == [4]f32) return false;
+    return arr.child == f32 or
+        arr.child == [2]f32 or
+        arr.child == [3]f32 or
+        arr.child == [4]f32 or
+        arr.child == i32;
+}
+
+fn toUniformValue(comptime T: type, val: T) UniformValue {
+    return switch (T) {
+        f32 => .{ .float = val },
+        [2]f32 => .{ .vec2 = val },
+        [3]f32 => .{ .vec3 = val },
+        [4]f32 => .{ .vec4 = val },
+        i32 => .{ .int = val },
+        TextureHandle => .{ .texture = val },
+        else => unreachable,
+    };
+}
+
+/// Comptime-checks that every field in a shader `Uniforms` struct maps cleanly to `UniformValue`
+/// (including fixed-size arrays up to `MAX_UNIFORM_ARRAY_LEN` elements, emitted as `name[i]`).
 pub fn validateUniformStruct(comptime T: type) void {
     const info = @typeInfo(T);
     if (info != .@"struct") {
         @compileError("zrend: shader Uniforms type must be a struct, got " ++ @typeName(T));
     }
     inline for (info.@"struct".field_names, info.@"struct".field_types) |fname, ftype| {
-        if (ftype != f32 and
-            ftype != [2]f32 and
-            ftype != [3]f32 and
-            ftype != [4]f32 and
-            ftype != i32 and
-            ftype != TextureHandle)
-        {
+        if (comptime !isScalarOrVecUniformType(ftype) and !isUniformArrayType(ftype)) {
             @compileError("zrend: unsupported uniform field '" ++ fname ++ "' of type " ++ @typeName(ftype) ++
-                " in " ++ @typeName(T) ++ " (supported: f32, [2]f32, [3]f32, [4]f32, i32, TextureHandle)");
+                " in " ++ @typeName(T) ++ " (supported: f32, [2]f32, [3]f32, [4]f32, i32, TextureHandle, or fixed arrays thereof)");
         }
     }
 }
 
 pub fn uniformFieldCount(comptime T: type) usize {
     validateUniformStruct(T);
-    return @typeInfo(T).@"struct".field_names.len;
+    const s = @typeInfo(T).@"struct";
+    comptime var total: usize = 0;
+    inline for (s.field_types) |ftype| {
+        if (comptime isUniformArrayType(ftype)) {
+            total += @typeInfo(ftype).array.len;
+        } else {
+            total += 1;
+        }
+    }
+    return total;
 }
 
 /// Encodes a typed Zig `Uniforms` struct into a stack-allocated slice of `UniformBinding`s.
+/// Fixed-size array fields are flattened at comptime into indexed GLSL element names (`name[0]`, ...).
 pub fn encodeUniforms(
     comptime T: type,
     uniforms: T,
@@ -92,21 +129,26 @@ pub fn encodeUniforms(
 ) []const UniformBinding {
     validateUniformStruct(T);
     const s = @typeInfo(T).@"struct";
-    inline for (s.field_names, s.field_types, 0..) |fname, ftype, i| {
+    comptime var cursor: usize = 0;
+    inline for (s.field_names, s.field_types) |fname, ftype| {
         const val = @field(uniforms, fname);
-        const uv: UniformValue = switch (ftype) {
-            f32 => .{ .float = val },
-            [2]f32 => .{ .vec2 = val },
-            [3]f32 => .{ .vec3 = val },
-            [4]f32 => .{ .vec4 = val },
-            i32 => .{ .int = val },
-            TextureHandle => .{ .texture = val },
-            else => unreachable,
-        };
-        out[i] = .{
-            .name = fname,
-            .value = uv,
-        };
+        if (comptime isUniformArrayType(ftype)) {
+            const arr_info = @typeInfo(ftype).array;
+            inline for (0..arr_info.len) |elem_idx| {
+                const elem_name = std.fmt.comptimePrint("{s}[{d}]", .{ fname, elem_idx });
+                out[cursor] = .{
+                    .name = elem_name,
+                    .value = toUniformValue(arr_info.child, val[elem_idx]),
+                };
+                cursor += 1;
+            }
+        } else {
+            out[cursor] = .{
+                .name = fname,
+                .value = toUniformValue(ftype, val),
+            };
+            cursor += 1;
+        }
     }
     return out[0..];
 }
@@ -175,4 +217,35 @@ test "encodeUniforms encodes all supported uniform field types" {
     try std.testing.expectApproxEqAbs(@as(f32, 1.5), bindings[0].value.float, 1e-6);
     try std.testing.expectEqual(@as(i32, 2), bindings[3].value.int);
     try std.testing.expectEqual(@as(TextureHandle, @fromBackingInt(@intCast(9))), bindings[4].value.texture);
+}
+
+test "encodeUniforms flattens fixed-size uniform arrays into indexed GLSL element names" {
+    const ArrayUniforms = struct {
+        u_count: i32,
+        u_wells: [3][4]f32,
+        u_weights: [5]f32,
+    };
+    try std.testing.expectEqual(@as(usize, 1 + 3 + 5), uniformFieldCount(ArrayUniforms));
+
+    var buf: [uniformFieldCount(ArrayUniforms)]UniformBinding = undefined;
+    const bindings = encodeUniforms(ArrayUniforms, .{
+        .u_count = 2,
+        .u_wells = .{
+            .{ 0.25, 0.5, 0.03, 1.0 },
+            .{ 0.75, 0.4, 0.04, -0.8 },
+            .{ 0.0, 0.0, 0.0, 0.0 },
+        },
+        .u_weights = .{ 0.5, 1.0, 1.5, 2.0, 2.5 },
+    }, &buf);
+
+    try std.testing.expectEqual(@as(usize, 9), bindings.len);
+    try std.testing.expectEqualStrings("u_count", bindings[0].name);
+    try std.testing.expectEqualStrings("u_wells[0]", bindings[1].name);
+    try std.testing.expectEqualStrings("u_wells[1]", bindings[2].name);
+    try std.testing.expectEqualStrings("u_wells[2]", bindings[3].name);
+    try std.testing.expectEqualStrings("u_weights[0]", bindings[4].name);
+    try std.testing.expectEqualStrings("u_weights[4]", bindings[8].name);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), bindings[1].value.vec4[0], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, -0.8), bindings[2].value.vec4[3], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.5), bindings[8].value.float, 1e-6);
 }

@@ -11,6 +11,7 @@ const ui_hud = @import("../ui/screens/hud.zig");
 
 pub const style = @import("style.zig");
 pub const grid = @import("grid.zig");
+pub const background = @import("background.zig");
 pub const world_pass = @import("world_pass.zig");
 pub const vfx = @import("vfx.zig");
 pub const clay_pass = @import("clay_pass.zig");
@@ -27,6 +28,7 @@ pub const FrameCtx = struct {
     /// Uniform logical-to-physical UI scale applied by `ClayUiPass` (`1.0` = 100%).
     ui_scale: f32 = 1.0,
     shake_offset: [2]f32 = .{ 0.0, 0.0 },
+    parallax_offset: [2]f32 = .{ 0.0, 0.0 },
     display_time: f32 = 0.0,
     clay_commands: []const clay.RenderCommand,
     fonts: *const ui_fonts.FontSet,
@@ -60,6 +62,7 @@ pub const PresentUniforms = struct {
 /// Declarative compile-time render schema for Gravity Sniper.
 pub const GameRenderSchema = zrend.Schema(.{
     .targets = .{
+        .scene_raw = zrend.TargetDesc{ .sizing = .dynamic, .filter = .linear },
         .scene = zrend.TargetDesc{ .sizing = .dynamic, .filter = .linear },
         .bloom_a = zrend.TargetDesc{ .sizing = .dynamic, .filter = .linear },
         .bloom_b = zrend.TargetDesc{ .sizing = .dynamic, .filter = .linear },
@@ -82,6 +85,8 @@ pub const GameRenderSchema = zrend.Schema(.{
         },
     },
     .shaders = .{
+        .starfield = .{ .Uniforms = background.StarfieldUniforms },
+        .gravity_lens = .{ .Uniforms = background.GravityLensUniforms },
         .black_hole = .{ .Uniforms = world_pass.BlackHoleUniforms },
         .bloom_extract = .{ .Uniforms = BloomExtractUniforms },
         .bloom_blur = .{ .Uniforms = BloomBlurUniforms },
@@ -90,11 +95,13 @@ pub const GameRenderSchema = zrend.Schema(.{
 });
 
 /// Total number of render passes executed per frame by `GamePipeline`.
-pub const PIPELINE_PASS_COUNT: u32 = 7;
+pub const PIPELINE_PASS_COUNT: u32 = 9;
 
 /// Empty placeholder shader sources for headless `zrend.NullBackend` pipelines and tests.
 pub fn headlessShaders() GameRenderSchema.ShadersInit {
     return .{
+        .starfield = .{},
+        .gravity_lens = .{},
         .black_hole = .{},
         .bloom_extract = .{},
         .bloom_blur = .{},
@@ -102,16 +109,51 @@ pub fn headlessShaders() GameRenderSchema.ShadersInit {
     };
 }
 
-/// Resizes `.scene` to `(width, height)` and keeps half-resolution bloom ping-pong
-/// targets (`.bloom_a`, `.bloom_b`) synchronized across dynamic `RenderScale` changes.
+/// Resizes `.scene_raw` and `.scene` to `(width, height)` and keeps half-resolution bloom
+/// ping-pong targets (`.bloom_a`, `.bloom_b`) synchronized across dynamic `RenderScale` changes.
 pub fn resizeSceneTargets(pipeline: anytype, backend: anytype, width: u32, height: u32) !void {
     const w = @max(width, 1);
     const h = @max(height, 1);
     const bw = @max(w / 2, 1);
     const bh = @max(h / 2, 1);
+    try pipeline.resizeTarget(backend, .scene_raw, w, h);
     try pipeline.resizeTarget(backend, .scene, w, h);
     try pipeline.resizeTarget(backend, .bloom_a, bw, bh);
     try pipeline.resizeTarget(backend, .bloom_b, bw, bh);
+}
+
+/// Pass 3: Optical gravitational lensing pass reading `.scene_raw` (parallax starfield,
+/// warped grid, obstacles, active projectile + trail, and additive VFX) and refracting light
+/// around every active Black Hole and White Hole into `.scene`.
+pub fn GravityLensPass(comptime FrameCtxType: type, comptime SchemaType: type) type {
+    return struct {
+        pub fn run(
+            ctx: *const FrameCtxType,
+            scene_in: zrend.ReadTarget(.scene_raw),
+            out: zrend.WriteTarget(.scene, .{ .load = .clear, .clear_color = world_pass.clear_color }),
+            lens_shader: zrend.UseShader(SchemaType, .gravity_lens),
+            batch: *zrend.OrderedBatch,
+        ) !void {
+            const dest: zrend.Rect = .{
+                .x = 0.0,
+                .y = 0.0,
+                .width = @floatFromInt(@max(out.width, 1)),
+                .height = @floatFromInt(@max(out.height, 1)),
+            };
+            const uniforms = background.buildGravityLensUniforms(
+                ctx.snapshot,
+                scene_in.width,
+                scene_in.height,
+                scene_in.uv,
+                ctx.shake_offset,
+                ctx.display_time,
+                ctx.style,
+            );
+            try lens_shader.bind(batch, uniforms);
+            try batch.drawSprite(dest, scene_in.texture, scene_in.uv, zrend.Color.white, 0.0, .{ 0.5, 0.5 });
+            try lens_shader.unbind(batch);
+        }
+    };
 }
 
 /// Pass 3: Downsamples `.scene` into half-res `.bloom_a` and extracts emissive neon highlights.
@@ -247,6 +289,8 @@ pub fn GamePipeline(comptime Backend: type) type {
         .{
             world_pass.WorldPass(FrameCtx, GameRenderSchema),
             vfx.VfxPass(FrameCtx),
+            GravityLensPass(FrameCtx, GameRenderSchema),
+            world_pass.WellOverlayPass(FrameCtx, GameRenderSchema),
             BloomExtractPass(FrameCtx, GameRenderSchema),
             BloomBlurHPass(GameRenderSchema),
             BloomBlurVPass(GameRenderSchema),
@@ -317,6 +361,7 @@ pub fn renderGameFrame(pipeline: anytype, backend: anytype, sub: RenderSubmissio
         .playfield_slot = playfield_slot,
         .ui_scale = sub.ui_scale,
         .shake_offset = sub.vfx.shakeOffset(),
+        .parallax_offset = sub.vfx.parallaxOffset(),
         .display_time = sub.vfx.elapsed_time,
         .clay_commands = sub.clay_commands,
         .fonts = sub.fonts,
@@ -373,8 +418,14 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     var vfx_state = VfxState.init();
     const kb = ui_shell.ActionKeyNames.defaults();
 
-    // Post-processing uploads: bloom_extract (4) + blur_h (1) + blur_v (1) + present (5) = 11.
-    const post_uniform_uploads: u32 = 11;
+    // Fixed shader uploads: starfield (7) + gravity_lens (16) + bloom_extract (4) + blur_h (1) + blur_v (1) + present (5) = 34.
+    const fixed_uniform_uploads: u32 = @intCast(
+        zrend.backend.uniformFieldCount(background.StarfieldUniforms) +
+            zrend.backend.uniformFieldCount(background.GravityLensUniforms) +
+            zrend.backend.uniformFieldCount(BloomExtractUniforms) +
+            2 * zrend.backend.uniformFieldCount(BloomBlurUniforms) +
+            zrend.backend.uniformFieldCount(PresentUniforms),
+    );
 
     // 1. Render `.title` frame (Hole 1 backdrop + Cosmic Golf title modal).
     vfx_state.update(game.renderSnapshot(), types.FIXED_DT);
@@ -402,7 +453,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     try pipe.renderFrame(&nb, 1280, 800, &title_ctx);
     try testing.expectEqual(PIPELINE_PASS_COUNT, nb.stats.pass_count);
     try testing.expect(nb.stats.triangle_count > 4000);
-    try testing.expectEqual(@as(u32, 4 * title_bh_wells + post_uniform_uploads), nb.stats.uniform_uploads);
+    try testing.expectEqual(@as(u32, 4 * title_bh_wells + fixed_uniform_uploads), nb.stats.uniform_uploads);
     try testing.expect(nb.stats.batch_count > 0 and nb.stats.batch_count < 64);
     try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);
     try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
@@ -695,8 +746,12 @@ test "GamePipeline renders across varied swapchain sizes, decoupled .scene + blo
             @intFromFloat(@max(1.0, @round(slot.width))),
             @intFromFloat(@max(1.0, @round(slot.height))),
         );
-        // Verify custom PostStyle override flows cleanly through bloom & present passes.
+        // Verify custom StarfieldStyle, GravityLensStyle, and PostStyle overrides flow cleanly.
         var custom_style = style.tron;
+        custom_style.starfield.star_brightness = 0.5;
+        custom_style.starfield.nebula_strength = 0.0;
+        custom_style.lens.strength = if (c.render_scale == .p50) 0.0 else 1.4;
+        custom_style.lens.chromatic_strength = 0.16;
         custom_style.post.bloom_strength = 0.45;
         custom_style.post.scanline_strength = 0.0;
 
@@ -712,6 +767,7 @@ test "GamePipeline renders across varied swapchain sizes, decoupled .scene + blo
             .vfx = &vfx_state,
             .style = &custom_style,
         });
+        try testing.expectEqual([2]u32{ target_res.width, target_res.height }, pipe.targetSize(.scene_raw));
         try testing.expectEqual([2]u32{ target_res.width, target_res.height }, pipe.targetSize(.scene));
         const expected_bloom: [2]u32 = .{ @max(target_res.width / 2, 1), @max(target_res.height / 2, 1) };
         try testing.expectEqual(expected_bloom, pipe.targetSize(.bloom_a));

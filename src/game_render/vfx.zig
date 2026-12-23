@@ -8,6 +8,7 @@ const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
 const world_pass = @import("world_pass.zig");
+const background = @import("background.zig");
 const style_mod = @import("style.zig");
 
 const types = gravity_sniper.types;
@@ -296,6 +297,7 @@ pub const VfxState = struct {
     elapsed_time: f32 = 0.0,
     shake_trauma: f32 = 0.0,
     shake_phase: f32 = 0.0,
+    parallax: background.ParallaxState = .{},
 
     sprites: [32]ActiveSprite = @splat(.{}),
     rings: [24]ShockwaveRing = @splat(.{}),
@@ -337,6 +339,11 @@ pub const VfxState = struct {
         };
     }
 
+    /// Smooth focal parallax offset in normalized world-height units for the starfield backdrop.
+    pub fn parallaxOffset(self: *const VfxState) [2]f32 {
+        return self.parallax.focal_offset;
+    }
+
     /// Consumes unseen `RenderSnapshot` events (`ev.seq > last_seen_seq`) using the default
     /// `style.tron` palette and advances all cosmetic effects by real display `frame_dt`.
     pub fn update(self: *VfxState, snap: *const RenderSnapshot, frame_dt: f32) void {
@@ -347,6 +354,7 @@ pub const VfxState = struct {
     pub fn updateStyled(self: *VfxState, snap: *const RenderSnapshot, frame_dt: f32, st: *const RenderStyle) void {
         const dt = std.math.clamp(frame_dt, 0.0, 0.1);
         self.elapsed_time += dt;
+        self.parallax.update(snap, dt, &st.starfield);
 
         for (snap.eventSlice()) |ev| {
             if (ev.seq <= self.last_seen_seq) continue;
@@ -650,12 +658,13 @@ pub const VfxState = struct {
 };
 
 /// Comptime-typed VFX render pass parameterized by the application's `FrameCtx`.
-/// Composites additive cosmetic VFX into the offscreen `.scene` target over `WorldPass`.
+/// Composites additive cosmetic VFX into the pre-lens `.scene_raw` target over `WorldPass`
+/// so sparks, flashes, and shockwaves refract naturally through nearby gravity lenses.
 pub fn VfxPass(comptime FrameCtx: type) type {
     return struct {
         pub fn run(
             ctx: *const FrameCtx,
-            out: zrend.WriteTarget(.scene, .{ .load = .load }),
+            out: zrend.WriteTarget(.scene_raw, .{ .load = .load }),
             atlas: zrend.UseAtlas(.vfx),
             batch: *SortedBatch,
         ) !void {
