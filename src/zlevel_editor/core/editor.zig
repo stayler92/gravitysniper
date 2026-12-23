@@ -60,6 +60,7 @@ pub const Editor = struct {
     preview_playing: bool = false,
     cursor_world: Vec2 = .{},
     cursor_in_viewport: bool = false,
+    cursor_bypass_snap: bool = false,
 
     revision: u64 = 1,
 
@@ -228,6 +229,139 @@ pub const Editor = struct {
     /// previews update immediately before pointer-up commits the undo snapshot.
     pub fn bumpRevision(self: *Editor) void {
         self.revision += 1;
+    }
+
+    // ------------------------------------------------------------------------
+    // Schema-Validated Property & Transform Mutations (for Inspector / Tools)
+    // ------------------------------------------------------------------------
+
+    pub fn setMetaProp(self: *Editor, name: []const u8, value: format.PropValue) std.mem.Allocator.Error!bool {
+        var clamped = value;
+        for (self.schema.meta_fields) |mf| {
+            if (std.mem.eql(u8, mf.name, name)) {
+                clamped = clampPropValue(&mf, value);
+                break;
+            }
+        }
+        if (self.level.findMeta(name)) |existing| {
+            if (existing.eql(clamped)) return false;
+        }
+        try self.history.pushDiscreteBefore(self.allocator, &self.level);
+        try self.level.setMeta(self.allocator, name, clamped);
+        self.revision += 1;
+        return true;
+    }
+
+    pub fn setSelectedPos(self: *Editor, raw_pos: Vec2) std.mem.Allocator.Error!bool {
+        if (!std.math.isFinite(raw_pos.x) or !std.math.isFinite(raw_pos.y)) return false;
+        const ent = self.selectedEntity() orelse return false;
+        const clamped = if (self.schema.findKind(ent.kind)) |kdef|
+            self.clampPosForKind(kdef, raw_pos)
+        else
+            Vec2{
+                .x = std.math.clamp(raw_pos.x, 0.0, self.level.bounds.width),
+                .y = std.math.clamp(raw_pos.y, 0.0, self.level.bounds.height),
+            };
+        if (ent.pos.approxEql(clamped, 1e-5)) return false;
+        try self.history.pushDiscreteBefore(self.allocator, &self.level);
+        self.selectedEntityMut().?.pos = clamped;
+        self.revision += 1;
+        return true;
+    }
+
+    pub fn setSelectedRot(self: *Editor, rot: f32) std.mem.Allocator.Error!bool {
+        if (!std.math.isFinite(rot)) return false;
+        const ent = self.selectedEntity() orelse return false;
+        if (self.schema.findKind(ent.kind)) |kdef| {
+            if (!kdef.supports_rotation) return false;
+        }
+        if (@abs(ent.rot - rot) <= 1e-5) return false;
+        try self.history.pushDiscreteBefore(self.allocator, &self.level);
+        self.selectedEntityMut().?.rot = rot;
+        self.revision += 1;
+        return true;
+    }
+
+    pub fn setSelectedShapeKind(self: *Editor, sk: format.ShapeKind) std.mem.Allocator.Error!bool {
+        const ent = self.selectedEntity() orelse return false;
+        if (std.meta.activeTag(ent.shape) == sk) return false;
+        const kdef = self.schema.findKind(ent.kind);
+        if (kdef) |kd| {
+            if (!kd.allowsShape(sk)) return false;
+        }
+        var next_shape: format.Shape = if (kdef != null and std.meta.activeTag(kdef.?.default_shape) == sk)
+            kdef.?.default_shape
+        else switch (sk) {
+            .point => .point,
+            .circle => .{ .circle = .{ .radius = 85.0 } },
+            .rect => .{ .rect = .{ .half_w = 70.0, .half_h = 55.0 } },
+            .segment => .{ .segment = .{ .half_length = 100.0, .thickness = 6.0 } },
+        };
+        if (kdef) |kd| {
+            next_shape = kd.clampShape(next_shape);
+        }
+        try self.history.pushDiscreteBefore(self.allocator, &self.level);
+        self.selectedEntityMut().?.shape = next_shape;
+        self.revision += 1;
+        return true;
+    }
+
+    pub fn setSelectedShape(self: *Editor, raw_shape: format.Shape) std.mem.Allocator.Error!bool {
+        if (!raw_shape.isValid()) return false;
+        const ent = self.selectedEntity() orelse return false;
+        const kdef = self.schema.findKind(ent.kind);
+        if (kdef) |kd| {
+            if (!kd.allowsShape(std.meta.activeTag(raw_shape))) return false;
+        }
+        const clamped = if (kdef) |kd| kd.clampShape(raw_shape) else raw_shape;
+        if (ent.shape.approxEql(clamped, 1e-5)) return false;
+        try self.history.pushDiscreteBefore(self.allocator, &self.level);
+        self.selectedEntityMut().?.shape = clamped;
+        self.revision += 1;
+        return true;
+    }
+
+    pub fn setSelectedProp(self: *Editor, name: []const u8, value: format.PropValue) std.mem.Allocator.Error!bool {
+        const ent = self.selectedEntity() orelse return false;
+        var clamped = value;
+        if (self.schema.findKind(ent.kind)) |kdef| {
+            if (kdef.findProp(name)) |pdef| {
+                clamped = clampPropValue(pdef, value);
+            }
+        }
+        if (ent.findProp(name)) |existing| {
+            if (existing.eql(clamped)) return false;
+        }
+        try self.history.pushDiscreteBefore(self.allocator, &self.level);
+        try self.selectedEntityMut().?.setProp(self.allocator, name, clamped);
+        self.revision += 1;
+        return true;
+    }
+
+    pub fn setSelectedMotion(self: *Editor, raw_motion: format.MotionSpec) std.mem.Allocator.Error!bool {
+        const ent = self.selectedEntity() orelse return false;
+        if (self.schema.findKind(ent.kind)) |kdef| {
+            if (!kdef.supports_motion and raw_motion != .static) return false;
+        }
+        const motion: format.MotionSpec = switch (raw_motion) {
+            .static => .static,
+            .patrol => |p| .{ .patrol = .{
+                .dx = if (std.math.isFinite(p.dx)) p.dx else 0.0,
+                .dy = if (std.math.isFinite(p.dy)) p.dy else 0.0,
+                .freq_hz = if (std.math.isFinite(p.freq_hz)) @max(@as(f32, 0.01), p.freq_hz) else 0.22,
+                .phase = if (std.math.isFinite(p.phase)) p.phase else 0.0,
+            } },
+            .orbit => |o| .{ .orbit = .{
+                .radius = if (std.math.isFinite(o.radius)) @max(@as(f32, 1.0), o.radius) else 65.0,
+                .angular_vel = if (std.math.isFinite(o.angular_vel)) o.angular_vel else 0.85,
+                .phase = if (std.math.isFinite(o.phase)) o.phase else 0.0,
+            } },
+        };
+        if (ent.motion.approxEql(motion, 1e-5)) return false;
+        try self.history.pushDiscreteBefore(self.allocator, &self.level);
+        self.selectedEntityMut().?.motion = motion;
+        self.revision += 1;
+        return true;
     }
 
     // ------------------------------------------------------------------------
@@ -410,6 +544,7 @@ pub const Editor = struct {
         }
 
         self.cursor_in_viewport = input.pointer_in_viewport;
+        self.cursor_bypass_snap = input.alt_down;
         self.cursor_world = self.camera.screenToWorld(input.pointer_screen, input.viewport, self.level.bounds);
 
         // Zoom on wheel inside viewport
@@ -601,6 +736,24 @@ pub const Editor = struct {
     }
 };
 
+fn clampPropValue(pdef: *const format.PropDef, value: format.PropValue) format.PropValue {
+    return switch (value) {
+        .float => |v| blk: {
+            var out = if (std.math.isFinite(v)) v else pdef.default_value.float;
+            if (pdef.min_value) |mn| out = @max(out, mn);
+            if (pdef.max_value) |mx| out = @min(out, mx);
+            break :blk .{ .float = out };
+        },
+        .int => |v| blk: {
+            var out = v;
+            if (pdef.min_value) |mn| out = @max(out, @as(i64, @intFromFloat(mn)));
+            if (pdef.max_value) |mx| out = @min(out, @as(i64, @intFromFloat(mx)));
+            break :blk .{ .int = out };
+        },
+        else => value,
+    };
+}
+
 fn applySchemaDefaultMeta(allocator: std.mem.Allocator, level: *Level, schema: *const Schema) std.mem.Allocator.Error!void {
     for (schema.meta_fields) |mf| {
         try level.setMeta(allocator, mf.name, mf.default_value);
@@ -779,4 +932,55 @@ test "Editor Escape during active drag rolls back level and preserves clean/hist
     try testing.expect(!ed.isDirty());
     try testing.expectEqual(undo_before, ed.history.undoCount());
     try testing.expect(ed.revision > rev_before);
+}
+
+test "Editor schema-validated mutators clamp constraints, record discrete undo, and honor Alt ghost bypass" {
+    const gizmos_mod = @import("gizmos.zig");
+    const alloc = testing.allocator;
+    var ed = try Editor.init(alloc, &editor_test_schema);
+    defer ed.deinit();
+
+    // 1. Tee stays locked to x = 72 and y in [80, 640] even under direct setSelectedPos
+    const tid = (try ed.placeEntityAt("tee", .{ .x = 72.0, .y = 360.0 }, true)).?;
+    ed.selectEntity(tid);
+    try testing.expect(try ed.setSelectedPos(.{ .x = 999.0, .y = 10.0 }));
+    try testing.expectApproxEqAbs(@as(f32, 72.0), ed.level.findEntity(tid).?.pos.x, 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 80.0), ed.level.findEntity(tid).?.pos.y, 1e-4);
+    try testing.expect(!(try ed.setSelectedMotion(.{ .orbit = .{ .radius = 40.0, .angular_vel = 1.0, .phase = 0.0 } })));
+
+    // 2. Well shape & prop mutations clamp to Schema bounds and record discrete undo outside drag transactions
+    const wid = (try ed.placeEntityAt("well", .{ .x = 400.0, .y = 300.0 }, true)).?;
+    ed.selectEntity(wid);
+    const undo_before = ed.history.undoCount();
+    try testing.expect(try ed.setSelectedShape(.{ .circle = .{ .radius = 500.0 } }));
+    try testing.expectApproxEqAbs(@as(f32, 80.0), ed.level.findEntity(wid).?.shape.circle.radius, 1e-4);
+    try testing.expectEqual(undo_before + 1, ed.history.undoCount());
+
+    try testing.expect(try ed.setSelectedProp("mass", .{ .float = 99999.0 }));
+    try testing.expectApproxEqAbs(@as(f32, 6000.0), ed.level.findEntity(wid).?.getFloatProp("mass", 0.0), 1e-3);
+    try testing.expect(try ed.undo());
+    try testing.expectApproxEqAbs(@as(f32, 2400.0), ed.level.findEntity(wid).?.getFloatProp("mass", 0.0), 1e-3);
+
+    // 3. Alt snap bypass flows into placement ghost preview
+    ed.camera.grid_snap = true;
+    ed.camera.grid_spacing = 20.0;
+    ed.setPlaceTool("well");
+    try ed.update(.{
+        .viewport = test_vp,
+        .pointer_screen = .{ .x = 313.0, .y = 207.0 },
+        .pointer_in_viewport = true,
+        .alt_down = true,
+    });
+    var gl: gizmos_mod.GizmoList = .{};
+    defer gl.deinit(alloc);
+    try gizmos_mod.buildGizmos(alloc, &ed, &gl);
+    var saw_unsnapped_ghost = false;
+    for (gl.items.items) |item| {
+        if (item.layer == .ghost and item.primitive == .circle_outline) {
+            if (item.primitive.circle_outline.center.approxEql(.{ .x = 313.0, .y = 207.0 }, 1e-3)) {
+                saw_unsnapped_ghost = true;
+            }
+        }
+    }
+    try testing.expect(saw_unsnapped_ghost);
 }

@@ -679,7 +679,7 @@ test "VfxState consumes RenderEvents idempotently and advances impact VFX across
 
     var spec: types.HoleSpec = .{
         .hole_index = 1,
-        .name = "VFX Test",
+        .name = types.HoleName.fromSlice("VFX Test"),
         .par = 2,
         .tee_y = 360.0,
         .target_count = 1,

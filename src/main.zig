@@ -413,8 +413,12 @@ pub fn main(init: std.process.Init) !void {
         );
 
         // 4. Dispatch UI intents and persist leaderboard/settings updates across both modes.
-        // Note: any `display_apply_requested` flag raised by UI events applies cleanly at the top
+        // Note: `ui.eventsSlice()` runs unconditionally so global floating tool windows
+        // (e.g. F3 Performance close button) remain interactive in Editor mode as well.
+        // Any `display_apply_requested` flag raised by UI events applies cleanly at the top
         // of the next frame before surface dimensions, fonts, and Clay layout are resolved.
+        try app_shell.handleUiEvents(&app, &game, ui.eventsSlice());
+
         var overlay_storage: game_render.EditorRenderOverlay = undefined;
         var maybe_editor_overlay: ?*const game_render.EditorRenderOverlay = null;
 
@@ -446,21 +450,15 @@ pub fn main(init: std.process.Init) !void {
                         maybe_editor_overlay = &overlay_storage;
                     }
                 }
-            } else {
-                try app_shell.handleUiEvents(&app, &game, ui.eventsSlice());
-                if (ui.eventsSlice().len > 0) {
-                    try game.refreshSnapshot(frame_alpha);
-                    active_snapshot = game.renderSnapshot();
-                    vfx_state.update(active_snapshot, 0.0);
-                }
-            }
-        } else {
-            try app_shell.handleUiEvents(&app, &game, ui.eventsSlice());
-            if (ui.eventsSlice().len > 0) {
+            } else if (ui.eventsSlice().len > 0) {
                 try game.refreshSnapshot(frame_alpha);
                 active_snapshot = game.renderSnapshot();
                 vfx_state.update(active_snapshot, 0.0);
             }
+        } else if (ui.eventsSlice().len > 0) {
+            try game.refreshSnapshot(frame_alpha);
+            active_snapshot = game.renderSnapshot();
+            vfx_state.update(active_snapshot, 0.0);
         }
 
         if (app.leaderboard_dirty) {

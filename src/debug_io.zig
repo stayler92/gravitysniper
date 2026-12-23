@@ -588,7 +588,7 @@ pub fn DebugSession(comptime Backend: type) type {
             jw.objectField("hole") catch return .{ .err = "write failed" };
             jw.write(snap.hole_index) catch return .{ .err = "write failed" };
             jw.objectField("name") catch return .{ .err = "write failed" };
-            jw.write(snap.hole_name) catch return .{ .err = "write failed" };
+            jw.write(snap.holeNameSlice()) catch return .{ .err = "write failed" };
             jw.objectField("par") catch return .{ .err = "write failed" };
             jw.write(snap.hole_par) catch return .{ .err = "write failed" };
             jw.objectField("mode") catch return .{ .err = "write failed" };

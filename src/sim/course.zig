@@ -29,7 +29,7 @@ fn makeHole(cfg: struct {
 }) HoleSpec {
     var spec: HoleSpec = .{
         .hole_index = cfg.hole_index,
-        .name = cfg.name,
+        .name = types.HoleName.fromSlice(cfg.name),
         .par = cfg.par,
         .tee_y = std.math.clamp(cfg.tee_y, types.SNIPER_MIN_Y, types.SNIPER_MAX_Y),
     };

@@ -43,7 +43,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
         } else {
             const hole = course.holeByIndex(tab);
             clay.text(
-                ui.fmt("Hole {d}: {s}  (Par {d})  |  Per-Stage Best Scores", .{ hole.hole_index, hole.name, hole.par }),
+                ui.fmt("Hole {d}: {s}  (Par {d})  |  Per-Stage Best Scores", .{ hole.hole_index, hole.nameSlice(), hole.par }),
                 theme.coloredText(theme.font.small, colors.accent_gold),
             );
         }

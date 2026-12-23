@@ -35,7 +35,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
             ui.fmt("{s}  |  Hole {d}: {s} (Par {d})", .{
                 snap.play_mode.label(),
                 snap.hole_index,
-                snap.hole_name,
+                snap.holeNameSlice(),
                 snap.hole_par,
             }),
             theme.mutedText(),

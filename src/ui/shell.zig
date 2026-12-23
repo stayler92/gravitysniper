@@ -754,7 +754,7 @@ test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and
 
     var snap: RenderSnapshot = .{
         .hole_index = 3,
-        .hole_name = "Mirror Bank",
+        .hole_name = types.HoleName.fromSlice("Mirror Bank"),
         .hole_par = 3,
         .strokes_this_hole = 2,
         .total_strokes = 6,

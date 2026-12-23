@@ -375,10 +375,38 @@ pub const TargetSpec = struct {
     }
 };
 
+pub const MAX_HOLE_NAME_LEN: usize = 64;
+
+/// Fixed-capacity value-owned hole name safe across `HoleSpec` and `RenderSnapshot`
+/// value copies, comptime `COURSE_HOLES` definitions, and heap-loaded `.level.json` documents.
+pub const HoleName = struct {
+    buf: [MAX_HOLE_NAME_LEN]u8 = initBuf("Hole 1"),
+    len: u8 = 6,
+
+    fn initBuf(raw: []const u8) [MAX_HOLE_NAME_LEN]u8 {
+        var b: [MAX_HOLE_NAME_LEN]u8 = @splat(0);
+        const n = @min(raw.len, MAX_HOLE_NAME_LEN);
+        @memcpy(b[0..n], raw[0..n]);
+        return b;
+    }
+
+    pub fn fromSlice(raw: []const u8) HoleName {
+        const n = @min(raw.len, MAX_HOLE_NAME_LEN);
+        return .{
+            .buf = initBuf(raw[0..n]),
+            .len = @intCast(n),
+        };
+    }
+
+    pub fn slice(self: *const HoleName) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
 /// Complete declarative definition of a predetermined Cosmic Golf hole.
 pub const HoleSpec = struct {
     hole_index: u32 = 1,
-    name: []const u8 = "Hole 1",
+    name: HoleName = HoleName.fromSlice("Hole 1"),
     par: u32 = 3,
     tee_y: f32 = 360.0,
 
@@ -402,6 +430,10 @@ pub const HoleSpec = struct {
 
     pub fn wellSlice(self: *const HoleSpec) []const WellSpec {
         return self.wells[0..self.well_count];
+    }
+
+    pub fn nameSlice(self: *const HoleSpec) []const u8 {
+        return self.name.slice();
     }
 
     pub fn reflectorSlice(self: *const HoleSpec) []const ReflectorSpec {

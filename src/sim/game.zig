@@ -517,7 +517,7 @@ pub const Game = struct {
 
         sim_log.info(.stage, "hole_loaded hole={d} name={s} par={d} tee_y={d:.1} wells={d} refs={d} zones={d} wh={d}", .{
             spec.hole_index,
-            spec.name,
+            spec.nameSlice(),
             spec.par,
             tee_y,
             spec.well_count,
@@ -608,7 +608,7 @@ const testing = std.testing;
 fn makeOpenGoalHole(hole_index: u32, tee_y: f32, par: u32) types.HoleSpec {
     var spec: types.HoleSpec = .{
         .hole_index = hole_index,
-        .name = "Test Hole",
+        .name = types.HoleName.fromSlice("Test Hole"),
         .par = par,
         .tee_y = tee_y,
         .target_count = 1,
@@ -739,7 +739,7 @@ test "Game - live ECS reflector bounce and wormhole warp emit RenderEvents" {
     try game.startPractice(1);
     var spec: types.HoleSpec = .{
         .hole_index = 1,
-        .name = "Bounce Warp Test",
+        .name = types.HoleName.fromSlice("Bounce Warp Test"),
         .par = 3,
         .tee_y = 360.0,
         .reflector_count = 1,

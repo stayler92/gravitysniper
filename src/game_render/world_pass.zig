@@ -90,6 +90,8 @@ pub const DrawWorldOpts = struct {
     display_time: f32 = 0.0,
     style: *const RenderStyle = &style_mod.tron,
     editor_overlay: ?*const editor_overlay.EditorRenderOverlay = null,
+    /// Ratio of `.scene` pixels to physical playfield pixels (`render_scale`) for screen-space editor gizmos.
+    editor_pixel_scale: f32 = 1.0,
 };
 
 /// Emits all playfield visuals for `snap` into `batch`, with optional editor camera/gizmo overlay.
@@ -125,7 +127,7 @@ pub fn drawWorld(
     try drawArenaPerimeter(vp, arena_rect, st, batch);
 
     if (opts.editor_overlay) |ov| {
-        try editor_overlay.drawEditorOverlay(vp, ov, batch);
+        try editor_overlay.drawEditorOverlay(vp, ov, opts.editor_pixel_scale, batch);
     }
 }
 
@@ -902,12 +904,17 @@ pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
                 .width = @floatFromInt(@max(out.width, 1)),
                 .height = @floatFromInt(@max(out.height, 1)),
             };
+            const editor_pixel_scale: f32 = if (ctx.playfield_slot) |pf|
+                if (pf.width > 1.0) scene_rect.width / pf.width else 1.0
+            else
+                1.0;
             try drawWorld(ctx.snapshot, black_hole, .{
                 .slot = scene_rect,
                 .shake_offset = ctx.shake_offset,
                 .display_time = ctx.display_time,
                 .style = ctx.style,
                 .editor_overlay = ctx.editor_overlay,
+                .editor_pixel_scale = editor_pixel_scale,
             }, batch);
         }
     };

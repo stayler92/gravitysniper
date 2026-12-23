@@ -20,7 +20,7 @@ pub fn writeSnapshotJson(session: anytype, jw: *std.json.Stringify) !void {
     try jw.objectField("hole_index");
     try jw.write(s.hole_index);
     try jw.objectField("hole_name");
-    try jw.write(s.hole_name);
+    try jw.write(s.holeNameSlice());
     try jw.objectField("hole_par");
     try jw.write(s.hole_par);
     try jw.objectField("strokes_this_hole");

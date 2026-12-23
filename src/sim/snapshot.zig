@@ -93,7 +93,7 @@ pub const RenderSnapshot = struct {
     phase: RunPhase = .title,
     play_mode: PlayMode = .course,
     hole_index: u32 = 1,
-    hole_name: []const u8 = "Hole 1",
+    hole_name: types.HoleName = types.HoleName.fromSlice("Hole 1"),
     hole_par: u32 = 2,
 
     strokes_this_hole: u32 = 0,
@@ -154,6 +154,10 @@ pub const RenderSnapshot = struct {
         self.sniper = .{};
         self.projectile = .{};
         self.active_trail.clear();
+    }
+
+    pub fn holeNameSlice(self: *const RenderSnapshot) []const u8 {
+        return self.hole_name.slice();
     }
 
     pub fn wellSlice(self: *const RenderSnapshot) []const WellView {

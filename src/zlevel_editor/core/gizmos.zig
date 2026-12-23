@@ -35,11 +35,13 @@ pub const GizmoPrimitive = union(enum) {
         thickness: f32 = 1.5,
         color: ColorRgba,
         dashed: bool = false,
+        screen_space: bool = false,
     },
     circle_filled: struct {
         center: Vec2,
         radius: f32,
         color: ColorRgba,
+        screen_space: bool = false,
     },
     rect_outline: struct {
         center: Vec2,
@@ -157,12 +159,14 @@ pub fn buildGizmos(
                 .center = h.world_pos,
                 .radius = r,
                 .color = if (is_hot) COL_HANDLE_HOT else COL_HANDLE_FILL,
+                .screen_space = true,
             } });
             try list.push(allocator, .handles, .{ .circle_outline = .{
                 .center = h.world_pos,
                 .radius = r,
                 .thickness = 1.8,
                 .color = COL_HANDLE_RIM,
+                .screen_space = true,
             } });
         }
     }
@@ -172,7 +176,7 @@ pub fn buildGizmos(
         switch (ed.tool) {
             .place => |kind| {
                 if (ed.schema.findKind(kind)) |kdef| {
-                    var ghost_pos = ed.camera.snapWorld(ed.cursor_world, false);
+                    var ghost_pos = ed.camera.snapWorld(ed.cursor_world, ed.cursor_bypass_snap);
                     ghost_pos = kdef.axis_lock.clampPos(ghost_pos);
                     ghost_pos.x = std.math.clamp(ghost_pos.x, 0.0, ed.level.bounds.width);
                     ghost_pos.y = std.math.clamp(ghost_pos.y, 0.0, ed.level.bounds.height);

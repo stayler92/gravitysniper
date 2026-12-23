@@ -61,7 +61,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
             for (0..5) |row| {
                 const idx = col * 5 + row;
                 const hole = course.COURSE_HOLES[idx];
-                const btn_label = ui.fmt("{d}. {s}  (Par {d})", .{ hole.hole_index, hole.name, hole.par });
+                const btn_label = ui.fmt("{d}. {s}  (Par {d})", .{ hole.hole_index, hole.nameSlice(), hole.par });
                 const btn_id = clay.ElementId.initIndex("practice_hole_btn", @intCast(idx));
                 const inter = ui.interact(btn_id, .{ .preferred = (idx == 0) });
 

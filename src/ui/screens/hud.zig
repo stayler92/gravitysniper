@@ -172,7 +172,7 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
         defer clay.close();
     }
 
-    clay.text(ui.fmt("{s}", .{snap.hole_name}), theme.mutedText());
+    clay.text(ui.fmt("{s}", .{snap.holeNameSlice()}), theme.mutedText());
 
     if (widgets.statusTogglePill(ui, "hud_perf_toggle", .{
         .label = ui.fmt("{d} FPS", .{view.fps}),

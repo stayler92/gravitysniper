@@ -72,11 +72,13 @@ pub fn cameraViewport(overlay: *const EditorRenderOverlay, slot: Rect) ViewportT
 pub fn drawEditorOverlay(
     vp: ViewportTransform,
     overlay: *const EditorRenderOverlay,
+    pixel_scale: f32,
     batch: *SortedBatch,
 ) !void {
     if (comptime !ENABLED) return;
 
     const zlevel = @import("zlevel_editor");
+    const ps: f32 = if (std.math.isFinite(pixel_scale) and pixel_scale > 1e-3) pixel_scale else 1.0;
 
     // 1. Draw generic gizmo primitives from zlevel-editor
     for (overlay.gizmos) |item| {
@@ -94,18 +96,21 @@ pub fn drawEditorOverlay(
                 const a = vp.toScreen(.{ .x = ln.a.x, .y = ln.a.y });
                 const b = vp.toScreen(.{ .x = ln.b.x, .y = ln.b.y });
                 const col = toColor(ln.color);
-                const w = @max(@as(f32, 1.0), ln.thickness);
+                const w = @max(@as(f32, 1.0), ln.thickness * ps);
                 if (ln.dashed) {
-                    try drawDashedLine(batch, layer, a, b, w, col, 8.0, 5.0);
+                    try drawDashedLine(batch, layer, a, b, w, col, 8.0 * ps, 5.0 * ps);
                 } else {
                     try batch.drawLine(layer, a, b, w, col);
                 }
             },
             .circle_outline => |co| {
                 const c = vp.toScreen(.{ .x = co.center.x, .y = co.center.y });
-                const r = @max(@as(f32, 2.0), vp.scaleLen(co.radius));
+                const r = if (co.screen_space)
+                    @max(@as(f32, 2.0), co.radius * ps)
+                else
+                    @max(@as(f32, 2.0), vp.scaleLen(co.radius));
                 const col = toColor(co.color);
-                const w = @max(@as(f32, 1.0), co.thickness);
+                const w = @max(@as(f32, 1.0), co.thickness * ps);
                 if (co.dashed) {
                     try drawDashedCircle(batch, layer, c, r, w, col);
                 } else {
@@ -115,13 +120,15 @@ pub fn drawEditorOverlay(
             },
             .circle_filled => |cf| {
                 const c = vp.toScreen(.{ .x = cf.center.x, .y = cf.center.y });
-                // Keep handle dots crisp in screen pixels regardless of zoom
-                const r = if (item.layer == .handles) cf.radius else @max(@as(f32, 2.0), vp.scaleLen(cf.radius));
+                const r = if (cf.screen_space)
+                    @max(@as(f32, 2.0), cf.radius * ps)
+                else
+                    @max(@as(f32, 2.0), vp.scaleLen(cf.radius));
                 try batch.drawCircle(layer, c, r, toColor(cf.color), 16);
             },
             .rect_outline => |ro| {
                 const col = toColor(ro.color);
-                const w = @max(@as(f32, 1.0), ro.thickness);
+                const w = @max(@as(f32, 1.0), ro.thickness * ps);
                 const corners_local = [4]zlevel.format.Vec2{
                     .{ .x = -ro.half_w, .y = -ro.half_h },
                     .{ .x = ro.half_w, .y = -ro.half_h },
@@ -137,7 +144,7 @@ pub fn drawEditorOverlay(
                     const a = pts[i];
                     const b = pts[(i + 1) % 4];
                     if (ro.dashed) {
-                        try drawDashedLine(batch, layer, a, b, w, col, 8.0, 5.0);
+                        try drawDashedLine(batch, layer, a, b, w, col, 8.0 * ps, 5.0 * ps);
                     } else {
                         try batch.drawLine(layer, a, b, w, col);
                     }
@@ -145,8 +152,8 @@ pub fn drawEditorOverlay(
             },
             .cross => |cr| {
                 const c = vp.toScreen(.{ .x = cr.center.x, .y = cr.center.y });
-                const sz = @max(@as(f32, 4.0), cr.size);
-                const w = @max(@as(f32, 1.0), cr.thickness);
+                const sz = @max(@as(f32, 4.0), cr.size * ps);
+                const w = @max(@as(f32, 1.0), cr.thickness * ps);
                 const col = toColor(cr.color);
                 try batch.drawLine(layer, .{ .x = c.x - sz, .y = c.y }, .{ .x = c.x + sz, .y = c.y }, w, col);
                 try batch.drawLine(layer, .{ .x = c.x, .y = c.y - sz }, .{ .x = c.x, .y = c.y + sz }, w, col);
@@ -156,11 +163,11 @@ pub fn drawEditorOverlay(
 
     // 2. Draw Gravity Sniper Tier 2 Live Pinned Test-Shot Trajectory
     if (overlay.pinned_trajectory) |traj| {
-        try drawPinnedTrajectory(vp, traj, batch);
+        try drawPinnedTrajectory(vp, traj, ps, batch);
     }
 }
 
-fn drawPinnedTrajectory(vp: ViewportTransform, traj: PinnedTrajectoryView, batch: *SortedBatch) !void {
+fn drawPinnedTrajectory(vp: ViewportTransform, traj: PinnedTrajectoryView, ps: f32, batch: *SortedBatch) !void {
     if (traj.points.len < 2) return;
 
     const base_col: Color = switch (traj.outcome) {
@@ -178,20 +185,20 @@ fn drawPinnedTrajectory(vp: ViewportTransform, traj: PinnedTrajectoryView, batch
         if (wa.distSq(wb) > 95.0 * 95.0) {
             const sa = vp.toScreen(.{ .x = wa.x, .y = wa.y });
             const sb = vp.toScreen(.{ .x = wb.x, .y = wb.y });
-            try batch.drawRing(Layer.trajectory, sa, 4.0, 6.5, 0.0, std.math.tau, 16, Color.rgba(215, 130, 255, 220));
-            try batch.drawRing(Layer.trajectory, sb, 4.0, 6.5, 0.0, std.math.tau, 16, Color.rgba(215, 130, 255, 220));
+            try batch.drawRing(Layer.trajectory, sa, 4.0 * ps, 6.5 * ps, 0.0, std.math.tau, 16, Color.rgba(215, 130, 255, 220));
+            try batch.drawRing(Layer.trajectory, sb, 4.0 * ps, 6.5 * ps, 0.0, std.math.tau, 16, Color.rgba(215, 130, 255, 220));
             continue;
         }
         const sa = vp.toScreen(.{ .x = wa.x, .y = wa.y });
         const sb = vp.toScreen(.{ .x = wb.x, .y = wb.y });
-        try batch.drawLine(Layer.trajectory, sa, sb, 5.0, glow_col);
-        try batch.drawLine(Layer.trajectory, sa, sb, 2.0, base_col);
+        try batch.drawLine(Layer.trajectory, sa, sb, @max(2.0, 5.0 * ps), glow_col);
+        try batch.drawLine(Layer.trajectory, sa, sb, @max(1.0, 2.0 * ps), base_col);
     }
 
     // Impact / endpoint marker
     const end_s = vp.toScreen(.{ .x = traj.final_pos.x, .y = traj.final_pos.y });
-    try batch.drawCircle(Layer.trajectory, end_s, 4.5, base_col, 14);
-    try batch.drawRing(Layer.trajectory, end_s, 7.5, 9.5, 0.0, std.math.tau, 20, base_col);
+    try batch.drawCircle(Layer.trajectory, end_s, 4.5 * ps, base_col, 14);
+    try batch.drawRing(Layer.trajectory, end_s, 7.5 * ps, 9.5 * ps, 0.0, std.math.tau, 20, base_col);
 }
 
 fn toColor(c: anytype) Color {
@@ -255,46 +262,89 @@ fn drawDashedCircle(
 
 const testing = std.testing;
 
-test "editor_overlay renders GizmoList and pinned trajectory cleanly on NullBackend" {
+test "editor_overlay renders GizmoList (with screen-space handle rims across zoom & render_scale) cleanly on NullBackend" {
     if (comptime !ENABLED) return;
 
-    const host_mod = @import("../editor/host.zig");
+    const zlevel = @import("zlevel_editor");
+    const adapter = gravity_sniper.level_adapter;
     const alloc = testing.allocator;
 
-    var host = try host_mod.EditorHost.init(alloc);
-    defer host.deinit();
-    try host.loadShippedHole(9); // moving target + reflector + wormhole + wells
-    try host.checkSolvable();
-    host.pinSolverWinningShot();
-    try host.syncPreview();
+    var ed = try zlevel.core.Editor.init(alloc, &adapter.SCHEMA);
+    defer ed.deinit();
+
+    const hole9 = gravity_sniper.course.holeByIndex(9);
+    var lvl = try adapter.holeSpecToLevel(alloc, &hole9);
+    defer lvl.deinit(alloc);
+    try ed.loadLevel(&lvl);
+    // Select moving target so handles + motion path + links all emit
+    ed.selectEntity(ed.level.entities.items[ed.level.entities.items.len - 1].id);
+
+    var gizmos: zlevel.core.GizmoList = .{};
+    defer gizmos.deinit(alloc);
+    try zlevel.core.buildGizmos(alloc, &ed, &gizmos);
+
+    // Verify handle fill and rim both mark `screen_space = true` so zoom cannot detach them
+    var handle_fills: usize = 0;
+    var handle_rims: usize = 0;
+    for (gizmos.items.items) |item| {
+        if (item.layer == .handles) {
+            switch (item.primitive) {
+                .circle_filled => |cf| {
+                    try testing.expect(cf.screen_space);
+                    handle_fills += 1;
+                },
+                .circle_outline => |co| {
+                    try testing.expect(co.screen_space);
+                    handle_rims += 1;
+                },
+                else => {},
+            }
+        }
+    }
+    try testing.expect(handle_fills > 0 and handle_fills == handle_rims);
+
+    const win = gravity_sniper.course.findWinningShot(&hole9, .{}).?;
+    var bufs: gravity_sniper.physics.FieldBuffers = .{};
+    const field = gravity_sniper.physics.packHoleBodies(&hole9, types.GravityParams.defaults, &bufs);
+    const start_pos = gravity_sniper.physics.muzzlePosition(.{ .x = types.SNIPER_RAIL_X, .y = hole9.tee_y }, win.angle);
+    const start_vel = types.Vec2.fromAngle(win.angle, types.launchSpeedFromPower(win.power));
+    const sim = gravity_sniper.physics.simulateShot(start_pos, start_vel, win.start_t, field, .{ .record_points = true });
 
     var nb = zrend.NullBackend.init(alloc);
     defer nb.deinit();
     var batch = try SortedBatch.init(alloc, .{});
     defer batch.deinit();
 
-    const ov: EditorRenderOverlay = .{
-        .camera = host.editor.camera,
-        .bounds = host.editor.level.bounds,
-        .gizmos = host.gizmos.items.items,
-        .pinned_trajectory = .{
-            .points = host.pinned_sim.pointSlice(),
-            .outcome = host.pinned_sim.outcome,
-            .final_pos = host.pinned_sim.final_pos,
-        },
-    };
-    const slot: Rect = .{ .x = 0, .y = 0, .width = 900, .height = 600 };
-    const vp = cameraViewport(&ov, slot);
+    for ([_]struct { zoom: f32, pixel_scale: f32 }{
+        .{ .zoom = 1.0, .pixel_scale = 1.0 },
+        .{ .zoom = 3.0, .pixel_scale = 0.5 },
+        .{ .zoom = 2.0, .pixel_scale = 1.5 },
+    }) |cfg| {
+        var cam = ed.camera;
+        cam.zoom = cfg.zoom;
+        const ov: EditorRenderOverlay = .{
+            .camera = cam,
+            .bounds = ed.level.bounds,
+            .gizmos = gizmos.items.items,
+            .pinned_trajectory = .{
+                .points = sim.pointSlice(),
+                .outcome = sim.outcome,
+                .final_pos = sim.final_pos,
+            },
+        };
+        const slot: Rect = .{ .x = 0, .y = 0, .width = 900.0 * cfg.pixel_scale, .height = 600.0 * cfg.pixel_scale };
+        const vp = cameraViewport(&ov, slot);
 
-    nb.beginFrame(900, 600);
-    nb.beginPass(null, Color.black);
-    batch.reset(nb.whiteTexture());
-    try drawEditorOverlay(vp, &ov, &batch);
-    try batch.flush(&nb);
-    nb.endPass();
-    nb.endFrame();
+        nb.beginFrame(@intFromFloat(slot.width), @intFromFloat(slot.height));
+        nb.beginPass(null, Color.black);
+        batch.reset(nb.whiteTexture());
+        try drawEditorOverlay(vp, &ov, cfg.pixel_scale, &batch);
+        try batch.flush(&nb);
+        nb.endPass();
+        nb.endFrame();
 
-    try testing.expect(nb.stats.triangle_count > 100);
-    try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
-    try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+        try testing.expect(nb.stats.triangle_count > 100);
+        try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
+        try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+    }
 }

@@ -43,6 +43,7 @@ const GizmoCacheKey = if (!ENABLED) struct {} else struct {
     drag_tag: std.meta.Tag(zlevel.core.ActiveDrag) = .none,
     tool_tag: std.meta.Tag(zlevel.core.ToolMode) = .select,
     cursor_in_viewport: bool = false,
+    cursor_bypass_snap: bool = false,
     cursor_world: zlevel.format.Vec2 = .{},
     grid_visible: bool = true,
     grid_spacing: f32 = 20.0,
@@ -57,6 +58,7 @@ const GizmoCacheKey = if (!ENABLED) struct {} else struct {
             .drag_tag = std.meta.activeTag(ed.drag),
             .tool_tag = std.meta.activeTag(ed.tool),
             .cursor_in_viewport = ed.cursor_in_viewport,
+            .cursor_bypass_snap = if (ed.tool == .place) ed.cursor_bypass_snap else false,
             .cursor_world = if (ed.tool == .place) ed.cursor_world else .{},
             .grid_visible = ed.camera.grid_visible,
             .grid_spacing = ed.camera.grid_spacing,
@@ -72,6 +74,7 @@ const GizmoCacheKey = if (!ENABLED) struct {} else struct {
             a.drag_tag == b.drag_tag and
             a.tool_tag == b.tool_tag and
             a.cursor_in_viewport == b.cursor_in_viewport and
+            a.cursor_bypass_snap == b.cursor_bypass_snap and
             a.cursor_world.approxEql(b.cursor_world, 1e-3) and
             a.grid_visible == b.grid_visible and
             @abs(a.grid_spacing - b.grid_spacing) <= 1e-3;
@@ -95,7 +98,6 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     save_requested: bool = false,
     load_requested: bool = false,
     exit_requested: bool = false,
-    inspector_dragging: bool = false,
 
     // Tier 2: Live Pinned Test-Shot trajectory
     pinned_shot: PinnedShot = .{},
@@ -197,7 +199,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .validation_errors = self.validation_errors,
             .status_text = self.statusText(),
             .status_is_error = self.status_is_error,
-            .inspector_dragging = self.inspector_dragging,
+            .inspector_dragging = self.editor.history.hasActiveTransaction() and self.editor.drag == .none,
         };
     }
 
@@ -257,151 +259,113 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .duplicate_selected => _ = try self.editor.duplicateSelected(),
             .delete_selected => _ = try self.editor.deleteSelected(),
 
-            .set_par => |next_par| {
-                const clamped = std.math.clamp(next_par, 1, 9);
-                if (self.editor.level.getIntMeta("par", 3) != clamped) {
-                    try self.editor.beginEditTransaction();
-                    try self.editor.level.setMeta(self.allocator, "par", .{ .int = clamped });
-                    _ = try self.editor.commitEditTransaction();
-                }
-            },
+            .set_par => |next_par| _ = try self.editor.setMetaProp("par", .{ .int = next_par }),
 
             .inspector_drag_state => |dragging| {
-                if (dragging and !self.inspector_dragging) {
-                    try self.editor.beginEditTransaction();
-                    self.inspector_dragging = true;
-                } else if (!dragging and self.inspector_dragging) {
+                if (dragging) {
+                    if (!self.editor.history.hasActiveTransaction()) {
+                        try self.editor.beginEditTransaction();
+                    }
+                } else if (self.editor.history.hasActiveTransaction() and self.editor.drag == .none) {
                     _ = try self.editor.commitEditTransaction();
-                    self.inspector_dragging = false;
                 }
             },
             .set_selected_pos_x => |x| {
-                if (self.editor.selectedEntityMut()) |ent| {
-                    ent.pos.x = x;
-                    self.editor.bumpRevision();
+                if (self.editor.selectedEntity()) |ent| {
+                    _ = try self.editor.setSelectedPos(.{ .x = x, .y = ent.pos.y });
                 }
             },
             .set_selected_pos_y => |y| {
-                if (self.editor.selectedEntityMut()) |ent| {
-                    ent.pos.y = y;
-                    self.editor.bumpRevision();
+                if (self.editor.selectedEntity()) |ent| {
+                    _ = try self.editor.setSelectedPos(.{ .x = ent.pos.x, .y = y });
                 }
             },
-            .set_selected_rot => |rot| {
-                if (self.editor.selectedEntityMut()) |ent| {
-                    ent.rot = rot;
-                    self.editor.bumpRevision();
-                }
-            },
-            .set_selected_shape_kind => |sk| {
-                if (self.editor.selectedEntityMut()) |ent| {
-                    if (std.meta.activeTag(ent.shape) != sk) {
-                        try self.editor.beginEditTransaction();
-                        ent.shape = switch (sk) {
-                            .point => .point,
-                            .circle => .{ .circle = .{ .radius = 85.0 } },
-                            .rect => .{ .rect = .{ .half_w = 70.0, .half_h = 55.0 } },
-                            .segment => .{ .segment = .{ .half_length = 100.0, .thickness = 6.0 } },
-                        };
-                        _ = try self.editor.commitEditTransaction();
-                    }
-                }
-            },
+            .set_selected_rot => |rot| _ = try self.editor.setSelectedRot(rot),
+            .set_selected_shape_kind => |sk| _ = try self.editor.setSelectedShapeKind(sk),
             .set_selected_circle_radius => |rad| {
-                if (self.editor.selectedEntityMut()) |ent| {
+                if (self.editor.selectedEntity()) |ent| {
                     if (ent.shape == .circle) {
-                        ent.shape.circle.radius = rad;
-                        self.editor.bumpRevision();
+                        _ = try self.editor.setSelectedShape(.{ .circle = .{ .radius = rad } });
                     }
                 }
             },
             .set_selected_rect_half_w => |hw| {
-                if (self.editor.selectedEntityMut()) |ent| {
+                if (self.editor.selectedEntity()) |ent| {
                     if (ent.shape == .rect) {
-                        ent.shape.rect.half_w = hw;
-                        self.editor.bumpRevision();
+                        _ = try self.editor.setSelectedShape(.{ .rect = .{ .half_w = hw, .half_h = ent.shape.rect.half_h } });
                     }
                 }
             },
             .set_selected_rect_half_h => |hh| {
-                if (self.editor.selectedEntityMut()) |ent| {
+                if (self.editor.selectedEntity()) |ent| {
                     if (ent.shape == .rect) {
-                        ent.shape.rect.half_h = hh;
-                        self.editor.bumpRevision();
+                        _ = try self.editor.setSelectedShape(.{ .rect = .{ .half_w = ent.shape.rect.half_w, .half_h = hh } });
                     }
                 }
             },
             .set_selected_segment_half_len => |hl| {
-                if (self.editor.selectedEntityMut()) |ent| {
+                if (self.editor.selectedEntity()) |ent| {
                     if (ent.shape == .segment) {
-                        ent.shape.segment.half_length = hl;
-                        self.editor.bumpRevision();
+                        _ = try self.editor.setSelectedShape(.{ .segment = .{ .half_length = hl, .thickness = ent.shape.segment.thickness } });
                     }
                 }
             },
-            .set_selected_prop_float => |pf| {
-                if (self.editor.selectedEntityMut()) |ent| {
-                    try ent.setProp(self.allocator, pf.name, .{ .float = pf.value });
-                    self.editor.bumpRevision();
-                }
-            },
-            .set_selected_prop_int => |pi| {
-                if (self.editor.selectedEntityMut()) |ent| {
-                    try self.editor.beginEditTransaction();
-                    try ent.setProp(self.allocator, pi.name, .{ .int = pi.value });
-                    _ = try self.editor.commitEditTransaction();
-                }
-            },
+            .set_selected_prop_float => |pf| _ = try self.editor.setSelectedProp(pf.name, .{ .float = pf.value }),
+            .set_selected_prop_int => |pi| _ = try self.editor.setSelectedProp(pi.name, .{ .int = pi.value }),
             .set_selected_motion_kind => |mk| {
-                if (self.editor.selectedEntityMut()) |ent| {
+                if (self.editor.selectedEntity()) |ent| {
                     if (std.meta.activeTag(ent.motion) != mk) {
-                        try self.editor.beginEditTransaction();
-                        ent.motion = switch (mk) {
+                        const next_motion: zlevel.format.MotionSpec = switch (mk) {
                             .static => .static,
                             .patrol => .{ .patrol = .{ .dx = 0.0, .dy = 100.0, .freq_hz = 0.22, .phase = 0.0 } },
                             .orbit => .{ .orbit = .{ .radius = 65.0, .angular_vel = 0.85, .phase = 0.0 } },
                         };
-                        _ = try self.editor.commitEditTransaction();
+                        _ = try self.editor.setSelectedMotion(next_motion);
                     }
                 }
             },
             .set_selected_patrol_dx => |dx| {
-                if (self.editor.selectedEntityMut()) |ent| {
+                if (self.editor.selectedEntity()) |ent| {
                     if (ent.motion == .patrol) {
-                        ent.motion.patrol.dx = dx;
-                        self.editor.bumpRevision();
+                        var p = ent.motion.patrol;
+                        p.dx = dx;
+                        _ = try self.editor.setSelectedMotion(.{ .patrol = p });
                     }
                 }
             },
             .set_selected_patrol_dy => |dy| {
-                if (self.editor.selectedEntityMut()) |ent| {
+                if (self.editor.selectedEntity()) |ent| {
                     if (ent.motion == .patrol) {
-                        ent.motion.patrol.dy = dy;
-                        self.editor.bumpRevision();
+                        var p = ent.motion.patrol;
+                        p.dy = dy;
+                        _ = try self.editor.setSelectedMotion(.{ .patrol = p });
                     }
                 }
             },
             .set_selected_patrol_freq => |freq| {
-                if (self.editor.selectedEntityMut()) |ent| {
+                if (self.editor.selectedEntity()) |ent| {
                     if (ent.motion == .patrol) {
-                        ent.motion.patrol.freq_hz = freq;
-                        self.editor.bumpRevision();
+                        var p = ent.motion.patrol;
+                        p.freq_hz = freq;
+                        _ = try self.editor.setSelectedMotion(.{ .patrol = p });
                     }
                 }
             },
             .set_selected_orbit_radius => |r| {
-                if (self.editor.selectedEntityMut()) |ent| {
+                if (self.editor.selectedEntity()) |ent| {
                     if (ent.motion == .orbit) {
-                        ent.motion.orbit.radius = r;
-                        self.editor.bumpRevision();
+                        var o = ent.motion.orbit;
+                        o.radius = r;
+                        _ = try self.editor.setSelectedMotion(.{ .orbit = o });
                     }
                 }
             },
             .set_selected_orbit_angular_vel => |w| {
-                if (self.editor.selectedEntityMut()) |ent| {
+                if (self.editor.selectedEntity()) |ent| {
                     if (ent.motion == .orbit) {
-                        ent.motion.orbit.angular_vel = w;
-                        self.editor.bumpRevision();
+                        var o = ent.motion.orbit;
+                        o.angular_vel = w;
+                        _ = try self.editor.setSelectedMotion(.{ .orbit = o });
                     }
                 }
             },
@@ -433,7 +397,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         try self.editor.loadLevel(&lvl);
         self.solver_status = .unchecked;
         self.pinned_shot_dirty = true;
-        self.setStatus(false, "Loaded shipped Hole {d}: {s}", .{ clamped, hole.name });
+        self.setStatus(false, "Loaded shipped Hole {d}: {s}", .{ clamped, hole.nameSlice() });
         try self.syncPreview();
     }
 
@@ -471,6 +435,11 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
 
     pub fn enterPlaytest(self: *EditorHost) !void {
         if (self.submode == .playtest) return;
+
+        // Finalize any open inspector drag transaction before entering Playtest
+        if (self.editor.history.hasActiveTransaction() and self.editor.drag == .none) {
+            _ = try self.editor.commitEditTransaction();
+        }
 
         var conv = try adapter.levelToHoleSpec(self.allocator, &self.editor.level);
         defer conv.deinit(self.allocator);

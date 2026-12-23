@@ -329,7 +329,7 @@ pub const RunState = struct {
 
     hole_spec: HoleSpec = .{
         .hole_index = 1,
-        .name = "Hole 1",
+        .name = types.HoleName.fromSlice("Hole 1"),
         .par = 2,
         .tee_y = 360.0,
     },

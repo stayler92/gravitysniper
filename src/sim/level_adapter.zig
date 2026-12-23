@@ -236,7 +236,7 @@ pub fn holeSpecToLevel(allocator: std.mem.Allocator, hole: *const types.HoleSpec
     var id_buf: [32]u8 = undefined;
     const id_str = std.fmt.bufPrint(&id_buf, "hole_{d:0>2}", .{hole.hole_index}) catch "hole_01";
 
-    var level = try fmt.Level.init(allocator, GAME_ID, id_str, hole.name, SCHEMA.default_bounds);
+    var level = try fmt.Level.init(allocator, GAME_ID, id_str, hole.nameSlice(), SCHEMA.default_bounds);
     errdefer level.deinit(allocator);
 
     try level.setMeta(allocator, "par", .{ .int = @intCast(hole.par) });
@@ -333,7 +333,7 @@ pub const ConversionResult = struct {
 
 /// Validates and converts a generic `Level` into a playable `HoleSpec` alongside
 /// a best-effort `preview_hole` and full combined-limit diagnostics.
-/// Note: `HoleSpec.name` borrows `level.name` and remains valid while `level` is alive.
+/// `HoleSpec.name` is value-owned so the returned `HoleSpec` safely outlives `level`.
 pub fn levelToHoleSpec(allocator: std.mem.Allocator, level: *const fmt.Level) std.mem.Allocator.Error!ConversionResult {
     var report = try fmt.validateLevel(allocator, level, &SCHEMA);
     errdefer report.deinit(allocator);
@@ -362,7 +362,7 @@ fn populateHoleSpec(
 ) std.mem.Allocator.Error!types.HoleSpec {
     var hole: types.HoleSpec = .{
         .hole_index = @intCast(std.math.clamp(level.getIntMeta("hole_index", 1), 1, 99)),
-        .name = level.name,
+        .name = types.HoleName.fromSlice(level.name),
         .par = @intCast(std.math.clamp(level.getIntMeta("par", 3), 1, 9)),
         .tee_y = 360.0,
     };
@@ -576,7 +576,7 @@ test "level_adapter round-trips all 10 shipped COURSE_HOLES through JSON lossles
         const got = conv.hole.?;
 
         try testing.expectEqual(orig.hole_index, got.hole_index);
-        try testing.expectEqualStrings(orig.name, got.name);
+        try testing.expectEqualStrings(orig.nameSlice(), got.nameSlice());
         try testing.expectEqual(orig.par, got.par);
         try testing.expectApproxEqAbs(orig.tee_y, got.tee_y, 1e-3);
 
@@ -649,4 +649,26 @@ test "level_adapter reports actionable diagnostics for missing tee/target and ov
     const preview = levelToPreviewHoleSpec(&lvl);
     try testing.expectEqual(@as(usize, types.MAX_WELLS), conv.preview_hole.well_count);
     try testing.expectEqual(preview.well_count, conv.preview_hole.well_count);
+}
+
+test "level_adapter HoleSpec name is value-owned and survives Level.deinit in Game.startPracticeSpec" {
+    const game_mod = @import("game.zig");
+    const alloc = testing.allocator;
+
+    const hole: types.HoleSpec = blk: {
+        var lvl = try createStarterLevel(alloc);
+        defer lvl.deinit(alloc);
+        var conv = try levelToHoleSpec(alloc, &lvl);
+        defer conv.deinit(alloc);
+        try testing.expect(conv.isValid());
+        break :blk conv.hole.?;
+    };
+
+    // `lvl` is freed above; `hole.nameSlice()` and `Game.renderSnapshot().holeNameSlice()` remain valid.
+    try testing.expectEqualStrings("Custom Hole", hole.nameSlice());
+
+    var game = try game_mod.Game.init(alloc, .{});
+    defer game.deinit();
+    try game.startPracticeSpec(hole);
+    try testing.expectEqualStrings("Custom Hole", game.renderSnapshot().holeNameSlice());
 }

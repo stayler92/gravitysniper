@@ -38,7 +38,7 @@ fn buildHoleClear(ui: *UiShell, view: UiView) void {
 
     clay.textStatic(callout, theme.strongText(theme.font.heading, head_col));
     clay.text(
-        ui.fmt("Hole {d}: {s}  |  Par {d}", .{ snap.hole_index, snap.hole_name, snap.hole_par }),
+        ui.fmt("Hole {d}: {s}  |  Par {d}", .{ snap.hole_index, snap.holeNameSlice(), snap.hole_par }),
         theme.bodyText(),
     );
     clay.text(
@@ -132,7 +132,7 @@ fn buildCourseComplete(ui: *UiShell, view: UiView) void {
                 var h_buf: [16]u8 = undefined;
                 const h_txt = types.formatParDelta(&h_buf, types.parDelta(s, hole.par));
                 clay.text(
-                    ui.fmt("H{d} {s}: {d} (Par {d}, {s})", .{ hole.hole_index, hole.name, s, hole.par, h_txt }),
+                    ui.fmt("H{d} {s}: {d} (Par {d}, {s})", .{ hole.hole_index, hole.nameSlice(), s, hole.par, h_txt }),
                     theme.mutedText(),
                 );
             }

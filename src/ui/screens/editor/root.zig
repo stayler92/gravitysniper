@@ -189,4 +189,31 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
     const pf_play = ui.playfieldBox().?;
     try testing.expect(pf_play.width > pf_edit.width);
+
+    // 5. Floating F3 Perf window on top of Editor mode emits `.toggle_perf` on close click
+    const perf_mod = @import("../../perf.zig");
+    const perf_win = @import("../perf_window.zig");
+    var pm = perf_mod.PerfMetrics.init();
+    ed_view.submode = .edit;
+    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .perf_metrics = &pm,
+        .editor = ed_view,
+    });
+    const close_btn = clay.getElementData(clay.ElementId.initStatic(perf_win.CLOSE_BTN_ID));
+    try testing.expect(close_btn.found);
+    const close_pos: clay.Vector2 = .{
+        .x = close_btn.bounding_box.x + close_btn.bounding_box.width * 0.5,
+        .y = close_btn.bounding_box.y + close_btn.bounding_box.height * 0.5,
+    };
+    try testing.expect(ui.wantsPointer(close_pos));
+    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{ .mouse_pos = close_pos, .mouse_released = true }, .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .perf_metrics = &pm,
+        .editor = ed_view,
+    });
+    try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
+    try testing.expect(ui.eventsSlice()[0] == .toggle_perf);
 }

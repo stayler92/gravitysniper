@@ -418,7 +418,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     try game.startCourse();
     var hole: types.HoleSpec = .{
         .hole_index = 1,
-        .name = "Pipeline Test",
+        .name = gravity_sniper.types.HoleName.fromSlice("Pipeline Test"),
         .par = 2,
         .tee_y = 360.0,
         .target_count = 1,
