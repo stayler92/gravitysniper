@@ -14,6 +14,7 @@ const app_build_options = @import("app_build_options");
 const clay = @import("clay");
 const zrend = @import("zrend");
 const gravity_sniper = @import("gravity_sniper");
+const ui_audio = @import("audio.zig");
 const ui_display = @import("display.zig");
 const ui_input = @import("input.zig");
 const ui_fonts = @import("fonts.zig");
@@ -43,7 +44,20 @@ pub const EditorEvent = editor_contract.EditorEvent;
 
 pub const SettingsTab = enum {
     display,
+    audio,
     controls,
+};
+
+pub const AudioVolumeChange = struct {
+    channel: ui_audio.AudioChannel,
+    percent: u8,
+};
+
+/// Read-only per-frame interaction transitions exposed to downstream presentation
+/// consumers (e.g. `GameAudio`) so `src/ui/` stays 100% free of audio imports.
+pub const UiFeedback = struct {
+    focus_changed: bool = false,
+    hover_changed: bool = false,
 };
 
 pub const DisplayConfirmView = struct {
@@ -78,6 +92,8 @@ pub const UiEvent = union(enum) {
     revert_display_mode,
     set_render_scale: ui_display.RenderScale,
     set_ui_scale: ui_display.UiScalePreset,
+    set_audio_volume: AudioVolumeChange,
+    toggle_audio_mute: ui_audio.AudioChannel,
     begin_rebind: GameAction,
     reset_bindings,
     continue_summary,
@@ -130,6 +146,7 @@ pub const UiView = struct {
     player_name: []const u8 = "ACE",
     capturing_action: ?GameAction = null,
     settings_tab: SettingsTab = .display,
+    audio_config: ui_audio.AudioConfig = .{},
     display_config: ui_display.DisplayConfig = .{},
     display_draft: ui_display.DisplayConfig = .{},
     display_metrics: ui_display.DisplayMetrics = ui_display.resolveDisplayMetrics(1280, 800, 1.0, .{}),
@@ -226,6 +243,10 @@ pub const UiShell = struct {
     // Remembered focus per screen.
     focus_memory: std.EnumArray(types.RunPhase, u32) = std.EnumArray(types.RunPhase, u32).initFill(0),
     last_phase: ?types.RunPhase = null,
+    // Read-only hover/focus transition tracking exposed via `feedback()`.
+    last_hovered_id: u32 = 0,
+    frame_hovered_id: u32 = 0,
+    last_feedback: UiFeedback = .{},
 
     // Per-frame emitted events collected from widget interactions.
     events: [16]UiEvent = undefined,
@@ -383,6 +404,9 @@ pub const UiShell = struct {
             .hovered = pointer_ok and clay.pointerOver(id),
             .activated = pointer_ok and self.wasClicked(id),
         };
+        if (result.hovered) {
+            self.frame_hovered_id = id.id;
+        }
         if (!opts.focusable) return result;
 
         if (self.focus_count < self.focusables.len) {
@@ -412,6 +436,10 @@ pub const UiShell = struct {
 
     pub fn editorEventsSlice(self: *const UiShell) []const EditorEvent {
         return self.editor_events[0..self.editor_event_count];
+    }
+
+    pub fn feedback(self: *const UiShell) UiFeedback {
+        return self.last_feedback;
     }
 
     pub fn renderCommands(self: *const UiShell) []const clay.RenderCommand {
@@ -487,6 +515,9 @@ pub const UiShell = struct {
         self.editor_event_count = 0;
         self.mouse_released = input.mouse_released and !had_active_drag;
         self.nav = input.nav;
+        const prev_focused_id = self.focused_id;
+        const prev_hovered_id = self.last_hovered_id;
+        self.frame_hovered_id = 0;
 
         // Screen transition: remember the old screen's focus and restore the new screen's.
         const phase = view.snapshot.phase;
@@ -549,6 +580,12 @@ pub const UiShell = struct {
         }
 
         self.resolveFocus();
+
+        self.last_feedback = .{
+            .focus_changed = !phase_changed and prev_focused_id != 0 and self.focused_id != 0 and self.focused_id != prev_focused_id,
+            .hover_changed = !phase_changed and self.frame_hovered_id != 0 and self.frame_hovered_id != prev_hovered_id,
+        };
+        self.last_hovered_id = self.frame_hovered_id;
     }
 
     fn buildGameScreens(self: *UiShell, view: UiView, phase: types.RunPhase) void {
@@ -1433,4 +1470,77 @@ test "UiShell - scaled logical layout maps physical clicks, slider drags, floati
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
     try testing.expect(clay.getElementData(clay.ElementId.initStatic("confirm_display_keep")).found);
     try testing.expect(clay.getElementData(clay.ElementId.initStatic("confirm_display_revert")).found);
+}
+
+test "UiShell - Settings Audio tab renders cleanly, emits audio events, and reports UiFeedback" {
+    var ui = try UiShell.init(testing.allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
+    defer ui.deinit();
+
+    const kb = ActionKeyNames.defaults();
+    var snap: RenderSnapshot = .{ .phase = .settings };
+    const audio_cfg: ui_audio.AudioConfig = .{ .master_volume = 80, .music_volume = 70, .sfx_volume = 85 };
+
+    // Frame 1: initial layout on Audio tab (phase transition does not trigger focus/hover cues)
+    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .settings_tab = .audio,
+        .audio_config = audio_cfg,
+    });
+    try testing.expectEqual(@as(usize, 0), ui.errorCount());
+    try testing.expect(!ui.feedback().focus_changed);
+    try testing.expect(!ui.feedback().hover_changed);
+    try testing.expect(clay.getElementData(clay.ElementId.initStatic("settings_tab_audio")).found);
+    try testing.expect(clay.getElementData(clay.ElementId.initStatic("audio_master_mute")).found);
+
+    // Frame 2: keyboard Down moves focus -> focus_changed = true
+    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{ .nav = .{ .down = true } }, .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .settings_tab = .audio,
+        .audio_config = audio_cfg,
+    });
+    try testing.expect(ui.feedback().focus_changed);
+
+    // Frame 3: idle frame resets feedback cleanly
+    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .settings_tab = .audio,
+        .audio_config = audio_cfg,
+    });
+    try testing.expect(!ui.feedback().focus_changed);
+    try testing.expect(!ui.feedback().hover_changed);
+
+    // Frame 4: hovering & clicking Master Mute emits toggle_audio_mute(.master) and hover_changed
+    const mute_box = clay.getElementData(clay.ElementId.initStatic("audio_master_mute")).bounding_box;
+    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{
+        .mouse_pos = .{ .x = mute_box.x + mute_box.width * 0.5, .y = mute_box.y + mute_box.height * 0.5 },
+        .mouse_released = true,
+    }, .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .settings_tab = .audio,
+        .audio_config = audio_cfg,
+    });
+    try testing.expect(ui.feedback().hover_changed);
+    try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
+    try testing.expectEqual(UiEvent{ .toggle_audio_mute = .master }, ui.eventsSlice()[0]);
+
+    // Frame 5: clicking Music '+' emits set_audio_volume(.music, 75)
+    const plus_box = clay.getElementData(clay.ElementId.initStatic("audio_music_next")).bounding_box;
+    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{
+        .mouse_pos = .{ .x = plus_box.x + plus_box.width * 0.5, .y = plus_box.y + plus_box.height * 0.5 },
+        .mouse_released = true,
+    }, .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .settings_tab = .audio,
+        .audio_config = audio_cfg,
+    });
+    try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
+    try testing.expectEqual(
+        UiEvent{ .set_audio_volume = .{ .channel = .music, .percent = 75 } },
+        ui.eventsSlice()[0],
+    );
 }

@@ -92,6 +92,12 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const zaudio_mod = b.addModule("zaudio", .{
+        .root_source_file = b.path("src/zaudio/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const mod = b.addModule("gravity_sniper", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -112,6 +118,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "gravity_sniper", .module = mod },
                 .{ .name = "zrend", .module = zrend_mod },
+                .{ .name = "zaudio", .module = zaudio_mod },
                 .{ .name = "ecs", .module = ecs_mod },
                 .{ .name = "raylib", .module = raylib_mod },
                 .{ .name = "rlgl", .module = rlgl_mod },
@@ -141,6 +148,11 @@ pub fn build(b: *std.Build) void {
     });
     const run_zrend_tests = b.addRunArtifact(zrend_tests);
 
+    const zaudio_tests = b.addTest(.{
+        .root_module = zaudio_mod,
+    });
+    const run_zaudio_tests = b.addRunArtifact(zaudio_tests);
+
     const mod_tests = b.addTest(.{
         .root_module = mod,
     });
@@ -154,6 +166,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_zlevel_tests.step);
     test_step.dependOn(&run_zrend_tests.step);
+    test_step.dependOn(&run_zaudio_tests.step);
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
 }

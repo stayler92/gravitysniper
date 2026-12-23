@@ -1,12 +1,15 @@
-//! Unified tabbed Settings modal (`Display` | `Controls`) styled as a clean PC-game
+//! Unified tabbed Settings modal (`Display` | `Audio` | `Controls`) styled as a clean PC-game
 //! two-column horizontal settings panel (`Label | Control`) with a fixed footer action bar.
 //!
 //! In the `Display` tab:
 //! - `Render Scale` and `UI Scale` apply immediately with live preview.
 //! - `Display Mode` and `Resolution` stage a draft committed via the pinned footer `Apply Changes`
 //!   button, triggering a 10-second `Keep / Revert` confirmation overlay.
+//! In the `Audio` tab:
+//! - `Master`, `Music`, and `SFX` volume levels and mute toggles apply immediately with live mix updates.
 const std = @import("std");
 const clay = @import("clay");
+const ui_audio = @import("../audio.zig");
 const ui_display = @import("../display.zig");
 const ui_input = @import("../input.zig");
 const theme = @import("../theme.zig");
@@ -67,6 +70,9 @@ pub fn build(ui: *UiShell, view: UiView) void {
         if (tabButton(ui, "settings_tab_display", "Display", view.settings_tab == .display)) {
             ui.emit(.{ .select_settings_tab = .display });
         }
+        if (tabButton(ui, "settings_tab_audio", "Audio", view.settings_tab == .audio)) {
+            ui.emit(.{ .select_settings_tab = .audio });
+        }
         if (tabButton(ui, "settings_tab_controls", "Controls", view.settings_tab == .controls)) {
             ui.emit(.{ .select_settings_tab = .controls });
         }
@@ -76,6 +82,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
 
     switch (view.settings_tab) {
         .display => buildDisplayTab(ui, view),
+        .audio => buildAudioTab(ui, view),
         .controls => buildControlsTab(ui, view),
     }
 }
@@ -352,6 +359,185 @@ fn buildDisplayTab(ui: *UiShell, view: UiView) void {
     }
 }
 
+fn buildAudioTab(ui: *UiShell, view: UiView) void {
+    const cfg = view.audio_config;
+
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .layout_direction = .top_to_bottom,
+                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                .child_gap = 8,
+            },
+        });
+        defer clay.close();
+
+        buildAudioRow(
+            ui,
+            .master,
+            cfg,
+            "audio_master_picker",
+            "audio_master_prev",
+            "audio_master_next",
+            "audio_master_mute",
+        );
+        buildAudioRow(
+            ui,
+            .music,
+            cfg,
+            "audio_music_picker",
+            "audio_music_prev",
+            "audio_music_next",
+            "audio_music_mute",
+        );
+        buildAudioRow(
+            ui,
+            .sfx,
+            cfg,
+            "audio_sfx_picker",
+            "audio_sfx_prev",
+            "audio_sfx_next",
+            "audio_sfx_mute",
+        );
+    }
+
+    // Contextual audio summary strip (matches Display tab rhythm)
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .layout_direction = .top_to_bottom,
+                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                .padding = clay.Padding.axes(12, 8),
+                .child_gap = 2,
+            },
+            .background_color = colors.bar_bg,
+            .corner_radius = clay.CornerRadius.all(radius.sm),
+            .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
+        });
+        defer clay.close();
+
+        if (cfg.master_muted) {
+            clay.textStatic(
+                "Master audio is muted. Volume changes apply live and save automatically.",
+                theme.coloredText(theme.font.small, colors.accent_gold),
+            );
+        } else {
+            clay.text(
+                ui.fmt("Master {d}%  |  Music {d}%{s}  |  SFX {d}%{s}  (live apply)", .{
+                    cfg.master_volume,
+                    cfg.music_volume,
+                    if (cfg.music_muted) " (Muted)" else "",
+                    cfg.sfx_volume,
+                    if (cfg.sfx_muted) " (Muted)" else "",
+                }),
+                theme.mutedText(),
+            );
+        }
+    }
+
+    widgets.divider();
+
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .layout_direction = .left_to_right,
+                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                .child_gap = space.sm,
+                .child_alignment = .{ .x = .right, .y = .center },
+            },
+        });
+        defer clay.close();
+
+        {
+            clay.openAuto(.{ .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(1) } } });
+            defer clay.close();
+        }
+
+        if (footerButton(ui, "settings_back", "Back", .primary, .{ .preferred = true })) {
+            ui.emit(.close_settings);
+        }
+    }
+}
+
+fn buildAudioRow(
+    ui: *UiShell,
+    channel: ui_audio.AudioChannel,
+    cfg: ui_audio.AudioConfig,
+    comptime picker_id: []const u8,
+    comptime prev_id: []const u8,
+    comptime next_id: []const u8,
+    comptime mute_id: []const u8,
+) void {
+    openSettingRow(channel.label());
+    defer closeSettingRow();
+
+    const vol = cfg.volume(channel);
+    const muted = cfg.isMuted(channel);
+    const val_label = if (muted)
+        ui.fmt("{d}% (Muted)", .{vol})
+    else
+        ui.fmt("{d}%", .{vol});
+
+    // Left part of control column: volume stepper
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .layout_direction = .left_to_right,
+                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                .child_gap = space.sm,
+                .child_alignment = .{ .x = .left, .y = .center },
+            },
+        });
+        defer clay.close();
+
+        const delta = stepperRow(ui, picker_id, prev_id, next_id, val_label, vol > 0, vol < 100);
+        if (delta != 0) {
+            const next_vol = cfg.steppedVolume(channel, delta);
+            if (next_vol != vol) {
+                ui.emit(.{ .set_audio_volume = .{ .channel = channel, .percent = next_vol } });
+            }
+        }
+
+        if (muteToggleButton(ui, mute_id, muted)) {
+            ui.emit(.{ .toggle_audio_mute = channel });
+        }
+    }
+}
+
+fn muteToggleButton(ui: *UiShell, comptime id_label: []const u8, muted: bool) bool {
+    const elem_id = clay.ElementId.initStatic(id_label);
+    const it = ui.interact(elem_id, .{});
+    const bg = if (muted)
+        (if (it.focused) colors.danger_hover else colors.danger)
+    else if (it.focused)
+        colors.surface_hover
+    else
+        colors.surface;
+    const border_col = if (it.focused)
+        colors.focus_ring
+    else if (muted)
+        colors.accent_coral
+    else
+        colors.border_subtle;
+
+    clay.open(elem_id, .{
+        .layout = .{
+            .sizing = clay.Sizing.fixed(82, 34),
+            .child_alignment = .{ .x = .center, .y = .center },
+        },
+        .background_color = bg,
+        .corner_radius = clay.CornerRadius.all(radius.sm),
+        .border = .{ .color = border_col, .width = clay.BorderWidth.outside(if (it.focused) 2 else 1) },
+    });
+    defer clay.close();
+
+    clay.text(
+        if (muted) "Muted" else "Mute",
+        if (muted) theme.labelText() else theme.coloredText(theme.font.body, colors.text_muted),
+    );
+    return it.activated;
+}
+
 fn buildControlsTab(ui: *UiShell, view: UiView) void {
     if (view.capturing_action) |act| {
         clay.text(
@@ -460,7 +646,7 @@ fn tabButton(ui: *UiShell, comptime id_label: []const u8, label: []const u8, act
 
     clay.open(elem_id, .{
         .layout = .{
-            .sizing = .{ .width = clay.SizingAxis.fixed(118), .height = clay.SizingAxis.fixed(34) },
+            .sizing = .{ .width = clay.SizingAxis.fixed(102), .height = clay.SizingAxis.fixed(34) },
             .child_alignment = .{ .x = .center, .y = .center },
         },
         .background_color = bg,
