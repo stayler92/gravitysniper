@@ -25,6 +25,8 @@ const Game = gravity_sniper.Game;
 const types = gravity_sniper.types;
 const sim_log = gravity_sniper.log;
 
+pub const DEFAULT_STARFIELD_SHADER_PATH = "assets/shaders/starfield.fs";
+pub const DEFAULT_GRAVITY_LENS_SHADER_PATH = "assets/shaders/gravity_lens.fs";
 pub const DEFAULT_BLACK_HOLE_SHADER_PATH = "assets/shaders/black_hole.fs";
 pub const DEFAULT_BLOOM_EXTRACT_SHADER_PATH = "assets/shaders/bloom_extract.fs";
 pub const DEFAULT_BLOOM_BLUR_SHADER_PATH = "assets/shaders/bloom_blur.fs";
@@ -152,6 +154,8 @@ pub fn DebugSession(comptime Backend: type) type {
             errdefer proc_atlas.deinit(allocator);
 
             const shaders_init: game_render.GameRenderSchema.ShadersInit = if (comptime is_graphical) .{
+                .starfield = .{ .fragment_src = assets.starfield_fs },
+                .gravity_lens = .{ .fragment_src = assets.gravity_lens_fs },
                 .black_hole = .{ .fragment_src = assets.black_hole_fs },
                 .bloom_extract = .{ .fragment_src = assets.bloom_extract_fs },
                 .bloom_blur = .{ .fragment_src = assets.bloom_blur_fs },
@@ -1057,7 +1061,11 @@ pub fn DebugSession(comptime Backend: type) type {
             var ferr: []const u8 = "invalid field";
 
             const shader_id = (debug_json.optString(arena, root, "id", &ferr) catch return .{ .err = ferr }) orelse "black_hole";
-            const default_path: []const u8 = if (std.mem.eql(u8, shader_id, "black_hole"))
+            const default_path: []const u8 = if (std.mem.eql(u8, shader_id, "starfield"))
+                DEFAULT_STARFIELD_SHADER_PATH
+            else if (std.mem.eql(u8, shader_id, "gravity_lens"))
+                DEFAULT_GRAVITY_LENS_SHADER_PATH
+            else if (std.mem.eql(u8, shader_id, "black_hole"))
                 DEFAULT_BLACK_HOLE_SHADER_PATH
             else if (std.mem.eql(u8, shader_id, "bloom_extract"))
                 DEFAULT_BLOOM_EXTRACT_SHADER_PATH
@@ -1066,7 +1074,7 @@ pub fn DebugSession(comptime Backend: type) type {
             else if (std.mem.eql(u8, shader_id, "present"))
                 DEFAULT_PRESENT_SHADER_PATH
             else
-                return .{ .err = "unknown shader id (expected 'black_hole'|'bloom_extract'|'bloom_blur'|'present')" };
+                return .{ .err = "unknown shader id (expected 'starfield'|'gravity_lens'|'black_hole'|'bloom_extract'|'bloom_blur'|'present')" };
 
             const maybe_source = debug_json.optString(arena, root, "source", &ferr) catch return .{ .err = ferr };
             const maybe_path = debug_json.optString(arena, root, "path", &ferr) catch return .{ .err = ferr };
@@ -1084,7 +1092,11 @@ pub fn DebugSession(comptime Backend: type) type {
                     return .{ .err = "failed to read shader source file" };
             };
 
-            const reload_res = if (std.mem.eql(u8, shader_id, "black_hole"))
+            const reload_res = if (std.mem.eql(u8, shader_id, "starfield"))
+                self.pipeline.reloadShader(&self.backend, .starfield, .{ .fragment_src = src_z })
+            else if (std.mem.eql(u8, shader_id, "gravity_lens"))
+                self.pipeline.reloadShader(&self.backend, .gravity_lens, .{ .fragment_src = src_z })
+            else if (std.mem.eql(u8, shader_id, "black_hole"))
                 self.pipeline.reloadShader(&self.backend, .black_hole, .{ .fragment_src = src_z })
             else if (std.mem.eql(u8, shader_id, "bloom_extract"))
                 self.pipeline.reloadShader(&self.backend, .bloom_extract, .{ .fragment_src = src_z })
@@ -1412,12 +1424,24 @@ test "DebugSession(NullBackend) - reload_shader success/failure and headless scr
     }
     try testing.expect(session.pipeline.resources.shader(.black_hole) != orig_shader);
 
-    // Disk reload reads assets/shaders/black_hole.fs cleanly
+    // Disk reload reads assets/shaders/black_hole.fs, starfield.fs, and gravity_lens.fs cleanly
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"reload_shader\"}");
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
         try testing.expectEqualStrings(DEFAULT_BLACK_HOLE_SHADER_PATH, p.value.object.get("source_origin").?.string);
+    }
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"reload_shader\",\"id\":\"starfield\"}");
+        defer p.deinit();
+        try testing.expect(p.value.object.get("ok").?.bool);
+        try testing.expectEqualStrings(DEFAULT_STARFIELD_SHADER_PATH, p.value.object.get("source_origin").?.string);
+    }
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"reload_shader\",\"id\":\"gravity_lens\"}");
+        defer p.deinit();
+        try testing.expect(p.value.object.get("ok").?.bool);
+        try testing.expectEqualStrings(DEFAULT_GRAVITY_LENS_SHADER_PATH, p.value.object.get("source_origin").?.string);
     }
 }
 

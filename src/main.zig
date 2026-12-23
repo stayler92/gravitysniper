@@ -215,6 +215,8 @@ pub fn main(init: std.process.Init) !void {
         .initial_height = init_scene_res.height,
         .atlases = .{ .vfx = proc_atlas.textureDesc() },
         .shaders = .{
+            .starfield = .{ .fragment_src = assets.starfield_fs },
+            .gravity_lens = .{ .fragment_src = assets.gravity_lens_fs },
             .black_hole = .{ .fragment_src = assets.black_hole_fs },
             .bloom_extract = .{ .fragment_src = assets.bloom_extract_fs },
             .bloom_blur = .{ .fragment_src = assets.bloom_blur_fs },
@@ -276,18 +278,22 @@ pub fn main(init: std.process.Init) !void {
                 if (rl.IsKeyPressed(rl.KEY_F5)) {
                     const debug_io = @import("debug_io.zig");
                     const app_log = std.log.scoped(.app);
-                    if (debug_io.readFileZ(init.io, gpa, debug_io.DEFAULT_BLACK_HOLE_SHADER_PATH)) |src_z| {
-                        defer gpa.free(src_z);
-                        if (pipeline.reloadShader(&backend, .black_hole, .{ .fragment_src = src_z })) {
-                            app_log.info("shader_reloaded id=black_hole path={s}", .{debug_io.DEFAULT_BLACK_HOLE_SHADER_PATH});
+                    const reload_targets = .{
+                        .{ .id = .starfield, .path = debug_io.DEFAULT_STARFIELD_SHADER_PATH },
+                        .{ .id = .gravity_lens, .path = debug_io.DEFAULT_GRAVITY_LENS_SHADER_PATH },
+                        .{ .id = .black_hole, .path = debug_io.DEFAULT_BLACK_HOLE_SHADER_PATH },
+                    };
+                    inline for (reload_targets) |rt| {
+                        if (debug_io.readFileZ(init.io, gpa, rt.path)) |src_z| {
+                            defer gpa.free(src_z);
+                            if (pipeline.reloadShader(&backend, rt.id, .{ .fragment_src = src_z })) {
+                                app_log.info("shader_reloaded id={s} path={s}", .{ @tagName(rt.id), rt.path });
+                            } else |err| {
+                                app_log.err("shader_reload_failed id={s} err={s}", .{ @tagName(rt.id), @errorName(err) });
+                            }
                         } else |err| {
-                            app_log.err("shader_reload_failed id=black_hole err={s}", .{@errorName(err)});
+                            app_log.err("shader_read_failed path={s} err={s}", .{ rt.path, @errorName(err) });
                         }
-                    } else |err| {
-                        app_log.err("shader_read_failed path={s} err={s}", .{
-                            debug_io.DEFAULT_BLACK_HOLE_SHADER_PATH,
-                            @errorName(err),
-                        });
                     }
                 }
             }

@@ -29,6 +29,31 @@ pub const GridStyle = struct {
     node_size: f32 = 2.4,
 };
 
+/// Multi-layer procedural parallax starfield styling parameters.
+pub const StarfieldStyle = struct {
+    star_brightness: f32 = 0.92,
+    nebula_strength: f32 = 0.16,
+    /// Ambient background drift velocity in world-height units per second.
+    drift_velocity: [2]f32 = .{ -0.022, 0.008 },
+    /// Interactive focal parallax amplitude when tracking the projectile / aim vector.
+    aim_parallax_scale: f32 = 0.055,
+    projectile_parallax_scale: f32 = 0.145,
+    /// Exponential damping rate (1/sec) for smooth focal parallax transitions.
+    parallax_damping: f32 = 4.2,
+    /// Subtle screen-shake parallax transfer into the starfield backdrop.
+    shake_parallax_scale: f32 = 0.0022,
+};
+
+/// Post-scene GPU gravitational lensing styling parameters.
+pub const GravityLensStyle = struct {
+    /// Global refractive strength multiplier (`0.0` disables lensing cleanly).
+    strength: f32 = 1.0,
+    /// Chromatic dispersion strength applied proportionally to local gravitational deflection.
+    chromatic_strength: f32 = 0.11,
+    /// Multiplicative Einstein-ring caustic brightening near photon spheres.
+    einstein_glow: f32 = 0.55,
+};
+
 /// Post-processing GPU bloom and subtle grid-glass screen polish parameters.
 pub const PostStyle = struct {
     bloom_threshold: f32 = 0.30,
@@ -140,7 +165,9 @@ pub const RenderStyle = struct {
     vfx_hit_solid: Color,
     vfx_fallback: Color,
 
-    // Post-processing
+    // Background starfield, gravitational lensing & post-processing
+    starfield: StarfieldStyle = .{},
+    lens: GravityLensStyle = .{},
     post: PostStyle = .{},
 
     pub fn wormholeColor(self: *const RenderStyle, pair_id: u8) Color {
