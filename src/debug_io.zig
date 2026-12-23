@@ -9,11 +9,13 @@ const std = @import("std");
 const assets = @import("assets");
 const ecs = @import("ecs");
 const gravity_sniper = @import("gravity_sniper");
+const zaudio = @import("zaudio");
 const zrend = @import("zrend");
 
 const app_shell = @import("app_shell.zig");
 const debug_inspect = @import("debug_io/inspect.zig");
 const debug_json = @import("debug_io/json.zig");
+const game_audio = @import("game_audio/root.zig");
 const game_render = @import("game_render/root.zig");
 const render_raylib = @import("platform/render_raylib.zig");
 const rl = @import("platform/c.zig").rl;
@@ -89,6 +91,8 @@ pub fn DebugSession(comptime Backend: type) type {
         app: app_shell.AppState = .{},
         game: Game,
         vfx_state: game_render.VfxState,
+        audio_backend: *zaudio.NullBackend,
+        audio: game_audio.GameAudio(zaudio.NullBackend),
         snapshots: std.StringHashMapUnmanaged(Game.Snapshot) = .empty,
 
         width: u32,
@@ -180,6 +184,14 @@ pub fn DebugSession(comptime Backend: type) type {
             var game = try Game.init(allocator, .{});
             errdefer game.deinit();
 
+            const audio_backend = try allocator.create(zaudio.NullBackend);
+            errdefer allocator.destroy(audio_backend);
+            audio_backend.* = zaudio.NullBackend.init(allocator);
+            errdefer audio_backend.deinit();
+
+            var audio = try game_audio.GameAudio(zaudio.NullBackend).init(allocator, audio_backend, .{});
+            errdefer audio.deinit();
+
             return .{
                 .allocator = allocator,
                 .io = io,
@@ -192,6 +204,8 @@ pub fn DebugSession(comptime Backend: type) type {
                 .app = .{},
                 .game = game,
                 .vfx_state = game_render.VfxState.init(),
+                .audio_backend = audio_backend,
+                .audio = audio,
                 .width = w,
                 .height = h,
                 .visible = opts.visible,
@@ -206,6 +220,9 @@ pub fn DebugSession(comptime Backend: type) type {
             }
             self.snapshots.deinit(self.allocator);
 
+            self.audio.deinit();
+            self.audio_backend.deinit();
+            self.allocator.destroy(self.audio_backend);
             self.game.deinit();
             self.ui.deinit();
             self.pipeline.deinit(&self.backend);
@@ -496,7 +513,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 .{ .name = "set_sniper", .params = "{ aim_rad? | aim_deg?, power? }", .fields = &debug_json.set_sniper_fields, .description = "Clamp and set aim angle / power on the fixed tee and refresh aim ray" },
                 .{ .name = "set_gravity", .params = "{ preset? | gravity_g?, softening_radius?, min_accel?, max_accel?, mass_scale? }", .fields = debug_json.set_gravity_fields, .description = "Update runtime GravityParams for physics testing" },
                 .{ .name = "set_display", .params = "{ width?, height?, window_mode?, render_scale?, ui_scale?, dpi_scale?, render? }", .fields = &debug_json.set_display_fields, .description = "Update display surface size, window mode, internal .scene render scale, and UI scale" },
-                .{ .name = "ui_event", .params = "{ event, hole?, tab?, settings_tab?, action?, gravity?, window_mode?, width?, height?, render_scale?, ui_scale?, render? }", .fields = &debug_json.ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
+                .{ .name = "ui_event", .params = "{ event, hole?, tab?, settings_tab?, action?, gravity?, window_mode?, width?, height?, render_scale?, ui_scale?, audio_channel?, volume?, render? }", .fields = &debug_json.ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
                 .{ .name = "ui_input", .params = "{ width?, height?, mouse_x?, mouse_y?, mouse_pressed?, mouse_down?, mouse_released?, nav?, render? }", .fields = &debug_json.ui_input_fields, .description = "Inject synthetic pointer/navigation input into UiShell" },
                 .{ .name = "step", .params = "{ ticks?, input?, render? }", .fields = &debug_json.step_fields, .description = "Advance fixed simulation ticks with optional SimInput" },
                 .{ .name = "step_until", .params = "{ outcome?, phase?, projectile_inactive?, max_ticks?, input?, render? }", .fields = &debug_json.step_until_fields, .description = "Step fixed ticks until stop condition or bounded max_ticks" },
@@ -733,6 +750,12 @@ pub fn DebugSession(comptime Backend: type) type {
             app_shell.handleUiEvent(&self.app, &self.game, ev) catch return .{ .err = "failed to handle ui_event" };
             self.game.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };
             self.vfx_state.update(self.game.renderSnapshot(), 0.0);
+            self.audio.update(.{
+                .snapshot = self.game.renderSnapshot(),
+                .audio_config = self.app.audio,
+                .ui_events = &.{ev},
+                .dt = 0.0,
+            });
 
             if (do_render) {
                 self.renderCurrentFrame(self.width, self.height) catch return .{ .err = "renderFrame failed" };
@@ -800,6 +823,13 @@ pub fn DebugSession(comptime Backend: type) type {
                 self.game.refreshSnapshot(0.0) catch return .{ .err = "refreshSnapshot failed" };
                 self.vfx_state.update(self.game.renderSnapshot(), 0.0);
             }
+            self.audio.update(.{
+                .snapshot = self.game.renderSnapshot(),
+                .audio_config = self.app.audio,
+                .ui_events = events,
+                .ui_feedback = self.ui.feedback(),
+                .dt = 0.0,
+            });
 
             if (do_render) {
                 self.renderCurrentFrame(self.width, self.height) catch return .{ .err = "renderFrame failed" };
@@ -833,6 +863,11 @@ pub fn DebugSession(comptime Backend: type) type {
                 self.game.setInput(if (i == 0) inp else held_inp);
                 _ = self.game.stepTick() catch return .{ .err = "stepTick failed" };
                 self.vfx_state.update(self.game.renderSnapshot(), types.FIXED_DT);
+                self.audio.update(.{
+                    .snapshot = self.game.renderSnapshot(),
+                    .audio_config = self.app.audio,
+                    .dt = types.FIXED_DT,
+                });
             }
             self.game.setInput(.{});
 
@@ -888,6 +923,11 @@ pub fn DebugSession(comptime Backend: type) type {
                 self.game.setInput(if (elapsed == 0) inp else held_inp);
                 _ = self.game.stepTick() catch return .{ .err = "stepTick failed" };
                 self.vfx_state.update(self.game.renderSnapshot(), types.FIXED_DT);
+                self.audio.update(.{
+                    .snapshot = self.game.renderSnapshot(),
+                    .audio_config = self.app.audio,
+                    .dt = types.FIXED_DT,
+                });
                 elapsed += 1;
 
                 const snap = self.game.renderSnapshot();

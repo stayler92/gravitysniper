@@ -5,6 +5,7 @@ const std = @import("std");
 const ecs = @import("ecs");
 const gravity_sniper = @import("gravity_sniper");
 const controls = @import("platform/controls.zig");
+const ui_audio = @import("ui/audio.zig");
 const ui_display = @import("ui/display.zig");
 const ui_perf = @import("ui/perf.zig");
 const ui_shell = @import("ui/shell.zig");
@@ -14,6 +15,7 @@ const sim_log = gravity_sniper.log;
 const leaderboard_mod = gravity_sniper.leaderboard;
 pub const KeyBindings = controls.KeyBindings;
 pub const GameAction = controls.GameAction;
+pub const AudioConfig = ui_audio.AudioConfig;
 pub const DisplayConfig = ui_display.DisplayConfig;
 pub const SettingsTab = ui_shell.SettingsTab;
 
@@ -65,6 +67,8 @@ pub const AppState = struct {
     show_perf: bool = false,
     show_gravity: bool = false,
 
+    /// Committed audio mix configuration (live immediate apply, persisted to disk).
+    audio: AudioConfig = .{},
     /// Committed display configuration (persisted to disk).
     display: DisplayConfig = .{},
     /// Working draft edited in the Settings -> Display tab before clicking `Apply`.
@@ -101,6 +105,7 @@ pub const AppState = struct {
             .player_name = self.playerName(),
             .capturing_action = self.capturing_action,
             .settings_tab = self.settings_tab,
+            .audio_config = self.audio,
             .display_config = self.display,
             .display_draft = self.display_draft,
             .display_metrics = ctx.display_metrics,
@@ -239,6 +244,14 @@ pub fn handleUiEvent(app: *AppState, game: *Game, ev: ui_shell.UiEvent) !void {
         .set_ui_scale => |sc| {
             app.display.ui_scale = sc;
             app.display_draft.ui_scale = sc;
+            app.settings_dirty = true;
+        },
+        .set_audio_volume => |change| {
+            app.audio.setVolume(change.channel, change.percent);
+            app.settings_dirty = true;
+        },
+        .toggle_audio_mute => |channel| {
+            app.audio.toggleMuted(channel);
             app.settings_dirty = true;
         },
         .begin_rebind => |action| {
@@ -678,4 +691,25 @@ test "AppState.buildUiView shares display/monitor view and respects allow_gravit
     try testing.expect(debug_view.show_gravity_window);
     try testing.expectEqual(ecs.LogLevel.warn, parseEcsLevel("warning").?);
     try testing.expect(parseEcsLevel("bogus") == null);
+}
+
+test "handleUiEvents applies audio volume and mute changes immediately with settings_dirty" {
+    var app: AppState = .{};
+    var game = try Game.init(testing.allocator, .{});
+    defer game.deinit();
+
+    try handleUiEvents(&app, &game, &.{
+        .open_settings,
+        .{ .select_settings_tab = .audio },
+        .{ .set_audio_volume = .{ .channel = .master, .percent = 60 } },
+        .{ .set_audio_volume = .{ .channel = .music, .percent = 35 } },
+        .{ .toggle_audio_mute = .sfx },
+    });
+
+    try testing.expectEqual(SettingsTab.audio, app.settings_tab);
+    try testing.expectEqual(@as(u8, 60), app.audio.master_volume);
+    try testing.expectEqual(@as(u8, 35), app.audio.music_volume);
+    try testing.expect(app.audio.sfx_muted);
+    try testing.expect(app.display_confirm == null);
+    try testing.expect(app.settings_dirty);
 }

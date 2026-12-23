@@ -9,11 +9,14 @@ const gravity_sniper = @import("gravity_sniper");
 
 const rl = @import("platform/c.zig").rl;
 const app_shell = @import("app_shell.zig");
+const audio_raylib = @import("platform/audio_raylib.zig");
 const controls = @import("platform/controls.zig");
 const display_raylib = @import("platform/display_raylib.zig");
 const render_raylib = @import("platform/render_raylib.zig");
 const storage = @import("platform/storage.zig");
+const game_audio = @import("game_audio/root.zig");
 const game_render = @import("game_render/root.zig");
+const ui_audio = @import("ui/audio.zig");
 const ui_display = @import("ui/display.zig");
 const ui_fonts = @import("ui/fonts.zig");
 const ui_perf = @import("ui/perf.zig");
@@ -183,6 +186,11 @@ pub fn main(init: std.process.Init) !void {
     var backend = RaylibBackend.init(gpa);
     defer backend.deinit();
 
+    var audio_backend = audio_raylib.RaylibAudioBackend.init(gpa);
+    defer audio_backend.deinit();
+    var audio = try game_audio.GameAudio(audio_raylib.RaylibAudioBackend).init(gpa, &audio_backend, loaded_settings.audio);
+    defer audio.deinit();
+
     const init_mon = display_raylib.queryCurrentMonitor();
     const init_surf_w: u32 = @intCast(@max(rl.GetScreenWidth(), 1));
     const init_surf_h: u32 = @intCast(@max(rl.GetScreenHeight(), 1));
@@ -223,6 +231,7 @@ pub fn main(init: std.process.Init) !void {
 
     var app: AppState = .{
         .bindings = loaded_settings.bindings,
+        .audio = loaded_settings.audio,
         .display = loaded_settings.display,
         .display_draft = loaded_settings.display,
     };
@@ -351,13 +360,20 @@ pub fn main(init: std.process.Init) !void {
             app.leaderboard_dirty = false;
         }
         if (app.settings_dirty) {
-            storage.saveSettings(init.io, gpa, storage.DEFAULT_SETTINGS_FILENAME, app.display, &app.bindings) catch {};
+            storage.saveSettings(init.io, gpa, storage.DEFAULT_SETTINGS_FILENAME, app.display, app.audio, &app.bindings) catch {};
             app.settings_dirty = false;
         }
         if (ui.eventsSlice().len > 0) {
             try game.refreshSnapshot(frame_report.alpha);
             vfx_state.update(game.renderSnapshot(), 0.0);
         }
+        audio.update(.{
+            .snapshot = game.renderSnapshot(),
+            .audio_config = app.audio,
+            .ui_events = ui.eventsSlice(),
+            .ui_feedback = ui.feedback(),
+            .dt = frame_dt,
+        });
         const t_ui_end = rl.GetTime();
 
         // 5. Resize dynamic offscreen `.scene` + bloom targets and execute the zrend pipeline.
@@ -505,10 +521,13 @@ test "platform, game_render, and Clay UI modules" {
         _ = @import("debug_io.zig");
     }
     _ = controls;
+    _ = audio_raylib;
     _ = display_raylib;
     _ = render_raylib;
     _ = storage;
     _ = game_render;
+    _ = game_audio;
+    _ = ui_audio;
     _ = ui_display;
     _ = ui_fonts;
     _ = @import("ui/input.zig");

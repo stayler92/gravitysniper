@@ -4,6 +4,7 @@ const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 
 const app_shell = @import("../app_shell.zig");
+const ui_audio = @import("../ui/audio.zig");
 const ui_display = @import("../ui/display.zig");
 const ui_shell = @import("../ui/shell.zig");
 
@@ -36,7 +37,7 @@ pub const schema_fields = [_][]const u8{"cmd"};
 pub const load_stage_fields = [_][]const u8{ "cmd", "hole", "mode", "gravity", "phase" };
 pub const set_sniper_fields = [_][]const u8{ "cmd", "aim_rad", "aim_deg", "power" };
 pub const set_gravity_fields: []const []const u8 = &(.{ "cmd", "preset" } ++ @typeInfo(types.GravityParams).@"struct".field_names.*);
-pub const ui_event_fields = [_][]const u8{ "cmd", "event", "hole", "tab", "settings_tab", "action", "gravity", "window_mode", "width", "height", "render_scale", "ui_scale", "render" };
+pub const ui_event_fields = [_][]const u8{ "cmd", "event", "hole", "tab", "settings_tab", "action", "gravity", "window_mode", "width", "height", "render_scale", "ui_scale", "audio_channel", "volume", "render" };
 pub const ui_input_fields = [_][]const u8{ "cmd", "width", "height", "mouse_x", "mouse_y", "mouse_pressed", "mouse_down", "mouse_released", "nav", "render" };
 pub const set_display_fields = [_][]const u8{ "cmd", "width", "height", "window_mode", "render_scale", "ui_scale", "dpi_scale", "render" };
 pub const step_fields = [_][]const u8{ "cmd", "ticks", "input", "render" };
@@ -377,6 +378,32 @@ pub fn parseUiEvent(
                 return error.InvalidField;
             };
             break :blk .{ .set_ui_scale = sc };
+        },
+        .set_audio_volume => blk: {
+            const ch_s = reqString(arena, root, "audio_channel", ferr) catch {
+                ferr.* = "set_audio_volume requires string 'audio_channel'";
+                return error.InvalidField;
+            };
+            const ch = ui_audio.AudioChannel.parse(ch_s) orelse {
+                ferr.* = "invalid audio_channel";
+                return error.InvalidField;
+            };
+            const vol = (try optU32(arena, root, "volume", ferr)) orelse {
+                ferr.* = "set_audio_volume requires integer 'volume'";
+                return error.InvalidField;
+            };
+            break :blk .{ .set_audio_volume = .{ .channel = ch, .percent = @intCast(@min(vol, 100)) } };
+        },
+        .toggle_audio_mute => blk: {
+            const ch_s = reqString(arena, root, "audio_channel", ferr) catch {
+                ferr.* = "toggle_audio_mute requires string 'audio_channel'";
+                return error.InvalidField;
+            };
+            const ch = ui_audio.AudioChannel.parse(ch_s) orelse {
+                ferr.* = "invalid audio_channel";
+                return error.InvalidField;
+            };
+            break :blk .{ .toggle_audio_mute = ch };
         },
         .begin_rebind => blk: {
             const as = reqString(arena, root, "action", ferr) catch {
