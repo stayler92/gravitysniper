@@ -61,6 +61,7 @@ pub const CliOptions = struct {
     debug_io: bool = false,
     headless: bool = false,
     visible: bool = false,
+    editor: bool = false,
 };
 
 const CliParser = struct {
@@ -85,6 +86,8 @@ const CliParser = struct {
             self.opts.headless = true;
         } else if (std.mem.eql(u8, arg, "--visible")) {
             self.opts.visible = true;
+        } else if (std.mem.eql(u8, arg, "--editor")) {
+            self.opts.editor = true;
         } else if (std.mem.indexOfScalar(u8, arg, '=')) |eq_idx| {
             applyCliFlag(arg[0..eq_idx], arg[eq_idx + 1 ..]);
         } else if (isValueFlag(arg)) {
@@ -115,6 +118,16 @@ pub fn main(init: std.process.Init) !void {
 
     const initial_w: i32 = 1280;
     const initial_h: i32 = 800;
+
+    if (cli_opts.editor and !app_build_options.enable_editor) {
+        var err_buf: [256]u8 = undefined;
+        var stderr_writer = std.Io.File.stderr().writer(init.io, &err_buf);
+        stderr_writer.interface.writeAll(
+            "error: --editor is disabled in this build (rebuild with -Denable_editor=true)\n",
+        ) catch {};
+        stderr_writer.interface.flush() catch {};
+        std.process.exit(1);
+    }
 
     if (cli_opts.debug_io) {
         if (comptime app_build_options.enable_debug_io) {
@@ -222,6 +235,7 @@ pub fn main(init: std.process.Init) !void {
     defer ui.deinit();
 
     var app: AppState = .{
+        .mode = if (comptime app_build_options.enable_editor) (if (cli_opts.editor) .editor else .game) else .game,
         .bindings = loaded_settings.bindings,
         .display = loaded_settings.display,
         .display_draft = loaded_settings.display,
@@ -229,6 +243,13 @@ pub fn main(init: std.process.Init) !void {
     app.leaderboard = storage.loadLeaderboard(init.io, gpa, storage.DEFAULT_LEADERBOARD_FILENAME);
     var game = try Game.init(gpa, .{});
     defer game.deinit();
+
+    const editor_host_mod = @import("editor/host.zig");
+    var editor_host: if (app_build_options.enable_editor) ?editor_host_mod.EditorHost else void =
+        if (comptime app_build_options.enable_editor) null else {};
+    defer if (comptime app_build_options.enable_editor) {
+        if (editor_host) |*eh| eh.deinit();
+    };
 
     var vfx_state = game_render.VfxState.init();
 
@@ -271,7 +292,9 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
         }
-        handleKeyboard(&app, &game);
+        if (app.mode == .game) {
+            handleKeyboard(&app, &game);
+        }
 
         if (app.display_apply_requested) {
             app.display_apply_requested = false;
@@ -303,25 +326,71 @@ pub fn main(init: std.process.Init) !void {
             } else |_| {}
         }
 
-        // 2. Step fixed-timestep ECS simulation and update read-only RenderSnapshot + cosmetic VFX.
+        // 2. Step active simulation (Game or Level Editor host).
         const t_sim_start = rl.GetTime();
-        const frame_report = try game.stepFrame(frame_dt);
+        var frame_alpha: f32 = 0.0;
+        var active_snapshot: *const gravity_sniper.RenderSnapshot = undefined;
+
+        const in_editor = (comptime app_build_options.enable_editor) and app.mode == .editor;
+        if (comptime app_build_options.enable_editor) {
+            if (in_editor) {
+                if (editor_host == null) {
+                    editor_host = try editor_host_mod.EditorHost.init(gpa);
+                }
+                const eh = &editor_host.?;
+                try processEditorStorageRequests(init.io, gpa, eh);
+
+                if (eh.submode == .edit) {
+                    const ed_in = controls.pollEditorInput();
+                    const pf_phys = game_render.resolvePlayfieldSlot(ui.playfieldBoxPhysical(), surf_w, surf_h, metrics.effective_ui_scale);
+                    const vp_phys: @import("zlevel_editor").core.ViewportRect = .{
+                        .x = pf_phys.x,
+                        .y = pf_phys.y,
+                        .w = pf_phys.width,
+                        .h = pf_phys.height,
+                    };
+                    const ui_blocked = ui.wantsPointer(ed_in.mouse_pos);
+                    try eh.updateEdit(ed_in, vp_phys, ui_blocked, frame_dt);
+                } else {
+                    const sim_in = app.bindings.pollSimInput();
+                    const toggle_pt = rl.IsKeyPressed(rl.KEY_TAB) or rl.IsKeyPressed(rl.KEY_ESCAPE);
+                    try eh.updatePlaytest(sim_in, toggle_pt, frame_dt);
+                }
+                active_snapshot = eh.activeSnapshot();
+            } else {
+                const frame_report = try game.stepFrame(frame_dt);
+                frame_alpha = frame_report.alpha;
+                active_snapshot = game.renderSnapshot();
+            }
+        } else {
+            const frame_report = try game.stepFrame(frame_dt);
+            frame_alpha = frame_report.alpha;
+            active_snapshot = game.renderSnapshot();
+        }
+
         const t_vfx_start = rl.GetTime();
-        vfx_state.update(game.renderSnapshot(), frame_dt);
+        vfx_state.update(active_snapshot, frame_dt);
         const t_vfx_end = rl.GetTime();
 
-        // 3. Build modular Clay UI layout in logical space and collect widget events.
+        // 3. Build modular Clay UI layout in logical space and collect widget intents.
         const t_ui_start = rl.GetTime();
         const mouse = rl.GetMousePosition();
-        const phase = game.runState().phase;
-        const typing_name = (phase == .course_complete and !game.runState().score_submitted);
-        const nav_input: ui_shell.NavInput = if (phase != .playing and app.capturing_action == null and !typing_name)
-            app.bindings.pollNavInput()
-        else if (typing_name)
-            .{ .activate = rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER) }
-        else
-            .{};
+        const nav_input: ui_shell.NavInput = if (in_editor) .{} else blk: {
+            const phase = game.runState().phase;
+            const typing_name = (phase == .course_complete and !game.runState().score_submitted);
+            break :blk if (phase != .playing and app.capturing_action == null and !typing_name)
+                app.bindings.pollNavInput()
+            else if (typing_name)
+                .{ .activate = rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER) }
+            else
+                .{};
+        };
         const key_names = app.bindings.keyNames();
+        const editor_view: ?ui_shell.EditorView = if (comptime app_build_options.enable_editor)
+            (if (in_editor) editor_host.?.buildUiView() else null)
+        else
+            null;
+
         ui.buildFrame(
             .{ .width = screen_w, .height = screen_h, .scale = metrics.effective_ui_scale },
             .{
@@ -332,20 +401,68 @@ pub fn main(init: std.process.Init) !void {
                 .nav = nav_input,
             },
             app.buildUiView(.{
-                .snapshot = game.renderSnapshot(),
+                .snapshot = active_snapshot,
                 .bindings = &key_names,
                 .display_metrics = metrics,
                 .monitor_resolution = .{ .width = mon_info.width, .height = mon_info.height },
                 .available_resolutions = avail_res,
                 .fps = rl.GetFPS(),
                 .ui_time = vfx_state.elapsed_time,
+                .editor = editor_view,
             }),
         );
 
-        // 4. Dispatch UI events collected from widgets this frame and persist leaderboard/settings updates.
+        // 4. Dispatch UI intents and persist leaderboard/settings updates across both modes.
         // Note: any `display_apply_requested` flag raised by UI events applies cleanly at the top
         // of the next frame before surface dimensions, fonts, and Clay layout are resolved.
-        try app_shell.handleUiEvents(&app, &game, ui.eventsSlice());
+        var overlay_storage: game_render.EditorRenderOverlay = undefined;
+        var maybe_editor_overlay: ?*const game_render.EditorRenderOverlay = null;
+
+        if (comptime app_build_options.enable_editor) {
+            if (in_editor) {
+                const eh = &editor_host.?;
+                try eh.handleEvents(ui.editorEventsSlice());
+                try processEditorStorageRequests(init.io, gpa, eh);
+
+                if (eh.exit_requested) {
+                    eh.exit_requested = false;
+                    if (eh.submode == .playtest) try eh.exitPlaytest();
+                    app.mode = .game;
+                    game.returnToTitle();
+                    active_snapshot = game.renderSnapshot();
+                } else {
+                    active_snapshot = eh.activeSnapshot();
+                    if (eh.submode == .edit) {
+                        overlay_storage = .{
+                            .camera = eh.editor.camera,
+                            .bounds = eh.editor.level.bounds,
+                            .gizmos = eh.gizmos.items.items,
+                            .pinned_trajectory = if (eh.pinned_shot.enabled) .{
+                                .points = eh.pinned_sim.pointSlice(),
+                                .outcome = eh.pinned_sim.outcome,
+                                .final_pos = eh.pinned_sim.final_pos,
+                            } else null,
+                        };
+                        maybe_editor_overlay = &overlay_storage;
+                    }
+                }
+            } else {
+                try app_shell.handleUiEvents(&app, &game, ui.eventsSlice());
+                if (ui.eventsSlice().len > 0) {
+                    try game.refreshSnapshot(frame_alpha);
+                    active_snapshot = game.renderSnapshot();
+                    vfx_state.update(active_snapshot, 0.0);
+                }
+            }
+        } else {
+            try app_shell.handleUiEvents(&app, &game, ui.eventsSlice());
+            if (ui.eventsSlice().len > 0) {
+                try game.refreshSnapshot(frame_alpha);
+                active_snapshot = game.renderSnapshot();
+                vfx_state.update(active_snapshot, 0.0);
+            }
+        }
+
         if (app.leaderboard_dirty) {
             storage.saveLeaderboard(init.io, gpa, storage.DEFAULT_LEADERBOARD_FILENAME, &app.leaderboard) catch {};
             app.leaderboard_dirty = false;
@@ -353,10 +470,6 @@ pub fn main(init: std.process.Init) !void {
         if (app.settings_dirty) {
             storage.saveSettings(init.io, gpa, storage.DEFAULT_SETTINGS_FILENAME, app.display, &app.bindings) catch {};
             app.settings_dirty = false;
-        }
-        if (ui.eventsSlice().len > 0) {
-            try game.refreshSnapshot(frame_report.alpha);
-            vfx_state.update(game.renderSnapshot(), 0.0);
         }
         const t_ui_end = rl.GetTime();
 
@@ -367,10 +480,11 @@ pub fn main(init: std.process.Init) !void {
             .ui_scale = metrics.effective_ui_scale,
             .render_scale = app.display.render_scale,
             .playfield_box_physical = ui.playfieldBoxPhysical(),
-            .snapshot = game.renderSnapshot(),
+            .snapshot = active_snapshot,
             .clay_commands = ui.renderCommands(),
             .fonts = &fonts,
             .vfx = &vfx_state,
+            .editor_overlay = maybe_editor_overlay,
         });
 
         // 6. Record per-frame timing & CPU phase breakdown for the F3 performance window.
@@ -382,6 +496,38 @@ pub fn main(init: std.process.Init) !void {
                 .ui_ms = @floatCast(@max(0.0, (t_ui_end - t_ui_start) * 1000.0)),
                 .render_ms = backend.last_render_ms,
             });
+        }
+    }
+}
+
+fn processEditorStorageRequests(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    eh: *@import("editor/host.zig").EditorHost,
+) !void {
+    if (comptime !app_build_options.enable_editor) return;
+
+    if (eh.save_requested) {
+        eh.save_requested = false;
+        var pbuf: [128]u8 = undefined;
+        const path = storage.formatLevelSlotPath(&pbuf, eh.slot_index);
+        if (storage.saveLevelJson(io, gpa, path, &eh.editor.level)) {
+            eh.editor.markSaved();
+            eh.setStatus(false, "Saved {s}", .{path});
+        } else |err| {
+            eh.setStatus(true, "Save failed ({s}): {s}", .{ path, @errorName(err) });
+        }
+    }
+    if (eh.load_requested) {
+        eh.load_requested = false;
+        var pbuf: [128]u8 = undefined;
+        const path = storage.formatLevelSlotPath(&pbuf, eh.slot_index);
+        if (storage.loadLevelJson(io, gpa, path)) |loaded_lvl| {
+            var lvl = loaded_lvl;
+            defer lvl.deinit(gpa);
+            try eh.applyLoadedLevel(&lvl, path);
+        } else |err| {
+            eh.setStatus(true, "Load failed ({s}): {s}", .{ path, @errorName(err) });
         }
     }
 }
@@ -504,6 +650,10 @@ test "platform, game_render, and Clay UI modules" {
     if (comptime app_build_options.enable_debug_io) {
         _ = @import("debug_io.zig");
     }
+    if (comptime app_build_options.enable_editor) {
+        _ = @import("editor/host.zig");
+        _ = @import("ui/screens/editor/root.zig");
+    }
     _ = controls;
     _ = display_raylib;
     _ = render_raylib;
@@ -517,4 +667,159 @@ test "platform, game_render, and Clay UI modules" {
     _ = @import("ui/widgets.zig");
     _ = @import("ui/screens/perf_window.zig");
     _ = @import("ui/screens/gravity_window.zig");
+}
+
+test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle, t>0 drag, playtest, solver, JSON save/reload, full pipeline" {
+    if (comptime !app_build_options.enable_editor) return;
+
+    const testing = std.testing;
+    const zrend = @import("zrend");
+    const zlevel = @import("zlevel_editor");
+    const editor_host_mod = @import("editor/host.zig");
+    const types = gravity_sniper.types;
+    const alloc = testing.allocator;
+
+    var nb = zrend.NullBackend.init(alloc);
+    defer nb.deinit();
+    var proc_atlas = try game_render.ProceduralAtlas.init(alloc);
+    defer proc_atlas.deinit(alloc);
+    const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
+    defer nb.destroyTexture(font_tex);
+
+    var font_set = try ui_fonts.FontSet.initMonospace(alloc, font_tex, 1.0);
+    defer font_set.deinit(alloc, null);
+    ui_fonts.setActiveFonts(&font_set);
+    defer ui_fonts.setActiveFonts(null);
+
+    const HeadlessPipeline = game_render.GamePipeline(zrend.NullBackend);
+    var pipe = try HeadlessPipeline.init(alloc, &nb, .{
+        .initial_width = 1280,
+        .initial_height = 800,
+        .atlases = .{ .vfx = proc_atlas.textureDesc() },
+        .shaders = game_render.headlessShaders(),
+    }, .{
+        .sorted = .{ .initial_verts = 16384, .initial_indices = 32768, .initial_items = 4096 },
+        .ordered = .{ .initial_verts = 4096, .initial_indices = 8192, .initial_runs = 512 },
+    });
+    defer pipe.deinit(&nb);
+
+    var ui = try UiShell.init(alloc, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
+    defer ui.deinit();
+    var vfx_state = game_render.VfxState.init();
+    const kb = ui_shell.ActionKeyNames.defaults();
+
+    var host = try editor_host_mod.EditorHost.init(alloc);
+    defer host.deinit();
+    host.editor.camera.grid_snap = false;
+
+    // 1. Load shipped Hole 9 (Black Hole, White Hole, Reflector, Wormhole pair, orbiting Target)
+    try host.loadShippedHole(9);
+    try host.checkSolvable();
+    try testing.expect(host.solver_status == .solvable);
+    host.pinSolverWinningShot();
+    const orig_arc_end = host.pinned_sim.final_pos;
+
+    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+        .snapshot = host.activeSnapshot(),
+        .bindings = &kb,
+        .editor = host.buildUiView(),
+    });
+    const pf = ui.playfieldBoxPhysical().?;
+    const vp: zlevel.core.ViewportRect = .{ .x = pf.x, .y = pf.y, .w = pf.width, .h = pf.height };
+
+    // 2. Drag Black Hole via synthetic canvas pointer events and verify live pinned trajectory bends
+    var bh_id: zlevel.format.EntityId = 0;
+    var ref_id: zlevel.format.EntityId = 0;
+    var tgt_id: zlevel.format.EntityId = 0;
+    for (host.editor.level.entities.items) |*e| {
+        if (std.mem.eql(u8, e.kind, "black_hole")) bh_id = e.id;
+        if (std.mem.eql(u8, e.kind, "reflector")) ref_id = e.id;
+        if (std.mem.eql(u8, e.kind, "target")) tgt_id = e.id;
+    }
+    try testing.expect(bh_id != 0 and ref_id != 0 and tgt_id != 0);
+
+    const bh_s0 = host.editor.camera.worldToScreen(host.editor.level.findEntity(bh_id).?.pos, vp, host.editor.level.bounds);
+    const bh_s1 = host.editor.camera.worldToScreen(host.editor.level.findEntity(bh_id).?.pos.add(.{ .x = 0, .y = 90 }), vp, host.editor.level.bounds);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = bh_s0.x, .y = bh_s0.y }, .left_down = true, .left_pressed = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = bh_s1.x, .y = bh_s1.y }, .left_down = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = bh_s1.x, .y = bh_s1.y }, .left_released = true }, vp, false, types.FIXED_DT);
+    try testing.expect(host.pinned_sim.final_pos.dist(orig_arc_end) > 5.0);
+
+    // 3. Edit Reflector endpoint handle (rotates & resizes reflector)
+    host.editor.selectEntity(ref_id);
+    const ref_before = host.editor.level.findEntity(ref_id).?.*;
+    const ref_handles = zlevel.core.handles.computeHandles(&ref_before, 0.0);
+    var end_world: zlevel.format.Vec2 = .{};
+    for (ref_handles.slice()) |h| {
+        if (h.kind == .segment_end) end_world = h.world_pos;
+    }
+    const ref_s0 = host.editor.camera.worldToScreen(end_world, vp, host.editor.level.bounds);
+    const ref_s1 = host.editor.camera.worldToScreen(end_world.add(.{ .x = 30, .y = -25 }), vp, host.editor.level.bounds);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = ref_s0.x, .y = ref_s0.y }, .left_down = true, .left_pressed = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = ref_s1.x, .y = ref_s1.y }, .left_down = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = ref_s1.x, .y = ref_s1.y }, .left_released = true }, vp, false, types.FIXED_DT);
+    try testing.expect(@abs(host.editor.level.findEntity(ref_id).?.rot - ref_before.rot) > 0.01);
+
+    // 4. Scrub to t > 0 and drag orbiting Target -> anchor shifts cleanly
+    host.editor.setPreviewTime(1.2);
+    try host.syncPreview();
+    const tgt_anchor_before = host.editor.level.findEntity(tgt_id).?.pos;
+    const tgt_eval_before = host.editor.level.findEntity(tgt_id).?.evalPos(1.2);
+    const tgt_s0 = host.editor.camera.worldToScreen(tgt_eval_before, vp, host.editor.level.bounds);
+    const tgt_s1 = host.editor.camera.worldToScreen(tgt_eval_before.add(.{ .x = -25, .y = 15 }), vp, host.editor.level.bounds);
+    host.editor.selectEntity(tgt_id);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = tgt_s0.x, .y = tgt_s0.y }, .left_down = true, .left_pressed = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = tgt_s1.x, .y = tgt_s1.y }, .left_down = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = tgt_s1.x, .y = tgt_s1.y }, .left_released = true }, vp, false, types.FIXED_DT);
+    try testing.expect(host.editor.level.findEntity(tgt_id).?.pos.approxEql(tgt_anchor_before.add(.{ .x = -25, .y = 15 }), 1.5));
+
+    // Render full 7-pass pipeline in Edit mode with EditorRenderOverlay
+    var overlay: game_render.EditorRenderOverlay = .{
+        .camera = host.editor.camera,
+        .bounds = host.editor.level.bounds,
+        .gizmos = host.gizmos.items.items,
+        .pinned_trajectory = .{
+            .points = host.pinned_sim.pointSlice(),
+            .outcome = host.pinned_sim.outcome,
+            .final_pos = host.pinned_sim.final_pos,
+        },
+    };
+    try game_render.renderGameFrame(&pipe, &nb, .{
+        .surface_width = 1280,
+        .surface_height = 800,
+        .playfield_box_physical = ui.playfieldBoxPhysical(),
+        .snapshot = host.activeSnapshot(),
+        .clay_commands = ui.renderCommands(),
+        .fonts = &font_set,
+        .vfx = &vfx_state,
+        .editor_overlay = &overlay,
+    });
+    try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
+    try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+
+    // 5. Toggle Playtest, fire shot, exit back to Edit
+    try host.togglePlaytest();
+    try testing.expectEqual(editor_host_mod.SubMode.playtest, host.submode);
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{}, false, types.FIXED_DT);
+    try testing.expectEqual(@as(u32, 1), host.preview_game.runState().strokes_this_hole);
+    try host.togglePlaytest();
+    try testing.expectEqual(editor_host_mod.SubMode.edit, host.submode);
+
+    // 6. Save to `.level.json` and reload -> exact round-trip fidelity!
+    const tmp_path = "/tmp/gravity_sniper_e2e_editor_smoke.level.json";
+    defer std.Io.Dir.deleteFileAbsolute(testing.io, tmp_path) catch {};
+
+    var expected_copy = try host.editor.level.clone(alloc);
+    defer expected_copy.deinit(alloc);
+
+    try storage.saveLevelJson(testing.io, alloc, tmp_path, &host.editor.level);
+    host.editor.markSaved();
+    try testing.expect(!host.editor.isDirty());
+
+    var reloaded = try storage.loadLevelJson(testing.io, alloc, tmp_path);
+    defer reloaded.deinit(alloc);
+    try host.applyLoadedLevel(&reloaded, tmp_path);
+    try testing.expect(host.editor.level.eql(&expected_copy));
+    try testing.expect(!host.editor.isDirty());
 }

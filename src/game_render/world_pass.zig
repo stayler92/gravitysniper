@@ -12,6 +12,7 @@ const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
 const grid = @import("grid.zig");
 const style_mod = @import("style.zig");
+const editor_overlay = @import("editor_overlay.zig");
 
 const types = gravity_sniper.types;
 const physics = gravity_sniper.physics;
@@ -69,18 +70,39 @@ pub fn fitPlayfield(slot: Rect, shake_offset: [2]f32) ViewportTransform {
     return base.withOffset(shake_offset[0] * base.scale, shake_offset[1] * base.scale);
 }
 
-/// Emits all playfield visuals for `snap` into `batch` using `st`.
-pub fn drawWorldStyled(
-    snap: *const RenderSnapshot,
+/// Resolves the active playfield `ViewportTransform`, honoring the editor camera when
+/// an editor overlay is active and falling back to aspect-preserving `fitPlayfield`.
+pub fn resolvePlayfieldViewport(
     slot: Rect,
     shake_offset: [2]f32,
-    display_time: f32,
+    maybe_editor_overlay: ?*const editor_overlay.EditorRenderOverlay,
+) ViewportTransform {
+    if (maybe_editor_overlay) |ov| {
+        return editor_overlay.cameraViewport(ov, slot);
+    }
+    return fitPlayfield(slot, shake_offset);
+}
+
+/// Cohesive per-frame rendering options for `drawWorld`.
+pub const DrawWorldOpts = struct {
+    slot: Rect,
+    shake_offset: [2]f32 = .{ 0.0, 0.0 },
+    display_time: f32 = 0.0,
+    style: *const RenderStyle = &style_mod.tron,
+    editor_overlay: ?*const editor_overlay.EditorRenderOverlay = null,
+};
+
+/// Emits all playfield visuals for `snap` into `batch`, with optional editor camera/gizmo overlay.
+pub fn drawWorld(
+    snap: *const RenderSnapshot,
     black_hole_shader: anytype,
-    st: *const RenderStyle,
+    opts: DrawWorldOpts,
     batch: *SortedBatch,
 ) !void {
+    const slot = opts.slot;
     if (slot.width <= 2.0 or slot.height <= 2.0) return;
-    const vp = fitPlayfield(slot, shake_offset);
+    const vp = resolvePlayfieldViewport(slot, opts.shake_offset, opts.editor_overlay);
+    const st = opts.style;
 
     batch.setScissor(slot);
     defer batch.setScissor(null);
@@ -89,30 +111,22 @@ pub fn drawWorldStyled(
     try batch.drawRect(Layer.arena_bg, arena_rect, st.arena_bg);
 
     try drawWarpedGrid(vp, snap, st, batch);
-    try drawSpeedZones(vp, snap, display_time, st, batch);
+    try drawSpeedZones(vp, snap, opts.display_time, st, batch);
     try drawTeeBoundary(vp, snap, st, batch);
     try drawGhostTrails(vp, snap, st, batch);
-    try drawWormholes(vp, snap, display_time, st, batch);
-    try drawGravityWells(vp, snap, display_time, black_hole_shader, st, batch);
+    try drawWormholes(vp, snap, opts.display_time, st, batch);
+    try drawGravityWells(vp, snap, opts.display_time, black_hole_shader, st, batch);
     try drawBlocks(vp, snap, st, batch);
     try drawReflectors(vp, snap, st, batch);
-    try drawTargets(vp, snap, display_time, st, batch);
+    try drawTargets(vp, snap, opts.display_time, st, batch);
     try drawAimRay(vp, snap, st, batch);
     try drawSniper(vp, snap, st, batch);
     try drawActiveProjectile(vp, snap, st, batch);
     try drawArenaPerimeter(vp, arena_rect, st, batch);
-}
 
-/// Convenience wrapper rendering with the default `style.tron` palette.
-pub fn drawWorld(
-    snap: *const RenderSnapshot,
-    slot: Rect,
-    shake_offset: [2]f32,
-    display_time: f32,
-    black_hole_shader: anytype,
-    batch: *SortedBatch,
-) !void {
-    return drawWorldStyled(snap, slot, shake_offset, display_time, black_hole_shader, &style_mod.tron, batch);
+    if (opts.editor_overlay) |ov| {
+        try editor_overlay.drawEditorOverlay(vp, ov, batch);
+    }
 }
 
 fn drawArenaPerimeter(vp: ViewportTransform, arena_rect: Rect, st: *const RenderStyle, batch: *SortedBatch) !void {
@@ -888,7 +902,13 @@ pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
                 .width = @floatFromInt(@max(out.width, 1)),
                 .height = @floatFromInt(@max(out.height, 1)),
             };
-            try drawWorldStyled(ctx.snapshot, scene_rect, ctx.shake_offset, ctx.display_time, black_hole, ctx.style, batch);
+            try drawWorld(ctx.snapshot, black_hole, .{
+                .slot = scene_rect,
+                .shake_offset = ctx.shake_offset,
+                .display_time = ctx.display_time,
+                .style = ctx.style,
+                .editor_overlay = ctx.editor_overlay,
+            }, batch);
         }
     };
 }
@@ -925,7 +945,10 @@ test "WorldPass renders Hole 10 with all six obstacle types in minimal sorted ba
     nb.beginFrame(1280, 720);
     nb.beginPass(null, clear_color);
     batch.reset(nb.whiteTexture());
-    try drawWorld(snap, .{ .x = 0, .y = 48, .width = 1280, .height = 636 }, .{ 0, 0 }, 1.25, bh_shader, &batch);
+    try drawWorld(snap, bh_shader, .{
+        .slot = .{ .x = 0, .y = 48, .width = 1280, .height = 636 },
+        .display_time = 1.25,
+    }, &batch);
     try batch.flush(&nb);
     nb.endPass();
     nb.endFrame();
@@ -971,7 +994,7 @@ test "WorldPass renders indestructible solid block (max_hp == 0) without HP diam
     nb.beginFrame(1280, 720);
     nb.beginPass(null, clear_color);
     batch.reset(nb.whiteTexture());
-    try drawWorld(&snap_solid, slot, .{ 0, 0 }, 0.0, bh_shader, &batch);
+    try drawWorld(&snap_solid, bh_shader, .{ .slot = slot }, &batch);
     try batch.flush(&nb);
     nb.endPass();
     nb.endFrame();
@@ -984,7 +1007,7 @@ test "WorldPass renders indestructible solid block (max_hp == 0) without HP diam
     nb.beginFrame(1280, 720);
     nb.beginPass(null, clear_color);
     batch.reset(nb.whiteTexture());
-    try drawWorld(&snap_hp2, slot, .{ 0, 0 }, 0.0, bh_shader, &batch);
+    try drawWorld(&snap_hp2, bh_shader, .{ .slot = slot }, &batch);
     try batch.flush(&nb);
     nb.endPass();
     nb.endFrame();

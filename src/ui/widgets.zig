@@ -379,6 +379,7 @@ pub const SliderConfig = struct {
 pub const SliderResult = struct {
     value: f32,
     changed: bool,
+    dragging: bool = false,
 };
 
 /// Draggable horizontal slider with label, live value readout, default tick mark,
@@ -389,7 +390,26 @@ pub fn slider(
     value: f32,
     cfg: SliderConfig,
 ) SliderResult {
-    const track_id = clay.ElementId.initStatic(id_label);
+    return sliderById(ui, clay.ElementId.initStatic(id_label), value, cfg);
+}
+
+/// Indexed variant of `slider` for dynamically generated inspector lists.
+pub fn sliderIndexed(
+    ui: *UiShell,
+    comptime id_label: []const u8,
+    index: u32,
+    value: f32,
+    cfg: SliderConfig,
+) SliderResult {
+    return sliderById(ui, clay.ElementId.initIndex(id_label, index), value, cfg);
+}
+
+fn sliderById(
+    ui: *UiShell,
+    track_id: clay.ElementId,
+    value: f32,
+    cfg: SliderConfig,
+) SliderResult {
     const occluded = ui.isPointerOccluded();
     const hovered = !occluded and clay.pointerOver(track_id);
 
@@ -481,7 +501,7 @@ pub fn slider(
         defer clay.close();
     }
 
-    return .{ .value = out_val, .changed = changed };
+    return .{ .value = out_val, .changed = changed, .dragging = dragging };
 }
 
 /// Position and drag offset state for a draggable floating tool window.

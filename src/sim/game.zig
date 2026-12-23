@@ -192,13 +192,13 @@ pub const Game = struct {
         try self.loadHoleSpec(course.holeByIndex(1));
     }
 
-    /// Starts unranked Practice Mode directly on `hole_index` (`1..10`).
-    pub fn startPractice(self: *Game, hole_index: u32) !void {
-        const clamped = std.math.clamp(hole_index, 1, @as(u32, types.COURSE_HOLE_COUNT));
+    /// Starts unranked Practice Mode on an arbitrary `HoleSpec` (shipped or custom/editor)
+    /// with universal default gravity and clean run state.
+    pub fn startPracticeSpec(self: *Game, spec: types.HoleSpec) !void {
         self.world.stores.sim_config.getMut().gravity = types.GravityParams.defaults;
         const rs = self.world.stores.run.getMut();
         rs.play_mode = .practice;
-        rs.hole_index = clamped;
+        rs.hole_index = spec.hole_index;
         rs.strokes_this_hole = 0;
         rs.total_strokes = 0;
         rs.holes_completed = 0;
@@ -209,8 +209,14 @@ pub const Game = struct {
         rs.score_submitted = false;
         rs.phase = .playing;
 
+        try self.loadHoleSpec(spec);
+    }
+
+    /// Starts unranked Practice Mode directly on `hole_index` (`1..10`).
+    pub fn startPractice(self: *Game, hole_index: u32) !void {
+        const clamped = std.math.clamp(hole_index, 1, @as(u32, types.COURSE_HOLE_COUNT));
         sim_log.info(.stage, "practice_started hole={d}", .{clamped});
-        try self.loadHoleSpec(course.holeByIndex(clamped));
+        try self.startPracticeSpec(course.holeByIndex(clamped));
     }
 
     /// Restarts the entire 10-hole Course Mode from Hole 1 (or restarts active hole in Practice).
@@ -570,6 +576,26 @@ pub const Game = struct {
             .snapshot = &self.snapshot,
             .alpha = alpha,
         });
+    }
+
+    /// Evaluates all scripted `Motion` entities at `preview_time` without advancing
+    /// projectiles or run state, then refreshes `RenderSnapshot`. Used by the Level Editor
+    /// for live motion scrubbing.
+    pub fn syncMotionPreviewAt(self: *Game, preview_time: f32) !void {
+        const t = @max(@as(f32, 0.0), preview_time);
+        self.world.stores.clock.getMut().stage_time = t;
+        const motions = &self.world.stores.motion;
+        const positions = &self.world.stores.pos;
+        for (motions.entities(), motions.values()) |eid, motion| {
+            if (positions.getMut(eid)) |pos| {
+                const p = motion.path.positionAt(t);
+                pos.x = p.x;
+                pos.y = p.y;
+                pos.snapshotPrev();
+            }
+        }
+        self.recomputePreviewNow();
+        try self.refreshSnapshot(0.0);
     }
 };
 

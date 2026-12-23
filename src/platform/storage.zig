@@ -4,6 +4,7 @@
 //! to atomic local disk storage with graceful fallback when files are missing or malformed.
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
+const zlevel = @import("zlevel_editor");
 const controls = @import("controls.zig");
 const ui_display = @import("../ui/display.zig");
 
@@ -12,6 +13,9 @@ pub const DisplayConfig = ui_display.DisplayConfig;
 pub const KeyBindings = controls.KeyBindings;
 pub const DEFAULT_LEADERBOARD_FILENAME = "gravity_sniper_leaderboard.txt";
 pub const DEFAULT_SETTINGS_FILENAME = "gravity_sniper_settings.txt";
+pub const DEFAULT_LEVELS_DIR = "levels";
+
+pub const LevelLoadError = zlevel.format.json.ParseError || error{IoError};
 
 pub const LoadedSettings = struct {
     display: DisplayConfig = .{},
@@ -87,6 +91,46 @@ pub fn deserializeSettings(bytes: []const u8) LoadedSettings {
         }
     }
     return out;
+}
+
+/// Formats the structured save slot path (e.g. `levels/custom_01.level.json`).
+pub fn formatLevelSlotPath(buf: []u8, slot: u32) []const u8 {
+    const clamped = std.math.clamp(slot, 1, 99);
+    return std.fmt.bufPrint(buf, "{s}/custom_{d:0>2}.level.json", .{ DEFAULT_LEVELS_DIR, clamped }) catch "custom_01.level.json";
+}
+
+/// Serializes `level` as `.level.json` and writes it atomically to `path`.
+pub fn saveLevelJson(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    path: []const u8,
+    level: *const zlevel.format.Level,
+) !void {
+    if (!std.fs.path.isAbsolute(path)) {
+        if (std.fs.path.dirname(path)) |dir_name| {
+            if (dir_name.len > 0) {
+                std.Io.Dir.cwd().createDirPath(io, dir_name) catch {};
+            }
+        }
+    }
+    const payload = try zlevel.format.json.serializeLevel(allocator, level);
+    defer allocator.free(payload);
+    try saveBytesAtomic(io, path, payload);
+}
+
+/// Reads and parses a `.level.json` file from `path`.
+/// Returns a typed error if the file is missing, unreadable, or malformed.
+pub fn loadLevelJson(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    path: []const u8,
+) LevelLoadError!zlevel.format.Level {
+    const bytes = readBytes(io, allocator, path) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.IoError,
+    };
+    defer allocator.free(bytes);
+    return try zlevel.format.json.parseLevel(allocator, bytes);
 }
 
 fn saveBytesAtomic(io: std.Io, path: []const u8, payload: []const u8) !void {
@@ -198,4 +242,35 @@ test "storage - settings save and load round-trip display config and keybindings
     const corrupt = loadSettings(io, testing.allocator, corrupt_path);
     try testing.expect(corrupt.display.eql(.{}));
     try testing.expectEqual(controls.defaultKey(.fire), corrupt.bindings.get(.fire));
+}
+
+test "storage - level JSON atomic save, reload, missing and malformed fallbacks" {
+    const io = testing.io;
+    const alloc = testing.allocator;
+
+    // Missing file returns IoError cleanly
+    try testing.expectError(
+        error.IoError,
+        loadLevelJson(io, alloc, "/tmp/gravity_sniper_nonexistent_level.level.json"),
+    );
+
+    // Save & reload a converted shipped hole atomically
+    const hole = gravity_sniper.course.holeByIndex(9);
+    var lvl = try gravity_sniper.level_adapter.holeSpecToLevel(alloc, &hole);
+    defer lvl.deinit(alloc);
+
+    const test_path = "/tmp/gravity_sniper_level_roundtrip_test.level.json";
+    defer std.Io.Dir.deleteFileAbsolute(io, test_path) catch {};
+
+    try saveLevelJson(io, alloc, test_path, &lvl);
+
+    var reloaded = try loadLevelJson(io, alloc, test_path);
+    defer reloaded.deinit(alloc);
+    try testing.expect(lvl.eql(&reloaded));
+
+    // Malformed JSON returns parse error without leaking
+    const bad_path = "/tmp/gravity_sniper_level_bad_test.level.json";
+    defer std.Io.Dir.deleteFileAbsolute(io, bad_path) catch {};
+    try writeBytesDirect(io, bad_path, "{ not valid json !!!");
+    try testing.expectError(error.InvalidJson, loadLevelJson(io, alloc, bad_path));
 }

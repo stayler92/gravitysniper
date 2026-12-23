@@ -14,10 +14,12 @@ pub const grid = @import("grid.zig");
 pub const world_pass = @import("world_pass.zig");
 pub const vfx = @import("vfx.zig");
 pub const clay_pass = @import("clay_pass.zig");
+pub const editor_overlay = @import("editor_overlay.zig");
 
 pub const RenderStyle = style.RenderStyle;
 pub const VfxState = vfx.VfxState;
 pub const ProceduralAtlas = vfx.ProceduralAtlas;
+pub const EditorRenderOverlay = editor_overlay.EditorRenderOverlay;
 
 /// Read-only per-frame context passed to all passes in `GamePipeline`.
 pub const FrameCtx = struct {
@@ -33,6 +35,8 @@ pub const FrameCtx = struct {
     vfx: *const VfxState,
     /// Visual style / color palette preset (defaults to Tron: Legacy "The Grid").
     style: *const RenderStyle = &style.tron,
+    /// Optional Level Editor camera transform, gizmo primitives, and live pinned trajectory.
+    editor_overlay: ?*const EditorRenderOverlay = null,
 };
 
 /// Typed uniforms for `assets/shaders/bloom_extract.fs`.
@@ -298,6 +302,7 @@ pub const RenderSubmission = struct {
     fonts: *const ui_fonts.FontSet,
     vfx: *const VfxState,
     style: *const RenderStyle = &style.tron,
+    editor_overlay: ?*const EditorRenderOverlay = null,
 };
 
 /// Resolves the physical playfield slot, resizes the dynamic offscreen `.scene` + bloom targets
@@ -322,6 +327,7 @@ pub fn renderGameFrame(pipeline: anytype, backend: anytype, sub: RenderSubmissio
         .fonts = sub.fonts,
         .vfx = sub.vfx,
         .style = sub.style,
+        .editor_overlay = sub.editor_overlay,
     };
     try pipeline.renderFrame(backend, surf_w, surf_h, &frame_ctx);
 }

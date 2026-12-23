@@ -5,6 +5,7 @@ pub const log = @import("sim/log.zig");
 pub const types = @import("sim/types.zig");
 pub const physics = @import("sim/physics.zig");
 pub const course = @import("sim/course.zig");
+pub const level_adapter = @import("sim/level_adapter.zig");
 pub const leaderboard = @import("sim/leaderboard.zig");
 pub const components = @import("sim/components.zig");
 pub const snapshot = @import("sim/snapshot.zig");
@@ -27,6 +28,7 @@ test {
     _ = types;
     _ = physics;
     _ = course;
+    _ = level_adapter;
     _ = leaderboard;
     _ = game;
 }

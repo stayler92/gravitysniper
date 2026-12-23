@@ -23,5 +23,5 @@ Thumbs.db
 *.dylib
 *.exe
 *.pdb
-core
-core.*
+/core
+/core.*

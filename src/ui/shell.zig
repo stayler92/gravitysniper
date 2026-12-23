@@ -10,6 +10,7 @@
 //! applies Up/Down/Left/Right/Tab movement spatially using the fresh bounding boxes; the new
 //! focus takes effect on the next frame. Focus is remembered per `RunPhase`.
 const std = @import("std");
+const app_build_options = @import("app_build_options");
 const clay = @import("clay");
 const zrend = @import("zrend");
 const gravity_sniper = @import("gravity_sniper");
@@ -27,6 +28,8 @@ const settings_screen = @import("screens/settings.zig");
 const summary = @import("screens/summary.zig");
 const perf_window = @import("screens/perf_window.zig");
 const gravity_window = @import("screens/gravity_window.zig");
+const editor_contract = @import("editor_contract.zig");
+const editor_screen = @import("screens/editor/root.zig");
 
 const types = gravity_sniper.types;
 const RenderSnapshot = gravity_sniper.RenderSnapshot;
@@ -35,6 +38,8 @@ pub const GameAction = ui_input.GameAction;
 pub const ActionKeyNames = ui_input.ActionKeyNames;
 pub const NavInput = ui_input.NavInput;
 pub const UiInput = ui_input.UiInput;
+pub const EditorView = editor_contract.EditorView;
+pub const EditorEvent = editor_contract.EditorEvent;
 
 pub const SettingsTab = enum {
     display,
@@ -81,6 +86,7 @@ pub const UiEvent = union(enum) {
     toggle_perf,
     toggle_gravity,
     set_gravity_params: types.GravityParams,
+    open_editor,
     quit_game,
 };
 
@@ -136,6 +142,8 @@ pub const UiView = struct {
     perf_metrics: ?*const perf.PerfMetrics = null,
     /// Debug/test-only floating gravity window (not exposed on Cosmic Golf gameplay HUD).
     show_gravity_window: bool = false,
+    /// When non-null (and `-Denable_editor=true`), renders the read-only Level Editor workspace.
+    editor: ?EditorView = null,
 };
 
 pub const FocusOpts = struct {
@@ -180,11 +188,11 @@ pub const UiShell = struct {
     error_stats: *ErrorStats,
 
     // Per-frame backing storage for dynamic Clay strings (valid until next `buildFrame`).
-    text_scratch: [8192]u8 = undefined,
+    text_scratch: [16384]u8 = undefined,
     text_used: usize = 0,
 
     // Per-frame backing storage for typed Clay `.custom` payloads (e.g. UI sprites).
-    custom_scratch: [64]UiCustomPayload = undefined,
+    custom_scratch: [96]UiCustomPayload = undefined,
     custom_used: usize = 0,
 
     // Current-frame logical screen and pointer state captured before `beginLayout()` so widgets
@@ -203,6 +211,9 @@ pub const UiShell = struct {
     // Previous-frame bounding boxes of higher-z floating windows occluding lower ones.
     floating_occluders: [8]clay.BoundingBox = undefined,
     floating_occluder_count: usize = 0,
+    // Completed-frame bounding boxes of all visible floating windows (for `wantsPointer`).
+    last_floating_occluders: [8]clay.BoundingBox = undefined,
+    last_floating_occluder_count: usize = 0,
 
     // Keyboard navigation input for the current frame.
     nav: NavInput = .{},
@@ -219,6 +230,8 @@ pub const UiShell = struct {
     // Per-frame emitted events collected from widget interactions.
     events: [16]UiEvent = undefined,
     event_count: usize = 0,
+    editor_events: [32]EditorEvent = undefined,
+    editor_event_count: usize = 0,
 
     last_commands: []const clay.RenderCommand = &.{},
     playfield_box: clay.BoundingBox = .{},
@@ -285,6 +298,14 @@ pub const UiShell = struct {
         }
     }
 
+    pub fn emitEditor(self: *UiShell, ev: EditorEvent) void {
+        if (comptime !app_build_options.enable_editor) return;
+        if (self.editor_event_count < self.editor_events.len) {
+            self.editor_events[self.editor_event_count] = ev;
+            self.editor_event_count += 1;
+        }
+    }
+
     pub fn isDraggingElement(self: *const UiShell, id: clay.ElementId) bool {
         return self.active_drag_id != 0 and self.active_drag_id == id.id;
     }
@@ -315,6 +336,23 @@ pub const UiShell = struct {
     pub fn isPointerOccluded(self: *const UiShell) bool {
         const p = self.mouse_pos;
         for (self.floating_occluders[0..self.floating_occluder_count]) |box| {
+            if (p.x >= box.x and p.x <= box.x + box.width and
+                p.y >= box.y and p.y <= box.y + box.height)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Returns `true` when the UI owns the pointer (either an active widget/window drag
+    /// or `mouse_phys` falls inside a visible floating tool window) so canvas interactions
+    /// behind floating chrome do not fire.
+    pub fn wantsPointer(self: *const UiShell, mouse_phys: clay.Vector2) bool {
+        if (self.active_drag_id != 0) return true;
+        const s: f32 = if (std.math.isFinite(self.ui_scale) and self.ui_scale > 1e-3) self.ui_scale else 1.0;
+        const p: clay.Vector2 = .{ .x = mouse_phys.x / s, .y = mouse_phys.y / s };
+        for (self.last_floating_occluders[0..self.last_floating_occluder_count]) |box| {
             if (p.x >= box.x and p.x <= box.x + box.width and
                 p.y >= box.y and p.y <= box.y + box.height)
             {
@@ -370,6 +408,10 @@ pub const UiShell = struct {
 
     pub fn eventsSlice(self: *const UiShell) []const UiEvent {
         return self.events[0..self.event_count];
+    }
+
+    pub fn editorEventsSlice(self: *const UiShell) []const EditorEvent {
+        return self.editor_events[0..self.editor_event_count];
     }
 
     pub fn renderCommands(self: *const UiShell) []const clay.RenderCommand {
@@ -442,6 +484,7 @@ pub const UiShell = struct {
         self.text_used = 0;
         self.custom_used = 0;
         self.event_count = 0;
+        self.editor_event_count = 0;
         self.mouse_released = input.mouse_released and !had_active_drag;
         self.nav = input.nav;
 
@@ -465,18 +508,14 @@ pub const UiShell = struct {
 
         clay.beginLayout();
 
-        // Base chrome (HUD bar + open playfield viewport slot + bottom hints).
-        hud.build(self, view);
-
-        // Route active modal overlay cleanly by phase.
-        switch (phase) {
-            .playing => {},
-            .title => title.build(self, view),
-            .practice_select => practice_select.build(self, view),
-            .leaderboard => leaderboard_screen.build(self, view),
-            .paused => pause.build(self, view),
-            .settings => settings_screen.build(self, view),
-            .hole_clear, .course_complete => summary.build(self, view),
+        if (comptime app_build_options.enable_editor) {
+            if (view.editor) |ed_view| {
+                editor_screen.build(self, ed_view);
+            } else {
+                self.buildGameScreens(view, phase);
+            }
+        } else {
+            self.buildGameScreens(view, phase);
         }
 
         // Optional floating tool windows evaluated in reverse z-order (z=41 -> z=40) so
@@ -498,6 +537,11 @@ pub const UiShell = struct {
 
         self.last_commands = clay.endLayout();
 
+        // Capture fresh floating window bounds after endLayout for `wantsPointer`.
+        self.last_floating_occluder_count = 0;
+        if (view.show_gravity_window) self.recordCompletedFloating(clay.ElementId.initStatic(gravity_window.WINDOW_ID));
+        if (view.perf_metrics != null) self.recordCompletedFloating(clay.ElementId.initStatic(perf_window.WINDOW_ID));
+
         const pf_data = clay.getElementData(clay.ElementId.initStatic(hud.PLAYFIELD_SLOT_ID));
         self.playfield_found = pf_data.found;
         if (pf_data.found) {
@@ -505,6 +549,31 @@ pub const UiShell = struct {
         }
 
         self.resolveFocus();
+    }
+
+    fn buildGameScreens(self: *UiShell, view: UiView, phase: types.RunPhase) void {
+        // Base chrome (HUD bar + open playfield viewport slot + bottom hints).
+        hud.build(self, view);
+
+        // Route active modal overlay cleanly by phase.
+        switch (phase) {
+            .playing => {},
+            .title => title.build(self, view),
+            .practice_select => practice_select.build(self, view),
+            .leaderboard => leaderboard_screen.build(self, view),
+            .paused => pause.build(self, view),
+            .settings => settings_screen.build(self, view),
+            .hole_clear, .course_complete => summary.build(self, view),
+        }
+    }
+
+    fn recordCompletedFloating(self: *UiShell, id: clay.ElementId) void {
+        if (self.last_floating_occluder_count >= self.last_floating_occluders.len) return;
+        const data = clay.getElementData(id);
+        if (data.found) {
+            self.last_floating_occluders[self.last_floating_occluder_count] = data.bounding_box;
+            self.last_floating_occluder_count += 1;
+        }
     }
 
     fn indexOfFocused(self: *const UiShell) ?usize {
@@ -816,6 +885,41 @@ const NavHarness = struct {
         }
     }
 };
+
+test "Title screen Level Editor button respects compile-time enable_editor option" {
+    var h = try NavHarness.init();
+    defer h.deinit();
+
+    _ = h.nav(.{});
+    const ed_btn = clay.getElementData(clay.ElementId.initStatic("title_level_editor"));
+    if (comptime app_build_options.enable_editor) {
+        try testing.expect(ed_btn.found);
+    } else {
+        try testing.expect(!ed_btn.found);
+    }
+}
+
+test "UiShell.wantsPointer detects pointer inside floating tool window and ignores open canvas" {
+    var h = try NavHarness.init();
+    defer h.deinit();
+
+    var pm = perf.PerfMetrics.init();
+    const kb = ActionKeyNames.defaults();
+    h.ui.buildFrame(.{ .width = 1280, .height = 800, .scale = 1.0 }, .{}, .{
+        .snapshot = &h.snap,
+        .bindings = &kb,
+        .perf_metrics = &pm,
+    });
+
+    const pwin = clay.getElementData(clay.ElementId.initStatic(perf_window.WINDOW_ID));
+    try testing.expect(pwin.found);
+    const inside: clay.Vector2 = .{
+        .x = pwin.bounding_box.x + pwin.bounding_box.width * 0.5,
+        .y = pwin.bounding_box.y + pwin.bounding_box.height * 0.5,
+    };
+    try testing.expect(h.ui.wantsPointer(inside));
+    try testing.expect(!h.ui.wantsPointer(.{ .x = 640.0, .y = 400.0 }));
+}
 
 test "Nav - title focuses Play Course by default and Enter emits start_course" {
     var h = try NavHarness.init();

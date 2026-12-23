@@ -2,12 +2,18 @@
 //! thread-safe log routing (`stdout` default for interactive play vs. per-command
 //! capture + `stderr` fallback for `--debug-io`).
 const std = @import("std");
+const app_build_options = @import("app_build_options");
 const ecs = @import("ecs");
 const gravity_sniper = @import("gravity_sniper");
 const controls = @import("platform/controls.zig");
 const ui_display = @import("ui/display.zig");
 const ui_perf = @import("ui/perf.zig");
 const ui_shell = @import("ui/shell.zig");
+
+pub const AppMode = enum {
+    game,
+    editor,
+};
 
 const Game = gravity_sniper.Game;
 const sim_log = gravity_sniper.log;
@@ -41,6 +47,7 @@ pub const UiViewContext = struct {
     fps: i32 = 60,
     ui_time: f32 = 0.0,
     allow_gravity_window: bool = false,
+    editor: ?ui_shell.EditorView = null,
 };
 
 pub const DisplayConfirmState = struct {
@@ -58,6 +65,7 @@ pub const DisplayConfirmState = struct {
 };
 
 pub const AppState = struct {
+    mode: AppMode = .game,
     bindings: KeyBindings = KeyBindings.defaults(),
     capturing_action: ?GameAction = null,
     settings_tab: SettingsTab = .display,
@@ -111,6 +119,7 @@ pub const AppState = struct {
             .ui_time = ctx.ui_time,
             .perf_metrics = if (self.show_perf) &self.perf_metrics else null,
             .show_gravity_window = ctx.allow_gravity_window and self.show_gravity,
+            .editor = ctx.editor,
         };
     }
 
@@ -270,6 +279,12 @@ pub fn handleUiEvent(app: *AppState, game: *Game, ev: ui_shell.UiEvent) !void {
         },
         .set_gravity_params => |params| {
             game.setGravityParams(params);
+        },
+        .open_editor => {
+            if (comptime app_build_options.enable_editor) {
+                app.capturing_action = null;
+                app.mode = .editor;
+            }
         },
         .quit_game => game.requestQuit(),
     }

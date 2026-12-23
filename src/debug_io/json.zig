@@ -403,6 +403,7 @@ pub fn parseUiEvent(
             const g = try parseGravityParams(arena, gval, current_gravity, false, ferr);
             break :blk .{ .set_gravity_params = g };
         },
+        .open_editor => .open_editor,
         .quit_game => .quit_game,
     };
 }

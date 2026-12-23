@@ -11,6 +11,7 @@ const SimInput = gravity_sniper.components.SimInput;
 pub const GameAction = ui_input.GameAction;
 pub const ActionKeyNames = ui_input.ActionKeyNames;
 pub const NavInput = ui_input.NavInput;
+pub const EditorInput = ui_input.EditorInput;
 
 pub fn defaultKey(action: GameAction) c_int {
     return switch (action) {
@@ -132,6 +133,47 @@ pub const KeyBindings = struct {
         return .none;
     }
 };
+
+/// Polls Raylib mouse, wheel, modifier, and shortcut state into platform-agnostic `EditorInput`.
+pub fn pollEditorInput() EditorInput {
+    const mouse = rl.GetMousePosition();
+    const shift = rl.IsKeyDown(rl.KEY_LEFT_SHIFT) or rl.IsKeyDown(rl.KEY_RIGHT_SHIFT);
+    const ctrl = rl.IsKeyDown(rl.KEY_LEFT_CONTROL) or rl.IsKeyDown(rl.KEY_RIGHT_CONTROL);
+    const alt = rl.IsKeyDown(rl.KEY_LEFT_ALT) or rl.IsKeyDown(rl.KEY_RIGHT_ALT);
+
+    const z_pressed = rl.IsKeyPressed(rl.KEY_Z);
+    const y_pressed = rl.IsKeyPressed(rl.KEY_Y);
+
+    return .{
+        .mouse_pos = .{ .x = mouse.x, .y = mouse.y },
+        .left_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT),
+        .left_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT),
+        .left_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_LEFT),
+        .right_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_RIGHT),
+        .right_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_RIGHT),
+        .right_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_RIGHT),
+        .middle_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_MIDDLE),
+        .middle_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_MIDDLE),
+        .middle_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_MIDDLE),
+        .wheel_y = rl.GetMouseWheelMove(),
+
+        .shift_down = shift,
+        .ctrl_down = ctrl,
+        .alt_down = alt,
+        .space_down = rl.IsKeyDown(rl.KEY_SPACE),
+
+        .key_escape = rl.IsKeyPressed(rl.KEY_ESCAPE),
+        .key_delete = rl.IsKeyPressed(rl.KEY_DELETE) or rl.IsKeyPressed(rl.KEY_BACKSPACE),
+        .key_undo = ctrl and !shift and z_pressed,
+        .key_redo = ctrl and ((shift and z_pressed) or y_pressed),
+        .key_duplicate = ctrl and rl.IsKeyPressed(rl.KEY_D),
+        .key_save = ctrl and rl.IsKeyPressed(rl.KEY_S),
+        .key_reset_view = !ctrl and (rl.IsKeyPressed(rl.KEY_ZERO) or rl.IsKeyPressed(rl.KEY_F)),
+        .key_toggle_grid = !ctrl and rl.IsKeyPressed(rl.KEY_G),
+        .key_toggle_snap = !ctrl and rl.IsKeyPressed(rl.KEY_X),
+        .key_toggle_playtest = rl.IsKeyPressed(rl.KEY_TAB),
+    };
+}
 
 fn navKey(key: c_int) bool {
     return rl.IsKeyPressed(key) or rl.IsKeyPressedRepeat(key);

@@ -334,15 +334,24 @@ pub fn totalCoursePar() u32 {
     return sum;
 }
 
-// ====================================================================
-// TESTS
-// ====================================================================
+/// Result of a deterministic solvability search on a hole.
+pub const WinningShot = struct {
+    angle: f32,
+    power: f32,
+    start_t: f32,
+    bounces: u32,
+    warps: u32,
+};
 
-const testing = std.testing;
+/// Options controlling deterministic solvability search on a hole.
+pub const ShotSearchOpts = struct {
+    gravity: types.GravityParams = types.GravityParams.defaults,
+};
 
-fn findWinningShot(hole: *const HoleSpec) ?struct { angle: f32, power: f32, start_t: f32, bounces: u32, warps: u32 } {
+/// Searches for a deterministic winning shot on `hole` using the shared physics kernel.
+pub fn findWinningShot(hole: *const HoleSpec, opts: ShotSearchOpts) ?WinningShot {
     var bufs: physics.FieldBuffers = .{};
-    const field = physics.packHoleBodies(hole, types.GravityParams.defaults, &bufs);
+    const field = physics.packHoleBodies(hole, opts.gravity, &bufs);
     const sniper_pos: types.Vec2 = .{ .x = types.SNIPER_RAIL_X, .y = hole.tee_y };
 
     const angle_steps: usize = 73;
@@ -373,6 +382,12 @@ fn findWinningShot(hole: *const HoleSpec) ?struct { angle: f32, power: f32, star
     }
     return null;
 }
+
+// ====================================================================
+// TESTS
+// ====================================================================
+
+const testing = std.testing;
 
 test "COURSE_HOLES - all 10 shipped levels satisfy bounds, obstacle coverage, and deterministic solvability" {
     try testing.expectEqual(@as(usize, 10), COURSE_HOLES.len);
@@ -413,7 +428,7 @@ test "COURSE_HOLES - all 10 shipped levels satisfy bounds, obstacle coverage, an
         }
 
         // Every single shipped hole must have a verified deterministic winning shot!
-        const win = findWinningShot(&hole);
+        const win = findWinningShot(&hole, .{});
         try testing.expect(win != null);
     }
 
@@ -427,6 +442,11 @@ test "COURSE_HOLES - all 10 shipped levels satisfy bounds, obstacle coverage, an
 
     // Hole 8 specifically separates the arena with a full wall — winning shot must use the wormhole.
     const hole8 = holeByIndex(8);
-    const win8 = findWinningShot(&hole8).?;
+    const win8 = findWinningShot(&hole8, .{}).?;
     try testing.expect(win8.warps >= 1);
+
+    // Varied gravity config uses the exact same search path and produces a valid winning shot on Hole 1.
+    const hole1 = holeByIndex(1);
+    const win_hyper = findWinningShot(&hole1, .{ .gravity = types.GravityParams.hyper });
+    try testing.expect(win_hyper != null);
 }

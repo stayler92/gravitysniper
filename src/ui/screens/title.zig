@@ -1,4 +1,5 @@
 //! Cosmic Golf title screen overlay: Play 10-Hole Course, Practice, Leaderboard, Controls, and Quit.
+const app_build_options = @import("app_build_options");
 const clay = @import("clay");
 const zrend = @import("zrend");
 const gravity_sniper = @import("gravity_sniper");
@@ -105,6 +106,13 @@ pub fn build(ui: *UiShell, view: UiView) void {
         }
         if (widgets.fullButton(ui, "title_quit", "Quit", .danger, .{})) {
             ui.emit(.quit_game);
+        }
+    }
+
+    if (comptime app_build_options.enable_editor) {
+        widgets.divider();
+        if (widgets.fullButton(ui, "title_level_editor", "Level Editor", .secondary, .{})) {
+            ui.emit(.open_editor);
         }
     }
 }

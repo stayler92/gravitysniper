@@ -94,6 +94,42 @@ pub const UiInput = struct {
     nav: NavInput = .{},
 };
 
+/// Platform-agnostic per-frame canvas gestures and shortcuts for the Level Editor.
+/// Kept Raylib-free so `src/ui/` and headless editor tests run without a GPU or window.
+pub const EditorInput = struct {
+    mouse_pos: clay.Vector2 = .{ .x = 0, .y = 0 },
+    left_down: bool = false,
+    left_pressed: bool = false,
+    left_released: bool = false,
+    right_down: bool = false,
+    right_pressed: bool = false,
+    right_released: bool = false,
+    middle_down: bool = false,
+    middle_pressed: bool = false,
+    middle_released: bool = false,
+    wheel_y: f32 = 0.0,
+
+    shift_down: bool = false,
+    ctrl_down: bool = false,
+    alt_down: bool = false,
+    space_down: bool = false,
+
+    key_escape: bool = false,
+    key_delete: bool = false,
+    key_undo: bool = false,
+    key_redo: bool = false,
+    key_duplicate: bool = false,
+    key_save: bool = false,
+    key_reset_view: bool = false,
+    key_toggle_grid: bool = false,
+    key_toggle_snap: bool = false,
+    key_toggle_playtest: bool = false,
+
+    pub fn hasActiveMouseButton(self: EditorInput) bool {
+        return self.left_down or self.right_down or self.middle_down;
+    }
+};
+
 // ====================================================================
 // TESTS
 // ====================================================================
@@ -115,4 +151,12 @@ test "ActionKeyNames.defaults matches default Cosmic Golf action labels and key 
         try testing.expect(action.label().len > 0);
         try testing.expectEqualStrings(action.defaultKeyName(), names.keyName(action));
     }
+}
+
+test "EditorInput defaults are clean and track active mouse button state" {
+    var ei: EditorInput = .{};
+    try testing.expect(!ei.hasActiveMouseButton());
+    try testing.expectEqual(@as(f32, 0.0), ei.wheel_y);
+    ei.middle_down = true;
+    try testing.expect(ei.hasActiveMouseButton());
 }

@@ -25,6 +25,12 @@ pub fn build(b: *std.Build) void {
         "Compile in --debug-io JSONL debug session and F5 live shader reload (default: true in Debug, false in Release modes)",
     ) orelse (optimize == .debug);
 
+    const enable_editor = b.option(
+        bool,
+        "enable_editor",
+        "Compile in the interactive in-game Level Editor (default: true in Debug, false in Release modes)",
+    ) orelse (optimize == .debug);
+
     const log_level = b.option(
         LogLevel,
         "log_level",
@@ -44,6 +50,7 @@ pub fn build(b: *std.Build) void {
 
     const app_options = b.addOptions();
     app_options.addOption(bool, "enable_debug_io", enable_debug_io);
+    app_options.addOption(bool, "enable_editor", enable_editor);
     const app_options_mod = app_options.createModule();
 
     const zecs_dep = b.dependency("zecs", .{
@@ -67,6 +74,12 @@ pub fn build(b: *std.Build) void {
     });
     const clay_mod = clay_dep.module("clay");
 
+    const zlevel_mod = b.addModule("zlevel_editor", .{
+        .root_source_file = b.path("src/zlevel_editor/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const assets_mod = b.createModule(.{
         .root_source_file = b.path("assets/assets.zig"),
         .target = target,
@@ -86,6 +99,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "ecs", .module = ecs_mod },
             .{ .name = "sim_build_options", .module = sim_options_mod },
+            .{ .name = "zlevel_editor", .module = zlevel_mod },
         },
     });
 
@@ -104,6 +118,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "clay", .module = clay_mod },
                 .{ .name = "assets", .module = assets_mod },
                 .{ .name = "app_build_options", .module = app_options_mod },
+                .{ .name = "zlevel_editor", .module = zlevel_mod },
             },
         }),
     });
@@ -115,6 +130,11 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
+
+    const zlevel_tests = b.addTest(.{
+        .root_module = zlevel_mod,
+    });
+    const run_zlevel_tests = b.addRunArtifact(zlevel_tests);
 
     const zrend_tests = b.addTest(.{
         .root_module = zrend_mod,
@@ -132,6 +152,7 @@ pub fn build(b: *std.Build) void {
     const run_exe_tests = b.addRunArtifact(exe_tests);
 
     const test_step = b.step("test", "Run unit tests");
+    test_step.dependOn(&run_zlevel_tests.step);
     test_step.dependOn(&run_zrend_tests.step);
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);

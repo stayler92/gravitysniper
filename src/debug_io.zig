@@ -729,6 +729,9 @@ pub fn DebugSession(comptime Backend: type) type {
 
             const do_render = (debug_json.optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
             const ev = debug_json.parseUiEvent(arena, root, self.game.gravityParams(), &ferr) catch return .{ .err = ferr };
+            if (ev == .open_editor) {
+                return .{ .err = "open_editor is not supported in --debug-io sessions" };
+            }
 
             app_shell.handleUiEvent(&self.app, &self.game, ev) catch return .{ .err = "failed to handle ui_event" };
             self.game.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };

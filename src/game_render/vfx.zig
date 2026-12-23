@@ -574,12 +574,11 @@ pub const VfxState = struct {
     pub fn draw(
         self: *const VfxState,
         slot: Rect,
-        shake_offset: [2]f32,
+        vp: zrend.ViewportTransform,
         atlas_tex: zrend.TextureHandle,
         batch: *SortedBatch,
     ) !void {
         if (slot.width <= 2.0 or slot.height <= 2.0) return;
-        const vp = world_pass.fitPlayfield(slot, shake_offset);
 
         batch.setScissor(slot);
         batch.setBlendMode(.additive);
@@ -665,7 +664,8 @@ pub fn VfxPass(comptime FrameCtx: type) type {
                 .width = @floatFromInt(@max(out.width, 1)),
                 .height = @floatFromInt(@max(out.height, 1)),
             };
-            try ctx.vfx.draw(scene_rect, ctx.shake_offset, atlas.handle, batch);
+            const vp = world_pass.resolvePlayfieldViewport(scene_rect, ctx.shake_offset, ctx.editor_overlay);
+            try ctx.vfx.draw(scene_rect, vp, atlas.handle, batch);
         }
     };
 }
