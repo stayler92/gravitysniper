@@ -16,6 +16,100 @@ pub const MonitorInfo = struct {
     dpi_scale: f32 = 1.0,
 };
 
+/// Per-frame physical window surface dimensions, monitor bounds, filtered standard
+/// resolutions, and resolved logical UI display metrics.
+pub const FrameSurface = struct {
+    width: u32,
+    height: u32,
+    monitor: MonitorInfo,
+    metrics: ui_display.DisplayMetrics,
+    avail_res_buf: [ui_display.STANDARD_RESOLUTIONS.len]ui_display.Resolution = undefined,
+    avail_res_len: usize = 0,
+
+    pub fn screenWidthF32(self: *const FrameSurface) f32 {
+        return @floatFromInt(self.width);
+    }
+
+    pub fn screenHeightF32(self: *const FrameSurface) f32 {
+        return @floatFromInt(self.height);
+    }
+
+    pub fn availableResolutions(self: *const FrameSurface) []const ui_display.Resolution {
+        return self.avail_res_buf[0..self.avail_res_len];
+    }
+
+    pub fn monitorResolution(self: *const FrameSurface) Resolution {
+        return .{ .width = self.monitor.width, .height = self.monitor.height };
+    }
+};
+
+pub const WindowOptions = struct {
+    width: u32 = ui_display.DEFAULT_WINDOW_WIDTH,
+    height: u32 = ui_display.DEFAULT_WINDOW_HEIGHT,
+    title: [:0]const u8 = "Gravity Sniper",
+    target_fps: ?u32 = 60,
+    resizable: bool = true,
+    msaa_4x: bool = true,
+    hidden: bool = false,
+};
+
+/// Opens a Raylib window with the requested hints, verifies readiness, and disables
+/// Raylib's default ESC-to-quit key so Escape cleanly drives Pause / Back navigation.
+pub fn openWindow(opts: WindowOptions) error{WindowInitFailed}!void {
+    var flags: c_uint = 0;
+    if (opts.msaa_4x) flags |= rl.FLAG_MSAA_4X_HINT;
+    if (opts.hidden) {
+        flags |= rl.FLAG_WINDOW_HIDDEN;
+    } else if (opts.resizable) {
+        flags |= rl.FLAG_WINDOW_RESIZABLE;
+    }
+    rl.SetConfigFlags(flags);
+    rl.InitWindow(@intCast(@max(opts.width, 1)), @intCast(@max(opts.height, 1)), opts.title.ptr);
+    if (!rl.IsWindowReady()) {
+        return error.WindowInitFailed;
+    }
+    rl.SetExitKey(rl.KEY_NULL);
+    if (opts.target_fps) |fps| {
+        rl.SetTargetFPS(@intCast(@max(fps, 1)));
+    }
+}
+
+pub fn closeWindow() void {
+    if (rl.IsWindowReady()) rl.CloseWindow();
+}
+
+pub fn shouldClose() bool {
+    return rl.WindowShouldClose();
+}
+
+pub fn frameTime() f32 {
+    return rl.GetFrameTime();
+}
+
+pub fn wallTime() f64 {
+    return rl.GetTime();
+}
+
+pub fn currentFps() i32 {
+    return rl.GetFPS();
+}
+
+/// Queries current surface dimensions, monitor info, available resolutions, and resolved UI metrics.
+pub fn queryFrameSurface(cfg: DisplayConfig) FrameSurface {
+    const surf_w: u32 = @intCast(@max(rl.GetScreenWidth(), 1));
+    const surf_h: u32 = @intCast(@max(rl.GetScreenHeight(), 1));
+    const mon = queryCurrentMonitor();
+    var out: FrameSurface = .{
+        .width = surf_w,
+        .height = surf_h,
+        .monitor = mon,
+        .metrics = ui_display.resolveDisplayMetrics(surf_w, surf_h, mon.dpi_scale, cfg),
+    };
+    const avail = ui_display.filterResolutionsForMonitor(mon.width, mon.height, &out.avail_res_buf);
+    out.avail_res_len = avail.len;
+    return out;
+}
+
 /// Queries the active monitor's native dimensions and OS DPI scale factor.
 pub fn queryCurrentMonitor() MonitorInfo {
     const mon = rl.GetCurrentMonitor();

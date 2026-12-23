@@ -2,6 +2,7 @@
 //! and `GamePipeline(Backend)` composing `WorldPass`, `VfxPass`, GPU Tron bloom passes
 //! (`BloomExtractPass`, `BloomBlurHPass`, `BloomBlurVPass`), `PresentPass`, and `ClayUiPass`.
 const std = @import("std");
+const assets = @import("assets");
 const clay = @import("clay");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
@@ -14,12 +15,13 @@ pub const grid = @import("grid.zig");
 pub const background = @import("background.zig");
 pub const world_pass = @import("world_pass.zig");
 pub const vfx = @import("vfx.zig");
+pub const vfx_atlas = @import("vfx_atlas.zig");
 pub const clay_pass = @import("clay_pass.zig");
 pub const editor_overlay = @import("editor_overlay.zig");
 
 pub const RenderStyle = style.RenderStyle;
 pub const VfxState = vfx.VfxState;
-pub const ProceduralAtlas = vfx.ProceduralAtlas;
+pub const ProceduralAtlas = vfx_atlas.ProceduralAtlas;
 pub const EditorRenderOverlay = editor_overlay.EditorRenderOverlay;
 
 /// Read-only per-frame context passed to all passes in `GamePipeline`.
@@ -76,15 +78,15 @@ pub const GameRenderSchema = zrend.Schema(.{
     .clips = .{
         .muzzle_flash = .{
             .atlas = .vfx,
-            .desc = vfx.muzzle_flash_clip,
+            .desc = vfx_atlas.muzzle_flash_clip,
         },
         .impact_burst = .{
             .atlas = .vfx,
-            .desc = vfx.impact_burst_clip,
+            .desc = vfx_atlas.impact_burst_clip,
         },
         .ui_badge = .{
             .atlas = .vfx,
-            .desc = vfx.ui_badge_clip,
+            .desc = vfx_atlas.ui_badge_clip,
         },
     },
     .shaders = .{
@@ -100,6 +102,32 @@ pub const GameRenderSchema = zrend.Schema(.{
 /// Total number of render passes executed per frame by `GamePipeline`.
 pub const PIPELINE_PASS_COUNT: u32 = 9;
 
+pub const ShaderId = GameRenderSchema.ShaderId;
+
+/// Default batch geometry capacities shared across desktop, `--debug-io`, and headless tests.
+pub const DEFAULT_SORTED_BATCH: zrend.SortedBatch.InitOptions = .{
+    .initial_verts = 16384,
+    .initial_indices = 32768,
+    .initial_items = 4096,
+};
+pub const DEFAULT_ORDERED_BATCH: zrend.OrderedBatch.InitOptions = .{
+    .initial_verts = 4096,
+    .initial_indices = 8192,
+    .initial_runs = 512,
+};
+
+/// Embedded GLSL fragment shaders shipped with Gravity Sniper for graphical backends.
+pub fn shippedShaders() GameRenderSchema.ShadersInit {
+    return .{
+        .starfield = .{ .fragment_src = assets.starfield_fs },
+        .gravity_lens = .{ .fragment_src = assets.gravity_lens_fs },
+        .black_hole = .{ .fragment_src = assets.black_hole_fs },
+        .bloom_extract = .{ .fragment_src = assets.bloom_extract_fs },
+        .bloom_blur = .{ .fragment_src = assets.bloom_blur_fs },
+        .present = .{ .fragment_src = assets.present_fs },
+    };
+}
+
 /// Empty placeholder shader sources for headless `zrend.NullBackend` pipelines and tests.
 pub fn headlessShaders() GameRenderSchema.ShadersInit {
     return .{
@@ -110,6 +138,61 @@ pub fn headlessShaders() GameRenderSchema.ShadersInit {
         .bloom_blur = .{},
         .present = .{},
     };
+}
+
+/// Canonical on-disk path for each shader in `GameRenderSchema` (single source of truth
+/// shared by interactive `F5` hot-reload and `--debug-io` `reload_shader`).
+pub fn defaultShaderPath(id: ShaderId) []const u8 {
+    return switch (id) {
+        .starfield => "assets/shaders/starfield.fs",
+        .gravity_lens => "assets/shaders/gravity_lens.fs",
+        .black_hole => "assets/shaders/black_hole.fs",
+        .bloom_extract => "assets/shaders/bloom_extract.fs",
+        .bloom_blur => "assets/shaders/bloom_blur.fs",
+        .present => "assets/shaders/present.fs",
+    };
+}
+
+/// Runtime-dispatched shader reload forwarding a runtime `ShaderId` to the comptime-checked
+/// `pipeline.reloadShader` API.
+pub fn reloadShaderById(
+    pipeline: anytype,
+    backend: anytype,
+    id: ShaderId,
+    fragment_src: [:0]const u8,
+) !void {
+    switch (id) {
+        inline else => |comptime_id| {
+            try pipeline.reloadShader(backend, comptime_id, .{ .fragment_src = fragment_src });
+        },
+    }
+}
+
+/// Initializes a `GamePipeline(Backend)` with the procedural VFX atlas, standard batch
+/// capacities, shader sources, and synchronized offscreen `.scene` + bloom render targets.
+pub fn initGamePipeline(
+    comptime Backend: type,
+    allocator: std.mem.Allocator,
+    backend: *Backend,
+    atlas: *const ProceduralAtlas,
+    width: u32,
+    height: u32,
+    shaders: GameRenderSchema.ShadersInit,
+) !GamePipeline(Backend) {
+    const w = @max(width, 1);
+    const h = @max(height, 1);
+    var pipeline = try GamePipeline(Backend).init(allocator, backend, .{
+        .initial_width = w,
+        .initial_height = h,
+        .atlases = .{ .vfx = atlas.textureDesc() },
+        .shaders = shaders,
+    }, .{
+        .sorted = DEFAULT_SORTED_BATCH,
+        .ordered = DEFAULT_ORDERED_BATCH,
+    });
+    errdefer pipeline.deinit(backend);
+    try resizeSceneTargets(&pipeline, backend, w, h);
+    return pipeline;
 }
 
 /// Resizes `.scene_raw` and `.scene` to `(width, height)` and keeps half-resolution bloom
@@ -166,7 +249,7 @@ pub fn GravityLensPass(comptime FrameCtxType: type, comptime SchemaType: type) t
     };
 }
 
-/// Pass 3: Downsamples `.scene` into half-res `.bloom_a` and extracts emissive neon highlights.
+/// Pass 5: Downsamples `.scene` into half-res `.bloom_a` and extracts emissive neon highlights.
 pub fn BloomExtractPass(comptime FrameCtxType: type, comptime SchemaType: type) type {
     return struct {
         pub fn run(
@@ -197,53 +280,40 @@ pub fn BloomExtractPass(comptime FrameCtxType: type, comptime SchemaType: type) 
     };
 }
 
-/// Pass 4: Horizontal separable Gaussian blur `.bloom_a` -> `.bloom_b`.
-pub fn BloomBlurHPass(comptime SchemaType: type) type {
+pub const BlurAxis = enum { horizontal, vertical };
+
+/// Passes 6 & 7: Separable Gaussian blur pass parameterized over source/destination targets and axis.
+pub fn BloomBlurPass(
+    comptime SchemaType: type,
+    comptime in_target: @EnumLiteral(),
+    comptime out_target: @EnumLiteral(),
+    comptime axis: BlurAxis,
+) type {
     return struct {
         pub fn run(
-            bloom_in: zrend.ReadTarget(.bloom_a),
-            out: zrend.WriteTarget(.bloom_b, .{ .load = .clear, .clear_color = zrend.Color.black }),
+            bloom_in: zrend.ReadTarget(in_target),
+            out: zrend.WriteTarget(out_target, .{ .load = .clear, .clear_color = zrend.Color.black }),
             blur_shader: zrend.UseShader(SchemaType, .bloom_blur),
             batch: *zrend.OrderedBatch,
         ) !void {
-            const bw: f32 = @floatFromInt(@max(bloom_in.width, 1));
+            const step: [2]f32 = switch (axis) {
+                .horizontal => .{ 1.0 / @as(f32, @floatFromInt(@max(bloom_in.width, 1))), 0.0 },
+                .vertical => .{ 0.0, 1.0 / @as(f32, @floatFromInt(@max(bloom_in.height, 1))) },
+            };
             const dest: zrend.Rect = .{
                 .x = 0.0,
                 .y = 0.0,
                 .width = @floatFromInt(@max(out.width, 1)),
                 .height = @floatFromInt(@max(out.height, 1)),
             };
-            try blur_shader.bind(batch, .{ .u_texel_step = .{ 1.0 / bw, 0.0 } });
+            try blur_shader.bind(batch, .{ .u_texel_step = step });
             try batch.drawSprite(dest, bloom_in.texture, bloom_in.uv, zrend.Color.white, 0.0, .{ 0.5, 0.5 });
             try blur_shader.unbind(batch);
         }
     };
 }
 
-/// Pass 5: Vertical separable Gaussian blur `.bloom_b` -> `.bloom_a`.
-pub fn BloomBlurVPass(comptime SchemaType: type) type {
-    return struct {
-        pub fn run(
-            bloom_in: zrend.ReadTarget(.bloom_b),
-            out: zrend.WriteTarget(.bloom_a, .{ .load = .clear, .clear_color = zrend.Color.black }),
-            blur_shader: zrend.UseShader(SchemaType, .bloom_blur),
-            batch: *zrend.OrderedBatch,
-        ) !void {
-            const bh: f32 = @floatFromInt(@max(bloom_in.height, 1));
-            const dest: zrend.Rect = .{
-                .x = 0.0,
-                .y = 0.0,
-                .width = @floatFromInt(@max(out.width, 1)),
-                .height = @floatFromInt(@max(out.height, 1)),
-            };
-            try blur_shader.bind(batch, .{ .u_texel_step = .{ 0.0, 1.0 / bh } });
-            try batch.drawSprite(dest, bloom_in.texture, bloom_in.uv, zrend.Color.white, 0.0, .{ 0.5, 0.5 });
-            try blur_shader.unbind(batch);
-        }
-    };
-}
-
-/// Pass 6: Comptime-typed presentation pass compositing `.scene` + blurred `.bloom_a`
+/// Pass 8: Comptime-typed presentation pass compositing `.scene` + blurred `.bloom_a`
 /// into the physical swapchain `playfield_slot` with subtle grid-glass scanline & vignette polish.
 pub fn PresentPass(comptime FrameCtxType: type, comptime SchemaType: type) type {
     return struct {
@@ -302,8 +372,8 @@ pub fn GamePipeline(comptime Backend: type) type {
             GravityLensPass(FrameCtx, GameRenderSchema),
             world_pass.WellOverlayPass(FrameCtx, GameRenderSchema),
             BloomExtractPass(FrameCtx, GameRenderSchema),
-            BloomBlurHPass(GameRenderSchema),
-            BloomBlurVPass(GameRenderSchema),
+            BloomBlurPass(GameRenderSchema, .bloom_a, .bloom_b, .horizontal),
+            BloomBlurPass(GameRenderSchema, .bloom_b, .bloom_a, .vertical),
             PresentPass(FrameCtx, GameRenderSchema),
             clay_pass.ClayUiPass(FrameCtx, GameRenderSchema),
         },
@@ -356,7 +426,7 @@ pub const RenderSubmission = struct {
 };
 
 /// Resolves the physical playfield slot, resizes the dynamic offscreen `.scene` + bloom targets
-/// according to `sub.render_scale`, builds `FrameCtx`, and executes the 7-pass `GamePipeline`.
+/// according to `sub.render_scale`, builds `FrameCtx`, and executes the 9-pass `GamePipeline`.
 pub fn renderGameFrame(pipeline: anytype, backend: anytype, sub: RenderSubmission) !void {
     const surf_w = @max(sub.surface_width, 1);
     const surf_h = @max(sub.surface_height, 1);
@@ -408,16 +478,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     ui_fonts.setActiveFonts(&font_set);
     defer ui_fonts.setActiveFonts(null);
 
-    const HeadlessPipeline = GamePipeline(zrend.NullBackend);
-    var pipe = try HeadlessPipeline.init(allocator, &nb, .{
-        .initial_width = 1280,
-        .initial_height = 800,
-        .atlases = .{ .vfx = proc_atlas.textureDesc() },
-        .shaders = headlessShaders(),
-    }, .{
-        .sorted = .{ .initial_verts = 16384, .initial_indices = 32768, .initial_items = 4096 },
-        .ordered = .{ .initial_verts = 4096, .initial_indices = 8192, .initial_runs = 512 },
-    });
+    var pipe = try initGamePipeline(zrend.NullBackend, allocator, &nb, &proc_atlas, 1280, 800, headlessShaders());
     defer pipe.deinit(&nb);
 
     var ui = try ui_shell.UiShell.init(allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
@@ -547,145 +608,6 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
 }
 
-test "End-to-end Cosmic Golf: 10-hole Course submission, Practice exclusion, and full-phase pipeline rendering" {
-    const ui_shell = @import("../ui/shell.zig");
-    const app_shell = @import("../app_shell.zig");
-    const types = gravity_sniper.types;
-
-    const allocator = testing.allocator;
-
-    var nb = zrend.NullBackend.init(allocator);
-    defer nb.deinit();
-
-    var proc_atlas = try ProceduralAtlas.init(allocator);
-    defer proc_atlas.deinit(allocator);
-
-    const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
-    defer nb.destroyTexture(font_tex);
-
-    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex, 1.0);
-    defer font_set.deinit(allocator, null);
-    ui_fonts.setActiveFonts(&font_set);
-    defer ui_fonts.setActiveFonts(null);
-
-    const HeadlessPipeline = GamePipeline(zrend.NullBackend);
-    var pipe = try HeadlessPipeline.init(allocator, &nb, .{
-        .initial_width = 1280,
-        .initial_height = 800,
-        .atlases = .{ .vfx = proc_atlas.textureDesc() },
-        .shaders = headlessShaders(),
-    }, .{
-        .sorted = .{ .initial_verts = 16384, .initial_indices = 32768, .initial_items = 4096 },
-        .ordered = .{ .initial_verts = 4096, .initial_indices = 8192, .initial_runs = 512 },
-    });
-    defer pipe.deinit(&nb);
-
-    var ui = try ui_shell.UiShell.init(allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
-    defer ui.deinit();
-
-    var app: app_shell.AppState = .{};
-    defer app.deinit(allocator);
-    var game = try gravity_sniper.Game.init(allocator, .{});
-    defer game.deinit();
-    const test_pack = try gravity_sniper.test_fixtures.createTestPack(allocator);
-    try app.catalog.addPack(allocator, test_pack);
-    try app.selectPack(0, &game);
-    const active_pack = app.activePack().?;
-    const total_holes = active_pack.holeCount();
-    var vfx_state = VfxState.init();
-    const kb = ui_shell.ActionKeyNames.defaults();
-
-    // 1. Complete a full Course Mode run (verifying each hole advances and locks strokes).
-    try app_shell.handleUiEvent(allocator, &app, &game, .start_course);
-    var h: u32 = 1;
-    while (h <= total_holes) : (h += 1) {
-        try testing.expectEqual(h, game.runState().hole_index);
-        const orig_hole = active_pack.holeByIndex(h).?;
-        var simple_hole: types.HoleSpec = .{
-            .hole_index = h,
-            .name = orig_hole.name,
-            .par = orig_hole.par,
-            .tee_y = 360.0,
-            .target_count = 1,
-        };
-        simple_hole.targets[0] = .{ .radius = 30.0, .motion = .{ .static = .{ .x = 800.0, .y = 360.0 } } };
-        try game.loadHoleSpec(simple_hole);
-
-        game.setInput(.{ .fire = true });
-        _ = try game.stepFrame(types.FIXED_DT);
-        game.setInput(.{});
-        for (0..180) |_| {
-            _ = try game.stepFrame(types.FIXED_DT);
-            if (game.runState().phase != .playing) break;
-        }
-        if (h < total_holes) {
-            try testing.expectEqual(types.RunPhase.hole_clear, game.runState().phase);
-            try app_shell.handleUiEvent(allocator, &app, &game, .continue_summary);
-        } else {
-            try testing.expectEqual(types.RunPhase.course_complete, game.runState().phase);
-        }
-    }
-
-    // Submit score -> populates both Course Leaderboard and all Per-Stage Leaderboards for this pack.
-    try app_shell.handleUiEvent(allocator, &app, &game, .submit_course_score);
-    try testing.expect(game.runState().score_submitted);
-    const pboard = app.leaderboard.findPack(active_pack.idSlice()).?;
-    try testing.expectEqual(@as(usize, 1), pboard.course_board.count);
-    try testing.expectEqual(total_holes, pboard.course_board.slice()[0].strokes);
-    for (0..total_holes) |idx| {
-        try testing.expectEqual(@as(usize, 1), pboard.stage_boards[idx].count);
-        try testing.expectEqual(@as(u32, 1), pboard.stage_boards[idx].slice()[0].strokes);
-    }
-
-    // 2. Practice Mode hole selection, replay, and sink NEVER mutates leaderboards.
-    try app_shell.handleUiEvent(allocator, &app, &game, .{ .start_practice = 5 });
-    try testing.expectEqual(types.PlayMode.practice, game.runState().play_mode);
-    try testing.expect(try game.replayHole());
-    try app_shell.handleUiEvent(allocator, &app, &game, .submit_course_score);
-    try testing.expectEqual(@as(usize, 1), pboard.course_board.count);
-
-    // 3. Render every single Golf UI phase through the full headless pipeline with zero errors/leaks.
-    const all_phases = [_]types.RunPhase{
-        .title,
-        .practice_select,
-        .leaderboard,
-        .playing,
-        .hole_clear,
-        .course_complete,
-        .paused,
-        .settings,
-    };
-    try game.startPractice(10); // Hole 10 has all 6 obstacle types + moving goal!
-    for (all_phases) |p| {
-        game.world.stores.run.getMut().phase = p;
-        try game.refreshSnapshot(0.0);
-        vfx_state.update(game.renderSnapshot(), types.FIXED_DT);
-        ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
-            .snapshot = game.renderSnapshot(),
-            .bindings = &kb,
-            .packs = app.catalog.slice(),
-            .selected_pack_index = app.selected_pack_index,
-            .leaderboard = &app.leaderboard,
-            .leaderboard_tab = 0,
-            .player_name = app.playerName(),
-            .ui_time = vfx_state.elapsed_time,
-        });
-        const ctx: FrameCtx = .{
-            .snapshot = game.renderSnapshot(),
-            .playfield_slot = toZrendRect(ui.playfieldBoxPhysical()),
-            .shake_offset = vfx_state.shakeOffset(),
-            .display_time = vfx_state.elapsed_time,
-            .clay_commands = ui.renderCommands(),
-            .fonts = &font_set,
-            .vfx = &vfx_state,
-        };
-        try pipe.renderFrame(&nb, 1280, 800, &ctx);
-        try testing.expectEqual(@as(usize, 0), ui.errorCount());
-        try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
-        try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
-    }
-}
-
 test "GamePipeline renders across varied swapchain sizes, decoupled .scene + bloom resolutions, and UI scales" {
     const ui_shell = @import("../ui/shell.zig");
     const allocator = testing.allocator;
@@ -699,20 +621,8 @@ test "GamePipeline renders across varied swapchain sizes, decoupled .scene + blo
     const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
     defer nb.destroyTexture(font_tex);
 
-    const HeadlessPipeline = GamePipeline(zrend.NullBackend);
-    var pipe = try HeadlessPipeline.init(allocator, &nb, .{
-        .initial_width = 1280,
-        .initial_height = 720,
-        .atlases = .{ .vfx = proc_atlas.textureDesc() },
-        .shaders = headlessShaders(),
-    }, .{
-        .sorted = .{ .initial_verts = 16384, .initial_indices = 32768, .initial_items = 4096 },
-        .ordered = .{ .initial_verts = 4096, .initial_indices = 8192, .initial_runs = 512 },
-    });
-    defer {
-        pipe.deinit(&nb);
-        // `font_tex` is cleaned up by its own defer after `pipe.deinit`.
-    }
+    var pipe = try initGamePipeline(zrend.NullBackend, allocator, &nb, &proc_atlas, 1280, 720, headlessShaders());
+    defer pipe.deinit(&nb);
 
     var ui = try ui_shell.UiShell.init(allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
     defer ui.deinit();

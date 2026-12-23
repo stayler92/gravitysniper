@@ -4,12 +4,8 @@
 //! inside `zrend`. This backend executes only low-level frame, render-target, texture,
 //! shader, scissor, blend, and indexed mesh operations.
 const std = @import("std");
-const assets = @import("assets");
 const zrend = @import("zrend");
 const c = @import("c.zig");
-const ui_display = @import("../ui/display.zig");
-const ui_fonts = @import("../ui/fonts.zig");
-const ui_theme = @import("../ui/theme.zig");
 
 const rl = c.rl;
 const rlgl = c.rlgl;
@@ -27,45 +23,6 @@ pub const TextureDesc = zrend.TextureDesc;
 pub const TextureFilter = zrend.TextureFilter;
 pub const TargetDesc = zrend.TargetDesc;
 pub const ShaderSource = zrend.ShaderSource;
-
-pub const TraceLogSink = *const fn (level: []const u8, message: []const u8) void;
-
-const TraceLogFn = @typeInfo(@typeInfo(rl.TraceLogCallback).optional.child).pointer.child;
-const VaListArg = @typeInfo(TraceLogFn).@"fn".param_types[2].?;
-extern "c" fn vsnprintf(buf: [*]u8, size: usize, fmt: [*:0]const u8, ap: VaListArg) c_int;
-
-var active_trace_sink: ?TraceLogSink = null;
-
-/// Installs or clears a Zig callback receiving Raylib C `TraceLog` messages so
-/// headless/JSONL debug sessions never leak Raylib diagnostics onto `stdout`.
-pub fn setTraceLogSink(sink: ?TraceLogSink) void {
-    active_trace_sink = sink;
-    if (sink != null) {
-        rl.SetTraceLogCallback(raylibTraceCallback);
-    } else {
-        rl.SetTraceLogCallback(null);
-    }
-}
-
-fn raylibTraceCallback(log_level: c_int, text: [*c]const u8, args: VaListArg) callconv(.c) void {
-    const sink = active_trace_sink orelse return;
-    if (text == null) return;
-    const level: []const u8 = switch (log_level) {
-        rl.LOG_TRACE => "trace",
-        rl.LOG_DEBUG => "debug",
-        rl.LOG_INFO => "info",
-        rl.LOG_WARNING => "warn",
-        rl.LOG_ERROR => "err",
-        rl.LOG_FATAL => "fatal",
-        else => "info",
-    };
-    var buf: [1024]u8 = undefined;
-    const n = vsnprintf(&buf, buf.len, text, args);
-    if (n <= 0) return;
-    const len: usize = @min(@as(usize, @intCast(n)), buf.len - 1);
-    const trimmed = std.mem.trimEnd(u8, buf[0..len], "\r\n");
-    if (trimmed.len > 0) sink(level, trimmed);
-}
 
 const BoundShaderTexture = struct {
     loc: c_int,
@@ -592,138 +549,6 @@ comptime {
     zrend.verifyBackend(RaylibBackend);
 }
 
-const rl_ui_codepoints: [ui_fonts.ui_codepoints.len]c_int = blk: {
-    var out: [ui_fonts.ui_codepoints.len]c_int = undefined;
-    for (ui_fonts.ui_codepoints, 0..) |cp, i| {
-        out[i] = @intCast(cp);
-    }
-    break :blk out;
-};
-
-/// Rasterizes embedded TTF bytes at `pixel_size` using Raylib's stb_truetype loader,
-/// copies every glyph's UV rect and metrics into a pure-Zig `zrend.FontAtlas`,
-/// registers the GPU atlas texture on `backend`, and immediately frees CPU glyph data.
-pub fn loadFontAtlasFromTtf(
-    allocator: std.mem.Allocator,
-    backend: *RaylibBackend,
-    ttf_bytes: []const u8,
-    pixel_size: u16,
-) !zrend.FontAtlas {
-    const f = rl.LoadFontFromMemory(
-        ".ttf",
-        ttf_bytes.ptr,
-        @intCast(ttf_bytes.len),
-        @intCast(pixel_size),
-        @constCast(&rl_ui_codepoints),
-        @intCast(rl_ui_codepoints.len),
-    );
-    if (!rl.IsFontValid(f) or f.texture.id == 0) {
-        return error.FontLoadFailed;
-    }
-    // Always free CPU-side glyph buffers once copied into `zrend.FontAtlas`.
-    defer {
-        rl.UnloadFontData(f.glyphs, f.glyphCount);
-        rl.MemFree(f.recs);
-    }
-
-    rl.SetTextureFilter(f.texture, rl.TEXTURE_FILTER_BILINEAR);
-
-    const tex_w: f32 = @floatFromInt(@max(f.texture.width, 1));
-    const tex_h: f32 = @floatFromInt(@max(f.texture.height, 1));
-    const pad: f32 = @floatFromInt(f.glyphPadding);
-    const glyph_count: usize = @intCast(@max(f.glyphCount, 0));
-
-    const metrics = try allocator.alloc(zrend.GlyphMetric, glyph_count);
-    defer allocator.free(metrics);
-
-    for (0..glyph_count) |i| {
-        const g = f.glyphs[i];
-        const rec = f.recs[i];
-        const cp_raw = g.value;
-        const cp: u21 = if (cp_raw >= 0 and cp_raw <= 0x10FFFF) @intCast(cp_raw) else '?';
-        const is_whitespace = (cp == ' ' or cp == 0x00A0 or cp == '\t');
-        const adv: f32 = if (g.advanceX != 0)
-            @floatFromInt(g.advanceX)
-        else
-            rec.width + @as(f32, @floatFromInt(g.offsetX));
-
-        if (is_whitespace) {
-            metrics[i] = .{
-                .codepoint = cp,
-                .uv = .{},
-                .width = 0.0,
-                .height = 0.0,
-                .offset_x = 0.0,
-                .offset_y = 0.0,
-                .advance_x = adv,
-                .present = true,
-            };
-        } else {
-            const sx = rec.x - pad;
-            const sy = rec.y - pad;
-            const sw = rec.width + 2.0 * pad;
-            const sh = rec.height + 2.0 * pad;
-            metrics[i] = .{
-                .codepoint = cp,
-                .uv = .{
-                    .u0 = sx / tex_w,
-                    .v0 = sy / tex_h,
-                    .u1 = (sx + sw) / tex_w,
-                    .v1 = (sy + sh) / tex_h,
-                },
-                .width = sw,
-                .height = sh,
-                .offset_x = @as(f32, @floatFromInt(g.offsetX)) - pad,
-                .offset_y = @as(f32, @floatFromInt(g.offsetY)) - pad,
-                .advance_x = adv,
-                .present = true,
-            };
-        }
-    }
-
-    const tex_handle = try backend.registerTexture(f.texture, true);
-    errdefer backend.destroyTexture(tex_handle);
-
-    const base_size: f32 = @floatFromInt(@max(f.baseSize, 1));
-    return zrend.FontAtlas.init(allocator, tex_handle, base_size, base_size, metrics);
-}
-
-/// Rasterizes Gravity Sniper's embedded Open Sans Regular & Semibold fonts across
-/// every size in `theme.font_sizes` scaled by `raster_scale` into a pure-Zig `FontSet`.
-/// Must be called after `InitWindow`.
-pub fn loadFontSet(allocator: std.mem.Allocator, backend: *RaylibBackend, raster_scale: f32) !ui_fonts.FontSet {
-    const safe_scale = if (std.math.isFinite(raster_scale) and raster_scale >= 0.5) raster_scale else 1.0;
-    const sources = [ui_theme.font_weight_count][]const u8{
-        assets.open_sans_regular,
-        assets.open_sans_semibold,
-    };
-
-    var set: ui_fonts.FontSet = .{ .raster_scale = safe_scale, .initialized = false };
-    var built: usize = 0;
-    errdefer {
-        var idx: usize = 0;
-        for (&set.atlases) |*row| {
-            for (row) |*atlas| {
-                if (idx < built) {
-                    if (atlas.texture.isValid()) backend.destroyTexture(atlas.texture);
-                    atlas.deinit(allocator);
-                }
-                idx += 1;
-            }
-        }
-    }
-
-    for (sources, 0..) |ttf_bytes, w| {
-        for (ui_theme.font_sizes, 0..) |size, s| {
-            const phys_px = ui_display.scaledFontPixelSize(size, safe_scale);
-            set.atlases[w][s] = try loadFontAtlasFromTtf(allocator, backend, ttf_bytes, phys_px);
-            built += 1;
-        }
-    }
-    set.initialized = true;
-    return set;
-}
-
 test "RaylibBackend satisfies zrend comptime backend contract and declares full capabilities" {
     try std.testing.expect(RaylibBackend.capabilities.render_targets);
     try std.testing.expect(RaylibBackend.capabilities.shaders);
@@ -759,36 +584,4 @@ test "UniformLocCache caches resolved and missing uniform locations with zero le
     try std.testing.expectEqual(@as(c_int, -1), cache.getOrResolve(allocator, "u_missing", &resolver, MockResolver.resolve));
     try std.testing.expectEqual(@as(c_int, -1), cache.getOrResolve(allocator, "u_missing", &resolver, MockResolver.resolve));
     try std.testing.expectEqual(@as(usize, 3), resolver.calls);
-}
-
-test "FontSet extraction helpers cover size selection, scaling, and full UI codepoint table" {
-    try std.testing.expectEqual(@as(usize, ui_fonts.ui_codepoints.len), rl_ui_codepoints.len);
-    try std.testing.expectEqual(@as(usize, 0), ui_fonts.pickSizeIndex(&ui_theme.font_sizes, 13));
-    try std.testing.expectEqual(@as(usize, 1), ui_fonts.pickSizeIndex(&ui_theme.font_sizes, 15));
-    try std.testing.expectEqual(@as(usize, 3), ui_fonts.pickSizeIndex(&ui_theme.font_sizes, 64));
-    try std.testing.expectEqual(@as(u16, 20), ui_display.scaledFontPixelSize(13, 1.5));
-    try std.testing.expectEqual(@as(u16, 75), ui_display.scaledFontPixelSize(30, 2.5));
-}
-
-test "setTraceLogSink intercepts formatted Raylib TraceLog calls without touching stdout" {
-    const Capture = struct {
-        var last_level: [16]u8 = undefined;
-        var last_level_len: usize = 0;
-        var last_msg: [256]u8 = undefined;
-        var last_msg_len: usize = 0;
-
-        fn onLog(level: []const u8, msg: []const u8) void {
-            last_level_len = @min(level.len, last_level.len);
-            @memcpy(last_level[0..last_level_len], level[0..last_level_len]);
-            last_msg_len = @min(msg.len, last_msg.len);
-            @memcpy(last_msg[0..last_msg_len], msg[0..last_msg_len]);
-        }
-    };
-
-    setTraceLogSink(Capture.onLog);
-    defer setTraceLogSink(null);
-
-    rl.TraceLog(rl.LOG_WARNING, "shader err line=%d", @as(c_int, 17));
-    try std.testing.expectEqualStrings("warn", Capture.last_level[0..Capture.last_level_len]);
-    try std.testing.expectEqualStrings("shader err line=17", Capture.last_msg[0..Capture.last_msg_len]);
 }

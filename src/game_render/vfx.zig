@@ -1,5 +1,4 @@
-//! Renderer-owned Tron digital derezzing VFX (`VfxState`, `VfxPass`) and procedural
-//! geometric RGBA sprite-sheet atlas.
+//! Renderer-owned Tron digital derezzing VFX (`VfxState`, `VfxPass`).
 //!
 //! Consumes `seq`-stamped `RenderSnapshot` events idempotently via `last_seen_seq` and steps
 //! sprite-sheet `ClipPlayer`s, tumbling diamond/square derezzing shards, directional light-arc
@@ -9,6 +8,7 @@ const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
 const world_pass = @import("world_pass.zig");
 const style_mod = @import("style.zig");
+const vfx_atlas = @import("vfx_atlas.zig");
 
 const types = gravity_sniper.types;
 const RenderSnapshot = gravity_sniper.RenderSnapshot;
@@ -23,230 +23,14 @@ pub const ClipPlayer = zrend.ClipPlayer;
 pub const SortedBatch = zrend.SortedBatch;
 pub const RenderStyle = style_mod.RenderStyle;
 
-pub const ATLAS_COLS: u16 = 4;
-pub const ATLAS_ROWS: u16 = 4;
-pub const TILE_SIZE: u32 = 32;
-pub const ATLAS_WIDTH: u32 = @as(u32, ATLAS_COLS) * TILE_SIZE;
-pub const ATLAS_HEIGHT: u32 = @as(u32, ATLAS_ROWS) * TILE_SIZE;
+const muzzle_flash_clip = vfx_atlas.muzzle_flash_clip;
+const impact_burst_clip = vfx_atlas.impact_burst_clip;
 
-/// 4-frame directional geometric Tron muzzle flare (row 0, cells 0..3).
-pub const muzzle_flash_clip: ClipDesc = .{
-    .layout = .{ .grid = .{ .cols = ATLAS_COLS, .rows = ATLAS_ROWS, .start_frame = 0, .frame_count = 4 } },
-    .fps = 24.0,
-    .loop = .once,
+const Layer = struct {
+    const rings: u16 = 10;
+    const particles: u16 = 20;
+    const sprites: u16 = 30;
 };
-
-/// 6-frame geometric derezzing burst (cells 4..9).
-pub const impact_burst_clip: ClipDesc = .{
-    .layout = .{ .grid = .{ .cols = ATLAS_COLS, .rows = ATLAS_ROWS, .start_frame = 4, .frame_count = 6 } },
-    .fps = 20.0,
-    .loop = .once,
-};
-
-/// 4-frame looping Tron Identity Disc / Grid reticle emblem (row 3, cells 12..15).
-pub const ui_badge_clip: ClipDesc = .{
-    .layout = .{ .grid = .{ .cols = ATLAS_COLS, .rows = ATLAS_ROWS, .start_frame = 12, .frame_count = 4 } },
-    .fps = 6.0,
-    .loop = .repeat,
-};
-
-/// Pure-Zig procedural RGBA8 sprite-sheet atlas generator (no external PNG files required).
-pub const ProceduralAtlas = struct {
-    pixels: []u8,
-
-    pub fn init(allocator: std.mem.Allocator) !ProceduralAtlas {
-        const pixels = try allocator.alloc(u8, ATLAS_WIDTH * ATLAS_HEIGHT * 4);
-        @memset(pixels, 0);
-
-        // Row 0 (cells 0..3): Directional geometric Tron muzzle flare frames
-        for (0..4) |f| {
-            const t = @as(f32, @floatFromInt(f)) / 3.0;
-            paintMuzzleFrame(pixels, @intCast(f), 0, t);
-        }
-
-        // Cells 4..9: Digital derezzing burst frames
-        for (0..6) |f| {
-            const cell = 4 + f;
-            const t = @as(f32, @floatFromInt(f)) / 5.0;
-            paintImpactFrame(pixels, @intCast(cell % ATLAS_COLS), @intCast(cell / ATLAS_COLS), t);
-        }
-
-        // Row 3 (cells 12..15): Animated Tron reticle / Identity Disc UI emblem
-        for (0..4) |f| {
-            const phase = @as(f32, @floatFromInt(f)) * (std.math.pi * 0.5);
-            paintUiBadgeFrame(pixels, @intCast(f), 3, phase);
-        }
-
-        return .{ .pixels = pixels };
-    }
-
-    pub fn deinit(self: *ProceduralAtlas, allocator: std.mem.Allocator) void {
-        allocator.free(self.pixels);
-        self.pixels = &.{};
-    }
-
-    pub fn textureDesc(self: *const ProceduralAtlas) zrend.TextureDesc {
-        return .{
-            .width = ATLAS_WIDTH,
-            .height = ATLAS_HEIGHT,
-            .pixels = self.pixels,
-            .format = .rgba8,
-            .filter = .linear,
-        };
-    }
-};
-
-fn putPixel(pixels: []u8, x: u32, y: u32, r: u8, g: u8, b: u8, a: u8) void {
-    const idx = (@as(usize, y) * ATLAS_WIDTH + @as(usize, x)) * 4;
-    pixels[idx + 0] = r;
-    pixels[idx + 1] = g;
-    pixels[idx + 2] = b;
-    pixels[idx + 3] = a;
-}
-
-fn f32ToU8(v: f32) u8 {
-    return @intFromFloat(std.math.clamp(@round(v * 255.0), 0.0, 255.0));
-}
-
-fn paintMuzzleFrame(pixels: []u8, col: u32, row: u32, t: f32) void {
-    const ox = col * TILE_SIZE;
-    const oy = row * TILE_SIZE;
-    const fade = 1.0 - t * 0.84;
-    for (0..TILE_SIZE) |py| {
-        for (0..TILE_SIZE) |px| {
-            const nx = (@as(f32, @floatFromInt(px)) + 0.5) / @as(f32, @floatFromInt(TILE_SIZE));
-            const ny = (@as(f32, @floatFromInt(py)) + 0.5) / @as(f32, @floatFromInt(TILE_SIZE));
-            const dx = nx - 0.22;
-            const dy = ny - 0.50;
-
-            // Sharp elongated geometric diamond spear pointing right (+X)
-            const spear_d = @abs(dx / (0.48 + t * 0.30)) + @abs(dy / (0.24 - t * 0.11));
-            const spear = std.math.clamp(1.0 - spear_d, 0.0, 1.0);
-
-            // Transverse cross-spike at muzzle origin
-            const cross_d = @abs(dx / 0.12) + @abs(dy / (0.38 - t * 0.14));
-            const cross = std.math.clamp(1.0 - cross_d, 0.0, 1.0) * 0.85;
-
-            // Crisp chevron wave advancing forward
-            const chev_x = 0.28 + t * 0.44;
-            const chev_dist = @abs((nx - chev_x) + @abs(dy) * 0.72);
-            const chev = if (dx > 0.0 and @abs(dy) < 0.32)
-                std.math.clamp(1.0 - chev_dist / 0.065, 0.0, 1.0) * 0.80
-            else
-                0.0;
-
-            const core = @max(@max(spear * spear, cross * cross), chev);
-            const alpha = std.math.clamp(core * fade, 0.0, 1.0);
-            if (alpha > 0.01) {
-                putPixel(
-                    pixels,
-                    ox + @as(u32, @intCast(px)),
-                    oy + @as(u32, @intCast(py)),
-                    255,
-                    f32ToU8(0.88 + 0.12 * core),
-                    f32ToU8(0.68 + 0.32 * core),
-                    f32ToU8(alpha),
-                );
-            }
-        }
-    }
-}
-
-fn paintImpactFrame(pixels: []u8, col: u32, row: u32, t: f32) void {
-    const ox = col * TILE_SIZE;
-    const oy = row * TILE_SIZE;
-    const ring_r = 0.12 + t * 0.34;
-    const ring_w = 0.085 * (1.0 - t * 0.55);
-    const fade = 1.0 - t * 0.86;
-
-    for (0..TILE_SIZE) |py| {
-        for (0..TILE_SIZE) |px| {
-            const nx = (@as(f32, @floatFromInt(px)) + 0.5) / @as(f32, @floatFromInt(TILE_SIZE)) - 0.5;
-            const ny = (@as(f32, @floatFromInt(py)) + 0.5) / @as(f32, @floatFromInt(TILE_SIZE)) - 0.5;
-            const ax = @abs(nx);
-            const ay = @abs(ny);
-
-            // Octagonal Tron vector metric (crisp 8-sided geometric derez ring)
-            const oct_r = @max(@max(ax, ay), (ax + ay) * 0.70710678);
-            const ring = std.math.clamp(1.0 - @abs(oct_r - ring_r) / @max(ring_w, 0.018), 0.0, 1.0);
-
-            // Crisp diamond center flash shrinking rapidly
-            const diamond_r = ax + ay;
-            const core = std.math.clamp(1.0 - diamond_r / (0.28 * (1.0 - t * 0.72) + 0.03), 0.0, 1.0);
-
-            // 8 sharp cardinal + diagonal vector rays
-            const diag_d = @min(@abs(ax - ay), @min(ax, ay));
-            const rays = if (oct_r > 0.05 and oct_r < ring_r + 0.10)
-                std.math.clamp(1.0 - diag_d / 0.032, 0.0, 1.0) * 0.82
-            else
-                0.0;
-
-            const intensity = std.math.clamp(@max(@max(core, ring), rays) * fade, 0.0, 1.0);
-            if (intensity > 0.01) {
-                putPixel(
-                    pixels,
-                    ox + @as(u32, @intCast(px)),
-                    oy + @as(u32, @intCast(py)),
-                    255,
-                    255,
-                    255,
-                    f32ToU8(intensity),
-                );
-            }
-        }
-    }
-}
-
-fn paintUiBadgeFrame(pixels: []u8, col: u32, row: u32, phase: f32) void {
-    const ox = col * TILE_SIZE;
-    const oy = row * TILE_SIZE;
-    const cos_p = @cos(phase * 0.5);
-    const sin_p = @sin(phase * 0.5);
-
-    for (0..TILE_SIZE) |py| {
-        for (0..TILE_SIZE) |px| {
-            const nx = (@as(f32, @floatFromInt(px)) + 0.5) / @as(f32, @floatFromInt(TILE_SIZE)) - 0.5;
-            const ny = (@as(f32, @floatFromInt(py)) + 0.5) / @as(f32, @floatFromInt(TILE_SIZE)) - 0.5;
-            const r = @sqrt(nx * nx + ny * ny);
-            const ang = std.math.atan2(ny, nx);
-
-            // Outer Tron Identity Disc ring
-            const outer_ring = std.math.clamp(1.0 - @abs(r - 0.41) / 0.055, 0.0, 1.0);
-
-            // Inner rotating 4-segment precision lock-on ring
-            const seg_wave = @cos(4.0 * (ang - phase * 0.5));
-            const inner_ring = if (seg_wave > -0.15)
-                std.math.clamp(1.0 - @abs(r - 0.27) / 0.045, 0.0, 1.0) * 0.92
-            else
-                0.0;
-
-            // Rotated crisp center diamond core
-            const rx = nx * cos_p - ny * sin_p;
-            const ry = nx * sin_p + ny * cos_p;
-            const diamond = std.math.clamp(1.0 - (@abs(rx) + @abs(ry)) / 0.14, 0.0, 1.0);
-
-            // 4 cardinal reticle ticks
-            const tick = if ((@abs(nx) < 0.036 or @abs(ny) < 0.036) and r > 0.30 and r < 0.48)
-                @as(f32, 0.95)
-            else
-                0.0;
-
-            const a = std.math.clamp(@max(@max(outer_ring, inner_ring), @max(diamond, tick)), 0.0, 1.0);
-            if (a > 0.01) {
-                const hot = std.math.clamp(diamond * 1.1 + outer_ring * 0.35, 0.0, 1.0);
-                putPixel(
-                    pixels,
-                    ox + @as(u32, @intCast(px)),
-                    oy + @as(u32, @intCast(py)),
-                    f32ToU8(0.18 + 0.82 * hot),
-                    f32ToU8(0.92 + 0.08 * hot),
-                    255,
-                    f32ToU8(a),
-                );
-            }
-        }
-    }
-}
 
 const ParticleKind = enum(u8) {
     diamond,
@@ -587,7 +371,7 @@ pub const VfxState = struct {
             batch.setScissor(null);
         }
 
-        // Layer 10: expanding geometric vector shockwave rings
+        // Layer: expanding geometric vector shockwave rings
         const tau = std.math.pi * 2.0;
         for (self.rings) |r| {
             if (!r.active) continue;
@@ -596,10 +380,10 @@ pub const VfxState = struct {
             const radius = vp.scaleLen(r.start_r + (r.end_r - r.start_r) * eased);
             const thick = @max(@as(f32, 1.2), vp.scaleLen(r.thickness * (1.0 - t * 0.6)));
             const col = r.color.mulAlpha(1.0 - t);
-            try batch.drawRing(10, vp.toScreen(r.pos), @max(0.0, radius - thick), radius, r.rotation, r.rotation + tau, r.segments, col);
+            try batch.drawRing(Layer.rings, vp.toScreen(r.pos), @max(0.0, radius - thick), radius, r.rotation, r.rotation + tau, r.segments, col);
         }
 
-        // Layer 20: geometric derezzing shards (tumbling squares, diamonds) & directional light-arc sparks
+        // Layer: geometric derezzing shards (tumbling squares, diamonds) & directional light-arc sparks
         for (self.particles) |p| {
             if (!p.active) continue;
             const t = std.math.clamp(p.age / p.lifetime, 0.0, 1.0);
@@ -616,7 +400,7 @@ pub const VfxState = struct {
                         .width = sz,
                         .height = sz,
                     };
-                    try batch.drawSprite(20, dest, batch.white_texture, UvRect.solid(0.5, 0.5), col, p.rotation, .{ 0.5, 0.5 });
+                    try batch.drawSprite(Layer.particles, dest, batch.white_texture, UvRect.solid(0.5, 0.5), col, p.rotation, .{ 0.5, 0.5 });
                 },
                 .spark_arc => {
                     const speed_sq = p.vx * p.vx + p.vy * p.vy;
@@ -627,12 +411,12 @@ pub const VfxState = struct {
                         .y = pos_s.y - p.vy * inv_spd * streak_len,
                     };
                     const thick = @max(@as(f32, 1.2), vp.scaleLen(p.size * 0.45 * (1.0 - t * 0.5)));
-                    try batch.drawLineGradient(20, tail, pos_s, thick, col.mulAlpha(0.15), col);
+                    try batch.drawLineGradient(Layer.particles, tail, pos_s, thick, col.mulAlpha(0.15), col);
                 },
             }
         }
 
-        // Layer 30: animated geometric sprite-sheet bursts
+        // Layer: animated geometric sprite-sheet bursts
         for (self.sprites) |s| {
             if (!s.active) continue;
             const center = vp.toScreen(s.pos);
@@ -643,7 +427,7 @@ pub const VfxState = struct {
                 .width = sz,
                 .height = sz,
             };
-            try batch.drawSprite(30, dest, atlas_tex, s.player.currentUv(), s.tint, s.rotation, .{ 0.5, 0.5 });
+            try batch.drawSprite(Layer.sprites, dest, atlas_tex, s.player.currentUv(), s.tint, s.rotation, .{ 0.5, 0.5 });
         }
     }
 };
@@ -797,21 +581,4 @@ test "VfxState emits distinct steel sparks for hit_solid versus CLU orange-red h
     try testing.expect(vfx_well.rings[0].active);
     try testing.expect(!vfx_solid.rings[0].color.eql(vfx_well.rings[0].color));
     try testing.expect(vfx_solid.shake_trauma < vfx_well.shake_trauma);
-}
-
-test "ProceduralAtlas builds valid 128x128 RGBA8 texture buffer with non-empty Tron sprite frames" {
-    var atlas = try ProceduralAtlas.init(testing.allocator);
-    defer atlas.deinit(testing.allocator);
-
-    const desc = atlas.textureDesc();
-    try testing.expectEqual(ATLAS_WIDTH, desc.width);
-    try testing.expectEqual(ATLAS_HEIGHT, desc.height);
-    try testing.expectEqual(@as(usize, ATLAS_WIDTH * ATLAS_HEIGHT * 4), desc.pixels.len);
-
-    var non_zero_alpha: usize = 0;
-    var i: usize = 3;
-    while (i < desc.pixels.len) : (i += 4) {
-        if (desc.pixels[i] > 0) non_zero_alpha += 1;
-    }
-    try testing.expect(non_zero_alpha > 500);
 }

@@ -32,6 +32,31 @@ pub const CaptureResult = union(enum) {
     key: c_int,
 };
 
+pub const GlobalShortcuts = struct {
+    toggle_fullscreen: bool = false,
+    toggle_perf: bool = false,
+    reload_shaders: bool = false,
+};
+
+pub const TextInput = struct {
+    backspace: bool = false,
+    submit: bool = false,
+    chars_buf: [16]u8 = @splat(0),
+    chars_len: usize = 0,
+
+    pub fn chars(self: *const TextInput) []const u8 {
+        return self.chars_buf[0..self.chars_len];
+    }
+};
+
+/// Platform-agnostic snapshot of per-frame gameplay/shell keyboard input routed by `app_shell`.
+pub const GameInputSnapshot = struct {
+    capture: CaptureResult = .none,
+    pause_pressed: bool = false,
+    sim_input: SimInput = .{},
+    text_input: TextInput = .{},
+};
+
 pub const KeyBindings = struct {
     keys: std.EnumArray(GameAction, c_int),
 
@@ -132,7 +157,70 @@ pub const KeyBindings = struct {
         if (isBindableKey(key)) return .{ .key = key };
         return .none;
     }
+
+    /// Polls the relevant keyboard input for the current desktop game frame into a
+    /// platform-agnostic `GameInputSnapshot` consumed by `app_shell.handleGameInput`.
+    pub fn pollGameInput(self: *const KeyBindings, capturing: bool, typing_name: bool) GameInputSnapshot {
+        if (capturing) {
+            return .{ .capture = pollCaptureKey() };
+        }
+        return .{
+            .pause_pressed = self.isPressed(.pause) or rl.IsKeyPressed(rl.KEY_ESCAPE),
+            .sim_input = self.pollSimInput(),
+            .text_input = if (typing_name) pollTextInput() else .{},
+        };
+    }
 };
+
+/// Polls global desktop shell shortcuts (`F11` / `Alt+Enter`, `F3`, `F5`).
+pub fn pollGlobalShortcuts() GlobalShortcuts {
+    const alt_held = rl.IsKeyDown(rl.KEY_LEFT_ALT) or rl.IsKeyDown(rl.KEY_RIGHT_ALT);
+    return .{
+        .toggle_fullscreen = rl.IsKeyPressed(rl.KEY_F11) or
+            (alt_held and (rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER))),
+        .toggle_perf = rl.IsKeyPressed(rl.KEY_F3),
+        .reload_shaders = rl.IsKeyPressed(rl.KEY_F5),
+    };
+}
+
+/// Polls primary mouse pointer position and left-button state into `ui_input.UiInput`.
+pub fn pollUiInput(nav: NavInput) ui_input.UiInput {
+    const mouse = rl.GetMousePosition();
+    return .{
+        .mouse_pos = .{ .x = mouse.x, .y = mouse.y },
+        .mouse_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT),
+        .mouse_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT),
+        .mouse_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_LEFT),
+        .nav = nav,
+    };
+}
+
+/// Polls ASCII character entry, backspace, and Enter submission for player name entry.
+pub fn pollTextInput() TextInput {
+    var out: TextInput = .{
+        .backspace = rl.IsKeyPressed(rl.KEY_BACKSPACE),
+        .submit = rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER),
+    };
+    while (true) {
+        const ch = rl.GetCharPressed();
+        if (ch <= 0) break;
+        if (ch < 128 and out.chars_len < out.chars_buf.len) {
+            out.chars_buf[out.chars_len] = @intCast(ch);
+            out.chars_len += 1;
+        }
+    }
+    return out;
+}
+
+/// Polls whether Enter / KP-Enter was pressed (used to submit text input).
+pub fn isEnterPressed() bool {
+    return rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER);
+}
+
+/// Polls whether the editor playtest exit shortcut (`Tab` or `Escape`) was pressed.
+pub fn isPlaytestTogglePressed() bool {
+    return rl.IsKeyPressed(rl.KEY_TAB) or rl.IsKeyPressed(rl.KEY_ESCAPE);
+}
 
 /// Polls Raylib mouse, wheel, modifier, and shortcut state into platform-agnostic `EditorInput`.
 pub fn pollEditorInput() EditorInput {

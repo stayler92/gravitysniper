@@ -165,6 +165,43 @@ pub fn drawWellOverlay(
         try editor_overlay.drawEditorOverlay(vp, ov, opts.editor_pixel_scale, batch);
     }
 }
+
+fn drawCornerBrackets(
+    batch: *SortedBatch,
+    layer: u16,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    arm_len: f32,
+    thick: f32,
+    col: Color,
+) !void {
+    try batch.drawLine(layer, .{ .x = x0, .y = y0 }, .{ .x = x0 + arm_len, .y = y0 }, thick, col);
+    try batch.drawLine(layer, .{ .x = x0, .y = y0 }, .{ .x = x0, .y = y0 + arm_len }, thick, col);
+    try batch.drawLine(layer, .{ .x = x1 - arm_len, .y = y0 }, .{ .x = x1, .y = y0 }, thick, col);
+    try batch.drawLine(layer, .{ .x = x1, .y = y0 }, .{ .x = x1, .y = y0 + arm_len }, thick, col);
+    try batch.drawLine(layer, .{ .x = x0, .y = y1 }, .{ .x = x0 + arm_len, .y = y1 }, thick, col);
+    try batch.drawLine(layer, .{ .x = x0, .y = y1 - arm_len }, .{ .x = x0, .y = y1 }, thick, col);
+    try batch.drawLine(layer, .{ .x = x1 - arm_len, .y = y1 }, .{ .x = x1, .y = y1 }, thick, col);
+    try batch.drawLine(layer, .{ .x = x1, .y = y1 - arm_len }, .{ .x = x1, .y = y1 }, thick, col);
+}
+
+fn drawCardinalTicks(
+    batch: *SortedBatch,
+    layer: u16,
+    c: ScreenPos,
+    r_in: f32,
+    r_out: f32,
+    thick: f32,
+    col: Color,
+) !void {
+    try batch.drawLine(layer, .{ .x = c.x - r_out, .y = c.y }, .{ .x = c.x - r_in, .y = c.y }, thick, col);
+    try batch.drawLine(layer, .{ .x = c.x + r_in, .y = c.y }, .{ .x = c.x + r_out, .y = c.y }, thick, col);
+    try batch.drawLine(layer, .{ .x = c.x, .y = c.y - r_out }, .{ .x = c.x, .y = c.y - r_in }, thick, col);
+    try batch.drawLine(layer, .{ .x = c.x, .y = c.y + r_in }, .{ .x = c.x, .y = c.y + r_out }, thick, col);
+}
+
 fn drawArenaPerimeter(vp: ViewportTransform, arena_rect: Rect, st: *const RenderStyle, batch: *SortedBatch) !void {
     const outer_w = @max(@as(f32, 1.5), vp.scaleLen(2.0));
     const glow_w = @max(@as(f32, 4.0), vp.scaleLen(5.0));
@@ -194,18 +231,7 @@ fn drawArenaPerimeter(vp: ViewportTransform, arena_rect: Rect, st: *const Render
     const x1 = arena_rect.right() - half_tw;
     const y1 = arena_rect.bottom() - half_tw;
 
-    // Top-left
-    try batch.drawLine(Layer.arena_border, .{ .x = x0, .y = y0 }, .{ .x = x0 + tick_len, .y = y0 }, tick_w, st.border_bracket);
-    try batch.drawLine(Layer.arena_border, .{ .x = x0, .y = y0 }, .{ .x = x0, .y = y0 + tick_len }, tick_w, st.border_bracket);
-    // Top-right
-    try batch.drawLine(Layer.arena_border, .{ .x = x1 - tick_len, .y = y0 }, .{ .x = x1, .y = y0 }, tick_w, st.border_bracket);
-    try batch.drawLine(Layer.arena_border, .{ .x = x1, .y = y0 }, .{ .x = x1, .y = y0 + tick_len }, tick_w, st.border_bracket);
-    // Bottom-left
-    try batch.drawLine(Layer.arena_border, .{ .x = x0, .y = y1 }, .{ .x = x0 + tick_len, .y = y1 }, tick_w, st.border_bracket);
-    try batch.drawLine(Layer.arena_border, .{ .x = x0, .y = y1 - tick_len }, .{ .x = x0, .y = y1 }, tick_w, st.border_bracket);
-    // Bottom-right
-    try batch.drawLine(Layer.arena_border, .{ .x = x1 - tick_len, .y = y1 }, .{ .x = x1, .y = y1 }, tick_w, st.border_bracket);
-    try batch.drawLine(Layer.arena_border, .{ .x = x1, .y = y1 - tick_len }, .{ .x = x1, .y = y1 }, tick_w, st.border_bracket);
+    try drawCornerBrackets(batch, Layer.arena_border, x0, y0, x1, y1, tick_len, tick_w, st.border_bracket);
 
     // Subtle midpoint calibration ticks on each edge.
     const mid_x = (x0 + x1) * 0.5;
@@ -296,6 +322,27 @@ fn drawChevron(
     try batch.drawLine(layer, .{ .x = back_x, .y = tip.y + size * 0.85 }, tip, thick, col);
 }
 
+fn drawSpeedZoneChevrons(
+    batch: *SortedBatch,
+    center: ScreenPos,
+    is_accel: bool,
+    accel_shift_a: f32,
+    accel_shift_b: f32,
+    decel_gap: f32,
+    size: f32,
+    thick: f32,
+    rim_col: Color,
+    inner_col: Color,
+) !void {
+    if (is_accel) {
+        try drawChevron(batch, Layer.speed_zones, .{ .x = center.x - accel_shift_a, .y = center.y }, 1.0, size, thick, rim_col);
+        try drawChevron(batch, Layer.speed_zones, .{ .x = center.x + accel_shift_b, .y = center.y }, 1.0, size, thick, inner_col);
+    } else {
+        try drawChevron(batch, Layer.speed_zones, .{ .x = center.x - decel_gap, .y = center.y }, 1.0, size * 0.85, thick, rim_col);
+        try drawChevron(batch, Layer.speed_zones, .{ .x = center.x + decel_gap, .y = center.y }, -1.0, size * 0.85, thick, rim_col);
+    }
+}
+
 fn drawSpeedZones(
     vp: ViewportTransform,
     snap: *const RenderSnapshot,
@@ -336,16 +383,8 @@ fn drawSpeedZones(
                 // Vector chevron conduit glyphs in center.
                 const ch_sz = vp.scaleLen(9.5) * (0.94 + 0.06 * pulse);
                 const ch_thick = @max(@as(f32, 1.8), vp.scaleLen(2.2));
-                if (is_accel) {
-                    const shift = vp.scaleLen(6.5);
-                    try drawChevron(batch, Layer.speed_zones, .{ .x = c.x - shift * 0.2, .y = c.y }, 1.0, ch_sz, ch_thick, rim_col);
-                    try drawChevron(batch, Layer.speed_zones, .{ .x = c.x + shift * 1.1, .y = c.y }, 1.0, ch_sz, ch_thick, inner_col);
-                } else {
-                    // Braking inward chevron brackets (> <)
-                    const gap = vp.scaleLen(4.5);
-                    try drawChevron(batch, Layer.speed_zones, .{ .x = c.x - gap, .y = c.y }, 1.0, ch_sz * 0.85, ch_thick, rim_col);
-                    try drawChevron(batch, Layer.speed_zones, .{ .x = c.x + gap, .y = c.y }, -1.0, ch_sz * 0.85, ch_thick, rim_col);
-                }
+                const shift = vp.scaleLen(6.5);
+                try drawSpeedZoneChevrons(batch, c, is_accel, shift * 0.2, shift * 1.1, vp.scaleLen(4.5), ch_sz, ch_thick, rim_col, inner_col);
             },
             .rect => |he| {
                 const tl = vp.toScreen(.{ .x = z.pos.x - he.x, .y = z.pos.y - he.y });
@@ -371,13 +410,7 @@ fn drawSpeedZones(
                 const c: ScreenPos = .{ .x = rect.x + rect.width * 0.5, .y = rect.y + rect.height * 0.5 };
                 const ch_sz = @min(vp.scaleLen(9.0), @min(rect.width, rect.height) * 0.25);
                 const ch_thick = @max(@as(f32, 1.6), vp.scaleLen(2.0));
-                if (is_accel) {
-                    try drawChevron(batch, Layer.speed_zones, .{ .x = c.x - ch_sz * 0.2, .y = c.y }, 1.0, ch_sz, ch_thick, rim_col);
-                    try drawChevron(batch, Layer.speed_zones, .{ .x = c.x + ch_sz * 0.85, .y = c.y }, 1.0, ch_sz, ch_thick, inner_col);
-                } else {
-                    try drawChevron(batch, Layer.speed_zones, .{ .x = c.x - ch_sz * 0.35, .y = c.y }, 1.0, ch_sz * 0.85, ch_thick, rim_col);
-                    try drawChevron(batch, Layer.speed_zones, .{ .x = c.x + ch_sz * 0.35, .y = c.y }, -1.0, ch_sz * 0.85, ch_thick, rim_col);
-                }
+                try drawSpeedZoneChevrons(batch, c, is_accel, ch_sz * 0.2, ch_sz * 0.85, ch_sz * 0.35, ch_sz, ch_thick, rim_col, inner_col);
             },
         }
     }
@@ -417,10 +450,7 @@ fn drawTeeBoundary(vp: ViewportTransform, snap: *const RenderSnapshot, st: *cons
         const tick_in = pad_r + vp.scaleLen(2.0);
         const tick_out = pad_r + vp.scaleLen(7.0);
         const tw = @max(@as(f32, 1.2), vp.scaleLen(1.5));
-        try batch.drawLine(Layer.sniper_rail, .{ .x = tee.x - tick_out, .y = tee.y }, .{ .x = tee.x - tick_in, .y = tee.y }, tw, st.rail_cap);
-        try batch.drawLine(Layer.sniper_rail, .{ .x = tee.x + tick_in, .y = tee.y }, .{ .x = tee.x + tick_out, .y = tee.y }, tw, st.rail_cap);
-        try batch.drawLine(Layer.sniper_rail, .{ .x = tee.x, .y = tee.y - tick_out }, .{ .x = tee.x, .y = tee.y - tick_in }, tw, st.rail_cap);
-        try batch.drawLine(Layer.sniper_rail, .{ .x = tee.x, .y = tee.y + tick_in }, .{ .x = tee.x, .y = tee.y + tick_out }, tw, st.rail_cap);
+        try drawCardinalTicks(batch, Layer.sniper_rail, tee, tick_in, tick_out, tw, st.rail_cap);
     }
 }
 
@@ -710,18 +740,17 @@ fn drawBlocks(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const Ren
             const pad = vp.scaleLen(3.5);
             const blen = @min(vp.scaleLen(8.5), @min(w, h) * 0.35);
             const bw = @max(@as(f32, 1.6), vp.scaleLen(2.0));
-            const x0 = rect.x - pad;
-            const y0 = rect.y - pad;
-            const x1 = rect.right() + pad;
-            const y1 = rect.bottom() + pad;
-            try batch.drawLine(Layer.blocks, .{ .x = x0, .y = y0 }, .{ .x = x0 + blen, .y = y0 }, bw, st.block_moving_accent);
-            try batch.drawLine(Layer.blocks, .{ .x = x0, .y = y0 }, .{ .x = x0, .y = y0 + blen }, bw, st.block_moving_accent);
-            try batch.drawLine(Layer.blocks, .{ .x = x1 - blen, .y = y0 }, .{ .x = x1, .y = y0 }, bw, st.block_moving_accent);
-            try batch.drawLine(Layer.blocks, .{ .x = x1, .y = y0 }, .{ .x = x1, .y = y0 + blen }, bw, st.block_moving_accent);
-            try batch.drawLine(Layer.blocks, .{ .x = x0, .y = y1 }, .{ .x = x0 + blen, .y = y1 }, bw, st.block_moving_accent);
-            try batch.drawLine(Layer.blocks, .{ .x = x0, .y = y1 - blen }, .{ .x = x0, .y = y1 }, bw, st.block_moving_accent);
-            try batch.drawLine(Layer.blocks, .{ .x = x1 - blen, .y = y1 }, .{ .x = x1, .y = y1 }, bw, st.block_moving_accent);
-            try batch.drawLine(Layer.blocks, .{ .x = x1, .y = y1 - blen }, .{ .x = x1, .y = y1 }, bw, st.block_moving_accent);
+            try drawCornerBrackets(
+                batch,
+                Layer.blocks,
+                rect.x - pad,
+                rect.y - pad,
+                rect.right() + pad,
+                rect.bottom() + pad,
+                blen,
+                bw,
+                st.block_moving_accent,
+            );
         }
 
         // Crisp diamond HP indicators for destructible monoliths (strictly omitted for solid walls).
@@ -788,10 +817,7 @@ fn drawTargets(
         const t0 = r + vp.scaleLen(2.0);
         const t1 = r + vp.scaleLen(8.0);
         const tw = @max(@as(f32, 1.5), vp.scaleLen(1.9));
-        try batch.drawLine(Layer.target, .{ .x = c.x - t1, .y = c.y }, .{ .x = c.x - t0, .y = c.y }, tw, st.goal_primary);
-        try batch.drawLine(Layer.target, .{ .x = c.x + t0, .y = c.y }, .{ .x = c.x + t1, .y = c.y }, tw, st.goal_primary);
-        try batch.drawLine(Layer.target, .{ .x = c.x, .y = c.y - t1 }, .{ .x = c.x, .y = c.y - t0 }, tw, st.goal_primary);
-        try batch.drawLine(Layer.target, .{ .x = c.x, .y = c.y + t0 }, .{ .x = c.x, .y = c.y + t1 }, tw, st.goal_primary);
+        try drawCardinalTicks(batch, Layer.target, c, t0, t1, tw, st.goal_primary);
     }
 }
 

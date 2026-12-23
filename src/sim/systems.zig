@@ -1,11 +1,12 @@
-//! Orthogonal, single-responsibility ECS systems for Cosmic Golf:
+//! Orthogonal, single-responsibility fixed-tick ECS systems (`SimSchedule`) for Cosmic Golf:
 //! - `SniperControlSystem` (.input)
 //! - `ProjectilePhysicsSystem` (.projectile)
 //! - `MotionSystem` (.motion)
 //! - `DamageSystem` & `ProjectileImpactSystem` (.resolve)
 //! - `ObjectiveSystem` (.objective)
 //! - `PreviewSystem` (.preview)
-//! - `RenderSystem` (read-only RenderSchedule)
+//!
+//! Read-only `RenderSystem` (`RenderSchedule`) lives in `render_system.zig`.
 const std = @import("std");
 const ecs = @import("ecs");
 const sim_log = @import("log.zig");
@@ -37,13 +38,82 @@ const GhostTrails = components.GhostTrails;
 const PreviewCache = components.PreviewCache;
 const RenderEvents = components.RenderEvents;
 const SimCtx = world_mod.SimCtx;
-const RenderCtx = world_mod.RenderCtx;
 
 const ProjectileSpawnStores = struct {
     pos: ecs.SparseSet(Position),
     vel: ecs.SparseSet(Velocity),
     projectile: ecs.SparseSet(Projectile),
 };
+
+pub const WormholePairEntities = struct {
+    pair_id: u8 = 0,
+    radius: f32 = 22.0,
+    entity_a: ecs.EntityIdType = 0,
+    entity_b: ecs.EntityIdType = 0,
+};
+
+fn resolveMotionPath(
+    positions: *const ecs.SparseSet(Position),
+    motions: *const ecs.SparseSet(Motion),
+    eid: ecs.EntityIdType,
+) ?types.MotionPath {
+    if (motions.get(eid)) |m| return m.path;
+    if (positions.get(eid)) |p| return .{ .static = p.toVec2() };
+    return null;
+}
+
+/// Groups paired Wormhole entities by `pair_id` into a caller-provided stack buffer.
+/// Single source of truth shared between `packLiveWorldBodies` and `RenderSystem`.
+pub fn collectWormholePairs(
+    wormholes: anytype,
+    positions: anytype,
+    motions: anytype,
+    out: *[types.MAX_WORMHOLE_PAIRS]WormholePairEntities,
+) []const WormholePairEntities {
+    var slots: [types.MAX_WORMHOLE_PAIRS]WormholePairEntities = @splat(.{});
+    var has_a: [types.MAX_WORMHOLE_PAIRS]bool = @splat(false);
+    var has_b: [types.MAX_WORMHOLE_PAIRS]bool = @splat(false);
+    var slot_count: usize = 0;
+
+    for (wormholes.entities(), wormholes.values()) |eid, wh| {
+        if (!motions.contains(eid) and !positions.contains(eid)) continue;
+
+        var slot: ?usize = null;
+        for (0..slot_count) |si| {
+            if (slots[si].pair_id == wh.pair_id) {
+                slot = si;
+                break;
+            }
+        }
+        if (slot == null) {
+            if (slot_count >= types.MAX_WORMHOLE_PAIRS) continue;
+            slot = slot_count;
+            slots[slot_count].pair_id = wh.pair_id;
+            slot_count += 1;
+        }
+        const si = slot.?;
+        slots[si].radius = wh.radius;
+        switch (wh.endpoint) {
+            .a => {
+                slots[si].entity_a = eid;
+                has_a[si] = true;
+            },
+            .b => {
+                slots[si].entity_b = eid;
+                has_b[si] = true;
+            },
+        }
+    }
+
+    var count: usize = 0;
+    for (0..slot_count) |si| {
+        if (has_a[si] and has_b[si] and count < types.MAX_WORMHOLE_PAIRS) {
+            out[count] = slots[si];
+            count += 1;
+        }
+    }
+    return out[0..count];
+}
 
 /// Packs live ECS obstacle and collider entities into stack buffers so
 /// live projectile physics and headless course verification share bit-for-bit identical math.
@@ -61,12 +131,7 @@ pub fn packLiveWorldBodies(
     var g_count: usize = 0;
     for (gravities.entities(), gravities.values()) |eid, g| {
         if (g_count >= types.MAX_WELLS) break;
-        const motion_path: types.MotionPath = if (motions.get(eid)) |m|
-            m.path
-        else if (positions.get(eid)) |p|
-            .{ .static = p.toVec2() }
-        else
-            continue;
+        const motion_path = resolveMotionPath(positions, motions, eid) orelse continue;
         bufs.gravity[g_count] = .{
             .mass = g.mass,
             .motion = motion_path,
@@ -77,12 +142,7 @@ pub fn packLiveWorldBodies(
     var c_count: usize = 0;
     for (colliders.entities(), colliders.values()) |eid, c| {
         if (c_count >= types.MAX_COLLIDERS) break;
-        const motion_path: types.MotionPath = if (motions.get(eid)) |m|
-            m.path
-        else if (positions.get(eid)) |p|
-            .{ .static = p.toVec2() }
-        else
-            continue;
+        const motion_path = resolveMotionPath(positions, motions, eid) orelse continue;
 
         bufs.colliders[c_count] = .{
             .entity_id = @intCast(eid),
@@ -96,12 +156,7 @@ pub fn packLiveWorldBodies(
     var r_count: usize = 0;
     for (reflectors.entities(), reflectors.values()) |eid, r| {
         if (r_count >= types.MAX_REFLECTORS) break;
-        const motion_path: types.MotionPath = if (motions.get(eid)) |m|
-            m.path
-        else if (positions.get(eid)) |p|
-            .{ .static = p.toVec2() }
-        else
-            continue;
+        const motion_path = resolveMotionPath(positions, motions, eid) orelse continue;
         bufs.reflectors[r_count] = .{
             .half_length = r.half_length,
             .angle = r.angle,
@@ -114,12 +169,7 @@ pub fn packLiveWorldBodies(
     var z_count: usize = 0;
     for (speed_zones.entities(), speed_zones.values()) |eid, z| {
         if (z_count >= types.MAX_SPEED_ZONES) break;
-        const motion_path: types.MotionPath = if (motions.get(eid)) |m|
-            m.path
-        else if (positions.get(eid)) |p|
-            .{ .static = p.toVec2() }
-        else
-            continue;
+        const motion_path = resolveMotionPath(positions, motions, eid) orelse continue;
         bufs.speed_zones[z_count] = .{
             .kind = z.kind,
             .shape = z.shape,
@@ -129,62 +179,19 @@ pub fn packLiveWorldBodies(
         z_count += 1;
     }
 
-    // Group Wormhole entities by `pair_id` into paired bodies.
+    var wh_buf: [types.MAX_WORMHOLE_PAIRS]WormholePairEntities = undefined;
     var w_count: usize = 0;
-    var has_a: [types.MAX_WORMHOLE_PAIRS]bool = @splat(false);
-    var has_b: [types.MAX_WORMHOLE_PAIRS]bool = @splat(false);
-    var pair_ids: [types.MAX_WORMHOLE_PAIRS]u8 = @splat(0);
-    var radii: [types.MAX_WORMHOLE_PAIRS]f32 = @splat(22.0);
-    var motions_a: [types.MAX_WORMHOLE_PAIRS]types.MotionPath = undefined;
-    var motions_b: [types.MAX_WORMHOLE_PAIRS]types.MotionPath = undefined;
-    var slot_count: usize = 0;
-
-    for (wormholes.entities(), wormholes.values()) |eid, wh| {
-        const motion_path: types.MotionPath = if (motions.get(eid)) |m|
-            m.path
-        else if (positions.get(eid)) |p|
-            .{ .static = p.toVec2() }
-        else
-            continue;
-
-        var slot: ?usize = null;
-        for (0..slot_count) |si| {
-            if (pair_ids[si] == wh.pair_id) {
-                slot = si;
-                break;
-            }
-        }
-        if (slot == null) {
-            if (slot_count >= types.MAX_WORMHOLE_PAIRS) continue;
-            slot = slot_count;
-            pair_ids[slot_count] = wh.pair_id;
-            radii[slot_count] = wh.radius;
-            slot_count += 1;
-        }
-        const si = slot.?;
-        radii[si] = wh.radius;
-        switch (wh.endpoint) {
-            .a => {
-                motions_a[si] = motion_path;
-                has_a[si] = true;
-            },
-            .b => {
-                motions_b[si] = motion_path;
-                has_b[si] = true;
-            },
-        }
-    }
-
-    for (0..slot_count) |si| {
-        if (has_a[si] and has_b[si] and w_count < types.MAX_WORMHOLE_PAIRS) {
-            bufs.wormholes[w_count] = .{
-                .pair_id = pair_ids[si],
-                .radius = radii[si],
-                .motion_a = motions_a[si],
-                .motion_b = motions_b[si],
-            };
-            w_count += 1;
-        }
+    for (collectWormholePairs(wormholes, positions, motions, &wh_buf)) |pair| {
+        if (w_count >= types.MAX_WORMHOLE_PAIRS) break;
+        const motion_a = resolveMotionPath(positions, motions, pair.entity_a) orelse continue;
+        const motion_b = resolveMotionPath(positions, motions, pair.entity_b) orelse continue;
+        bufs.wormholes[w_count] = .{
+            .pair_id = pair.pair_id,
+            .radius = pair.radius,
+            .motion_a = motion_a,
+            .motion_b = motion_b,
+        };
+        w_count += 1;
     }
 
     return .{
@@ -689,298 +696,4 @@ pub const PreviewSystem = struct {
 
         cache.clear();
     }
-};
-
-/// Strictly read-only render observer populating `RenderSnapshot` from `*const GameWorld`.
-pub const RenderSystem = struct {
-    pub const thread_affinity = .main_thread;
-
-    pub fn run(
-        ctx: RenderCtx,
-        config_s: ecs.ReadSingleton(SimConfig),
-        clock_s: ecs.ReadSingleton(StageClock),
-        run_s: ecs.ReadSingleton(RunState),
-        trail_s: ecs.ReadSingleton(TrailBuffer),
-        ghosts_s: ecs.ReadSingleton(GhostTrails),
-        preview_s: ecs.ReadSingleton(PreviewCache),
-        events_s: ecs.ReadSingleton(RenderEvents),
-        positions: ecs.Read(Position),
-        velocities: ecs.Read(Velocity),
-        motions: ecs.Read(Motion),
-        colliders: ecs.Read(Collider),
-        gravities: ecs.Read(GravitySource),
-        reflectors: ecs.Read(Reflector),
-        speed_zones: ecs.Read(SpeedZone),
-        wormholes: ecs.Read(Wormhole),
-        healths: ecs.Read(Health),
-        objectives: ecs.Read(Objective),
-        snipers: ecs.Read(Sniper),
-        projectiles: ecs.Read(Projectile),
-    ) void {
-        const snap = ctx.snapshot;
-        snap.reset(ctx.alpha);
-
-        const sim_cfg = config_s.get();
-        const clock = clock_s.get();
-        const rs = run_s.get();
-        snap.tick = clock.tick;
-        snap.stage_time = clock.stage_time;
-        snap.phase = rs.phase;
-        snap.play_mode = rs.play_mode;
-        snap.pack_id = rs.pack_id;
-        snap.pack_name = rs.pack_name;
-        snap.hole_count = rs.hole_count;
-        snap.hole_index = rs.hole_index;
-        snap.hole_name = rs.hole_spec.name;
-        snap.hole_par = rs.hole_spec.par;
-        snap.strokes_this_hole = rs.strokes_this_hole;
-        snap.total_strokes = rs.total_strokes;
-        snap.holes_completed = rs.holes_completed;
-        snap.hole_strokes = rs.hole_strokes;
-        snap.hole_pars = rs.hole_pars;
-        snap.course_par_completed = rs.course_par_completed;
-        snap.course_total_par = rs.course_total_par;
-        snap.remaining_objectives = @intCast(objectives.entities().len);
-        snap.last_outcome = rs.last_outcome;
-        snap.score_submitted = rs.score_submitted;
-        snap.gravity = sim_cfg.gravity;
-
-        const interpolate = rs.phase == .playing;
-        const alpha = std.math.clamp(ctx.alpha, 0.0, 1.0);
-        const interp_stage_time = if (interpolate)
-            clock.stage_time + alpha * types.FIXED_DT
-        else
-            clock.stage_time;
-
-        for (snipers.entities(), snipers.values()) |eid, s| {
-            const p = positions.get(eid) orelse continue;
-            const sniper_pos = if (interpolate) p.lerpVec2(alpha) else p.toVec2();
-            const sniper_angle = if (interpolate)
-                s.prev_aim_angle + (s.aim_angle - s.prev_aim_angle) * alpha
-            else
-                s.aim_angle;
-            snap.sniper = .{
-                .present = true,
-                .pos = sniper_pos,
-                .tee_y = s.tee_y,
-                .aim_angle = sniper_angle,
-                .power = s.power,
-            };
-            break;
-        }
-
-        for (gravities.entities(), gravities.values()) |eid, g| {
-            if (snap.well_count >= types.MAX_WELLS) break;
-            const p = positions.get(eid) orelse continue;
-            const core_r: f32 = if (colliders.get(eid)) |c| switch (c.shape) {
-                .circle => |r| r,
-                .rect => |he| @max(he.x, he.y),
-            } else 22.0;
-
-            const m_opt = motions.get(eid);
-            const well_pos = if (interpolate and m_opt != null)
-                m_opt.?.path.positionAt(interp_stage_time)
-            else
-                p.toVec2();
-            snap.wells[snap.well_count] = .{
-                .pos = well_pos,
-                .core_radius = core_r,
-                .mass = g.mass,
-                .is_moving = if (m_opt) |m| m.path.isMoving() else false,
-            };
-            snap.well_count += 1;
-        }
-
-        for (reflectors.entities(), reflectors.values()) |eid, r| {
-            if (snap.reflector_count >= types.MAX_REFLECTORS) break;
-            const p = positions.get(eid) orelse continue;
-            const m_opt = motions.get(eid);
-            const rpos = if (interpolate and m_opt != null)
-                m_opt.?.path.positionAt(interp_stage_time)
-            else
-                p.toVec2();
-            snap.reflectors[snap.reflector_count] = .{
-                .pos = rpos,
-                .half_length = r.half_length,
-                .angle = r.angle,
-                .thickness = r.thickness,
-                .is_moving = if (m_opt) |m| m.path.isMoving() else false,
-            };
-            snap.reflector_count += 1;
-        }
-
-        for (speed_zones.entities(), speed_zones.values()) |eid, z| {
-            if (snap.speed_zone_count >= types.MAX_SPEED_ZONES) break;
-            const p = positions.get(eid) orelse continue;
-            const m_opt = motions.get(eid);
-            const zpos = if (interpolate and m_opt != null)
-                m_opt.?.path.positionAt(interp_stage_time)
-            else
-                p.toVec2();
-            snap.speed_zones[snap.speed_zone_count] = .{
-                .pos = zpos,
-                .kind = z.kind,
-                .shape = z.shape,
-                .rate = z.rate,
-                .is_moving = if (m_opt) |m| m.path.isMoving() else false,
-            };
-            snap.speed_zone_count += 1;
-        }
-
-        // Pair up Wormhole endpoints by `pair_id`.
-        var wh_has_a: [types.MAX_WORMHOLE_PAIRS]bool = @splat(false);
-        var wh_has_b: [types.MAX_WORMHOLE_PAIRS]bool = @splat(false);
-        var wh_pairs: [types.MAX_WORMHOLE_PAIRS]snapshot_pair = @splat(.{});
-        var wh_slots: usize = 0;
-
-        for (wormholes.entities(), wormholes.values()) |eid, wh| {
-            const p = positions.get(eid) orelse continue;
-            const m_opt = motions.get(eid);
-            const wpos = if (interpolate and m_opt != null)
-                m_opt.?.path.positionAt(interp_stage_time)
-            else
-                p.toVec2();
-            const moving = if (m_opt) |m| m.path.isMoving() else false;
-
-            var slot: ?usize = null;
-            for (0..wh_slots) |si| {
-                if (wh_pairs[si].pair_id == wh.pair_id) {
-                    slot = si;
-                    break;
-                }
-            }
-            if (slot == null) {
-                if (wh_slots >= types.MAX_WORMHOLE_PAIRS) continue;
-                slot = wh_slots;
-                wh_pairs[wh_slots].pair_id = wh.pair_id;
-                wh_slots += 1;
-            }
-            const si = slot.?;
-            wh_pairs[si].radius = wh.radius;
-            wh_pairs[si].is_moving = wh_pairs[si].is_moving or moving;
-            switch (wh.endpoint) {
-                .a => {
-                    wh_pairs[si].pos_a = wpos;
-                    wh_has_a[si] = true;
-                },
-                .b => {
-                    wh_pairs[si].pos_b = wpos;
-                    wh_has_b[si] = true;
-                },
-            }
-        }
-        for (0..wh_slots) |si| {
-            if (wh_has_a[si] and wh_has_b[si] and snap.wormhole_count < types.MAX_WORMHOLE_PAIRS) {
-                snap.wormholes[snap.wormhole_count] = .{
-                    .pair_id = wh_pairs[si].pair_id,
-                    .pos_a = wh_pairs[si].pos_a,
-                    .pos_b = wh_pairs[si].pos_b,
-                    .radius = wh_pairs[si].radius,
-                    .is_moving = wh_pairs[si].is_moving,
-                };
-                snap.wormhole_count += 1;
-            }
-        }
-
-        for (objectives.entities()) |eid| {
-            if (snap.target_count >= types.MAX_TARGETS) break;
-            const p = positions.get(eid) orelse continue;
-            const radius: f32 = if (colliders.get(eid)) |c| switch (c.shape) {
-                .circle => |r| r,
-                .rect => |he| @max(he.x, he.y),
-            } else 22.0;
-            const hp = if (healths.get(eid)) |h| h.* else Health.full(1);
-            const m_opt = motions.get(eid);
-            const target_pos = if (interpolate and m_opt != null)
-                m_opt.?.path.positionAt(interp_stage_time)
-            else
-                p.toVec2();
-            snap.targets[snap.target_count] = .{
-                .pos = target_pos,
-                .radius = radius,
-                .hp = hp.current,
-                .max_hp = hp.max,
-                .is_moving = if (m_opt) |m| m.path.isMoving() else false,
-            };
-            snap.target_count += 1;
-        }
-
-        for (colliders.entities(), colliders.values()) |eid, c| {
-            if (snap.block_count >= types.MAX_BLOCKS) break;
-            const he = switch (c.shape) {
-                .rect => |v| v,
-                .circle => continue,
-            };
-            if (objectives.contains(eid) or gravities.contains(eid)) continue;
-            const p = positions.get(eid) orelse continue;
-            const hp: Health = if (healths.get(eid)) |h| h.* else .{ .current = 0, .max = 0 };
-            const m_opt = motions.get(eid);
-            const block_pos = if (interpolate and m_opt != null)
-                m_opt.?.path.positionAt(interp_stage_time)
-            else
-                p.toVec2();
-            snap.blocks[snap.block_count] = .{
-                .pos = block_pos,
-                .half_extents = he,
-                .hp = hp.current,
-                .max_hp = hp.max,
-                .is_moving = if (m_opt) |m| m.path.isMoving() else false,
-            };
-            snap.block_count += 1;
-        }
-
-        for (projectiles.entities(), projectiles.values()) |eid, pr| {
-            const p = positions.get(eid) orelse continue;
-            const v = velocities.get(eid) orelse continue;
-            const proj_pos = if (interpolate) p.lerpVec2(alpha) else p.toVec2();
-            snap.projectile = .{
-                .active = true,
-                .pos = proj_pos,
-                .vel = v.toVec2(),
-                .flight_time = pr.flight_time,
-            };
-            break;
-        }
-
-        const prev = preview_s.get();
-        snap.preview_count = prev.count;
-        snap.preview_outcome = prev.outcome;
-        if (prev.count > 0) {
-            @memcpy(snap.preview_points[0..prev.count], prev.points[0..prev.count]);
-        }
-
-        snap.active_trail = trail_s.get().*;
-
-        const ghosts = ghosts_s.get();
-        const max_g = @min(ghosts.count, types.MAX_GHOST_TRAILS);
-        snap.ghost_count = max_g;
-        for (0..max_g) |i| {
-            snap.ghost_trails[i] = ghosts.trails[i];
-        }
-
-        const ev_slice = events_s.get().slice();
-        snap.event_count = ev_slice.len;
-        if (ev_slice.len > 0) {
-            @memcpy(snap.events[0..ev_slice.len], ev_slice);
-        }
-
-        sim_log.trace(.render, "snapshot tick={d} alpha={d:.2} wells={d} refs={d} zones={d} wh={d} blocks={d} targets={d}", .{
-            snap.tick,
-            alpha,
-            snap.well_count,
-            snap.reflector_count,
-            snap.speed_zone_count,
-            snap.wormhole_count,
-            snap.block_count,
-            snap.target_count,
-        });
-    }
-};
-
-const snapshot_pair = struct {
-    pair_id: u8 = 0,
-    pos_a: types.Vec2 = .{},
-    pos_b: types.Vec2 = .{},
-    radius: f32 = 22.0,
-    is_moving: bool = false,
 };

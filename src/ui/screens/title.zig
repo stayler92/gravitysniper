@@ -66,7 +66,26 @@ pub fn build(ui: *UiShell, view: UiView) void {
     widgets.divider();
 
     // Active Chapter / Course Pack Selector
-    widgets.packPicker(ui, "title_pack_picker", view.packs, view.selected_pack_index);
+    {
+        const pack_opt = view.activePack();
+        const title_txt: ?[]const u8 = if (pack_opt) |p|
+            ui.fmt("{s}  ({d} Holes, Par {d})", .{ p.nameSlice(), p.holeCount(), p.totalPar() })
+        else
+            null;
+        const sub_txt: ?[]const u8 = if (view.packs.len > 1)
+            ui.fmt("Pack {d}/{d}", .{ @min(view.selected_pack_index, view.packs.len - 1) + 1, view.packs.len })
+        else
+            null;
+        const delta = widgets.cyclePicker(
+            ui,
+            "title_pack_picker",
+            title_txt,
+            sub_txt,
+            "No level packs found in levels/ — create one in the Level Editor.",
+            view.packs.len > 1,
+        );
+        if (delta != 0) ui.emit(.{ .step_pack = delta });
+    }
 
     // Primary Course & Practice actions
     if (view.activePack()) |pack| {

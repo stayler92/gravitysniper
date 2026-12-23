@@ -80,12 +80,9 @@ fn buildTopBar(ui: *UiShell, view: UiView) void {
 
     const deg: i32 = @intFromFloat(@round(std.math.radiansToDegrees(snap.sniper.aim_angle)));
     widgets.statBadge("ANG", ui.fmt("{d} deg", .{deg}), colors.text_primary);
-    widgets.powerBar(ui, snap.sniper.power);
+    powerBar(ui, snap.sniper.power);
 
-    {
-        clay.openAuto(.{ .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(1) } } });
-        defer clay.close();
-    }
+    widgets.spacer();
 
     if (snap.phase == .playing) {
         if (widgets.button(ui, "hud_btn_settings", "Settings", .secondary, .{ .focusable = false })) {
@@ -168,10 +165,7 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
         },
     }
 
-    {
-        clay.openAuto(.{ .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(1) } } });
-        defer clay.close();
-    }
+    widgets.spacer();
 
     clay.text(ui.fmt("{s}", .{snap.holeNameSlice()}), theme.mutedText());
 
@@ -183,4 +177,52 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
     })) {
         ui.emit(.toggle_perf);
     }
+}
+
+/// Labeled horizontal progress bar used for pre-set shot launch power.
+fn powerBar(ui: *UiShell, ratio: f32) void {
+    const clamped = std.math.clamp(ratio, 0.0, 1.0);
+    const pct: u32 = @intFromFloat(@round(clamped * 100.0));
+    const track_w: f32 = 110.0;
+    const fill_w: f32 = @max(@as(f32, 2.0), track_w * clamped);
+
+    clay.openAuto(.{
+        .layout = .{
+            .sizing = .{ .width = clay.SizingAxis.fit(.{}), .height = clay.SizingAxis.fit(.{}) },
+            .padding = clay.Padding.axes(10, 5),
+            .child_gap = 8,
+            .child_alignment = .{ .x = .left, .y = .center },
+        },
+        .background_color = colors.surface,
+        .corner_radius = clay.CornerRadius.all(theme.radius.sm),
+        .border = .{
+            .color = colors.border_subtle,
+            .width = clay.BorderWidth.outside(1),
+        },
+    });
+    defer clay.close();
+
+    clay.textStatic("PWR", theme.strongText(theme.font.small, colors.text_muted));
+
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .sizing = clay.Sizing.fixed(track_w, 12),
+                .child_alignment = .{ .x = .left, .y = .center },
+            },
+            .background_color = colors.perf_graph_bg,
+            .corner_radius = clay.CornerRadius.all(theme.radius.sm),
+            .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
+        });
+        defer clay.close();
+
+        clay.openAuto(.{
+            .layout = .{ .sizing = clay.Sizing.fixed(fill_w, 10) },
+            .background_color = colors.accent_gold,
+            .corner_radius = clay.CornerRadius.all(theme.radius.sm),
+        });
+        defer clay.close();
+    }
+
+    clay.text(ui.fmt("{d}%", .{pct}), theme.strongText(theme.font.small, colors.accent_gold));
 }

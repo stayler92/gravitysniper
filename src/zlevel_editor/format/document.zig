@@ -509,14 +509,7 @@ pub const Level = struct {
     }
 
     pub fn allocateId(self: *Level) EntityId {
-        var max_existing: EntityId = 0;
-        for (self.entities.items) |e| {
-            if (e.id > max_existing) max_existing = e.id;
-        }
-        if (self.next_entity_id <= max_existing) {
-            self.next_entity_id = max_existing + 1;
-        }
-        if (self.next_entity_id == 0) self.next_entity_id = 1;
+        self.syncNextEntityId();
         const allocated = self.next_entity_id;
         self.next_entity_id += 1;
         return allocated;
@@ -531,6 +524,21 @@ pub const Level = struct {
             self.next_entity_id = max_existing + 1;
         }
         if (self.next_entity_id == 0) self.next_entity_id = 1;
+    }
+
+    /// Removes every link across all entities whose `target_id` equals `target_id`.
+    pub fn removeLinksTo(self: *Level, allocator: std.mem.Allocator, target_id: EntityId) void {
+        for (self.entities.items) |*other| {
+            var i: usize = 0;
+            while (i < other.links.items.len) {
+                if (other.links.items[i].target_id == target_id) {
+                    other.links.items[i].deinit(allocator);
+                    _ = other.links.orderedRemove(i);
+                } else {
+                    i += 1;
+                }
+            }
+        }
     }
 
     pub fn addEntity(

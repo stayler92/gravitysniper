@@ -12,9 +12,14 @@ const std = @import("std");
 const app_build_options = @import("app_build_options");
 const gravity_sniper = @import("gravity_sniper");
 const zlevel = @import("zlevel_editor");
+const zrend = @import("zrend");
+const editor_overlay = @import("../game_render/editor_overlay.zig");
 const ui_input = @import("../ui/input.zig");
 const editor_contract = @import("../ui/editor_contract.zig");
 const content_storage = @import("../platform/content_storage.zig");
+const content_authoring = @import("content_authoring.zig");
+const inspector_events = @import("inspector_events.zig");
+const library_mod = @import("library.zig");
 const solver_worker = @import("solver_worker.zig");
 
 const types = gravity_sniper.types;
@@ -31,187 +36,7 @@ pub const BrowserLevelItem = editor_contract.BrowserLevelItem;
 pub const BrowserPackItem = editor_contract.BrowserPackItem;
 pub const EditorView = editor_contract.EditorView;
 pub const EditorEvent = editor_contract.EditorEvent;
-
-const OwnedLevelRecord = struct {
-    path: []u8,
-    id: []u8,
-    name: []u8,
-    par: u32,
-    valid: bool,
-    error_msg: []u8,
-
-    fn initFromDiscovered(
-        allocator: std.mem.Allocator,
-        src: *const content_storage.DiscoveredLevel,
-    ) !OwnedLevelRecord {
-        const path = try allocator.dupe(u8, src.path);
-        errdefer allocator.free(path);
-        const id = try allocator.dupe(u8, src.id);
-        errdefer allocator.free(id);
-        const name = try allocator.dupe(u8, src.name);
-        errdefer allocator.free(name);
-        const error_msg = try allocator.dupe(u8, src.error_msg);
-        return .{
-            .path = path,
-            .id = id,
-            .name = name,
-            .par = src.par,
-            .valid = src.valid,
-            .error_msg = error_msg,
-        };
-    }
-
-    fn deinit(self: *OwnedLevelRecord, allocator: std.mem.Allocator) void {
-        allocator.free(self.path);
-        allocator.free(self.id);
-        allocator.free(self.name);
-        allocator.free(self.error_msg);
-        self.* = undefined;
-    }
-
-    fn asView(self: *const OwnedLevelRecord) BrowserLevelItem {
-        return .{
-            .path = self.path,
-            .id = self.id,
-            .name = self.name,
-            .par = self.par,
-            .valid = self.valid,
-        };
-    }
-};
-
-const OwnedPackRecord = struct {
-    pack_path: []u8,
-    dir_path: []u8,
-    pack_id: []u8,
-    name: []u8,
-    chapter: u32,
-    levels_owned: []OwnedLevelRecord,
-    level_views: []BrowserLevelItem,
-
-    fn initFromDiscovered(
-        allocator: std.mem.Allocator,
-        src: *const content_storage.DiscoveredPack,
-    ) !OwnedPackRecord {
-        const pack_path = try allocator.dupe(u8, src.pack_path);
-        errdefer allocator.free(pack_path);
-        const dir_path = try allocator.dupe(u8, src.dir_path);
-        errdefer allocator.free(dir_path);
-        const pack_id = try allocator.dupe(u8, src.pack_id);
-        errdefer allocator.free(pack_id);
-        const name = try allocator.dupe(u8, src.name);
-        errdefer allocator.free(name);
-
-        const count = src.levels.items.len;
-        const levels_owned: []OwnedLevelRecord = if (count > 0) try allocator.alloc(OwnedLevelRecord, count) else &.{};
-        var built: usize = 0;
-        errdefer {
-            for (levels_owned[0..built]) |*l| l.deinit(allocator);
-            if (levels_owned.len > 0) allocator.free(levels_owned);
-        }
-        const level_views: []BrowserLevelItem = if (count > 0) try allocator.alloc(BrowserLevelItem, count) else &.{};
-        errdefer if (level_views.len > 0) allocator.free(level_views);
-
-        for (src.levels.items, 0..) |*lvl, idx| {
-            levels_owned[idx] = try OwnedLevelRecord.initFromDiscovered(allocator, lvl);
-            built += 1;
-            level_views[idx] = levels_owned[idx].asView();
-        }
-
-        return .{
-            .pack_path = pack_path,
-            .dir_path = dir_path,
-            .pack_id = pack_id,
-            .name = name,
-            .chapter = src.chapter,
-            .levels_owned = levels_owned,
-            .level_views = level_views,
-        };
-    }
-
-    fn deinit(self: *OwnedPackRecord, allocator: std.mem.Allocator) void {
-        allocator.free(self.pack_path);
-        allocator.free(self.dir_path);
-        allocator.free(self.pack_id);
-        allocator.free(self.name);
-        for (self.levels_owned) |*l| l.deinit(allocator);
-        if (self.levels_owned.len > 0) allocator.free(self.levels_owned);
-        if (self.level_views.len > 0) allocator.free(self.level_views);
-        self.* = undefined;
-    }
-
-    fn asView(self: *const OwnedPackRecord) BrowserPackItem {
-        return .{
-            .pack_path = self.pack_path,
-            .dir_path = self.dir_path,
-            .pack_id = self.pack_id,
-            .name = self.name,
-            .chapter = self.chapter,
-            .levels = self.level_views,
-        };
-    }
-};
-
-pub const EditorLibrary = struct {
-    packs_owned: []OwnedPackRecord = &.{},
-    pack_views: []BrowserPackItem = &.{},
-    loose_owned: []OwnedLevelRecord = &.{},
-    loose_views: []BrowserLevelItem = &.{},
-
-    pub fn deinit(self: *EditorLibrary, allocator: std.mem.Allocator) void {
-        for (self.packs_owned) |*p| p.deinit(allocator);
-        if (self.packs_owned.len > 0) allocator.free(self.packs_owned);
-        if (self.pack_views.len > 0) allocator.free(self.pack_views);
-        for (self.loose_owned) |*l| l.deinit(allocator);
-        if (self.loose_owned.len > 0) allocator.free(self.loose_owned);
-        if (self.loose_views.len > 0) allocator.free(self.loose_views);
-        self.* = .{};
-    }
-
-    pub fn replaceFromDiscovery(
-        self: *EditorLibrary,
-        allocator: std.mem.Allocator,
-        disc: *const content_storage.DiscoveryResult,
-    ) !void {
-        var next: EditorLibrary = .{};
-        errdefer next.deinit(allocator);
-
-        if (disc.packs.items.len > 0) {
-            next.packs_owned = try allocator.alloc(OwnedPackRecord, disc.packs.items.len);
-            var built_p: usize = 0;
-            errdefer {
-                for (next.packs_owned[0..built_p]) |*p| p.deinit(allocator);
-                allocator.free(next.packs_owned);
-                next.packs_owned = &.{};
-            }
-            next.pack_views = try allocator.alloc(BrowserPackItem, disc.packs.items.len);
-            for (disc.packs.items, 0..) |*src, idx| {
-                next.packs_owned[idx] = try OwnedPackRecord.initFromDiscovered(allocator, src);
-                built_p += 1;
-                next.pack_views[idx] = next.packs_owned[idx].asView();
-            }
-        }
-
-        if (disc.loose_levels.items.len > 0) {
-            next.loose_owned = try allocator.alloc(OwnedLevelRecord, disc.loose_levels.items.len);
-            var built_l: usize = 0;
-            errdefer {
-                for (next.loose_owned[0..built_l]) |*l| l.deinit(allocator);
-                allocator.free(next.loose_owned);
-                next.loose_owned = &.{};
-            }
-            next.loose_views = try allocator.alloc(BrowserLevelItem, disc.loose_levels.items.len);
-            for (disc.loose_levels.items, 0..) |*src, idx| {
-                next.loose_owned[idx] = try OwnedLevelRecord.initFromDiscovered(allocator, src);
-                built_l += 1;
-                next.loose_views[idx] = next.loose_owned[idx].asView();
-            }
-        }
-
-        self.deinit(allocator);
-        self.* = next;
-    }
-};
+pub const EditorLibrary = library_mod.EditorLibrary;
 
 pub const SolverStatus = union(enum) {
     unchecked: void,
@@ -369,7 +194,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
                 self.editor.markSaved();
                 self.catalog_dirty = true;
                 if (self.active_pack_path) |pp| {
-                    content_storage.syncPackCoursePar(self.io, self.allocator, pp) catch {};
+                    content_authoring.syncPackCoursePar(self.io, self.allocator, pp) catch {};
                 }
                 self.setStatus(false, "Saved {s}", .{path});
                 try self.refreshLibrary();
@@ -377,7 +202,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
                 self.setStatus(true, "Save failed ({s}): {s}", .{ path, @errorName(err) });
             }
         } else {
-            var target = content_storage.nextLooseLevelPath(self.io, self.allocator, self.levels_dir) catch |err| {
+            var target = content_authoring.nextLooseLevelPath(self.io, self.allocator, self.levels_dir) catch |err| {
                 self.setStatus(true, "Create level failed: {s}", .{@errorName(err)});
                 return;
             };
@@ -438,7 +263,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         const dir_path_copy = try self.allocator.dupe(u8, pack.dir_path);
         defer self.allocator.free(dir_path_copy);
 
-        if (content_storage.createLevelInPack(self.io, self.allocator, pack_path_copy, dir_path_copy)) |new_path| {
+        if (content_authoring.createLevelInPack(self.io, self.allocator, pack_path_copy, dir_path_copy)) |new_path| {
             defer self.allocator.free(new_path);
             self.catalog_dirty = true;
             try self.refreshLibrary();
@@ -456,7 +281,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     }
 
     pub fn createLooseLevel(self: *EditorHost) !void {
-        if (content_storage.createLooseLevel(self.io, self.allocator, self.levels_dir)) |new_path| {
+        if (content_authoring.createLooseLevel(self.io, self.allocator, self.levels_dir)) |new_path| {
             defer self.allocator.free(new_path);
             self.catalog_dirty = true;
             try self.refreshLibrary();
@@ -478,7 +303,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         const pack_path_copy = try self.allocator.dupe(u8, self.library.pack_views[pack_idx].pack_path);
         defer self.allocator.free(pack_path_copy);
 
-        if (content_storage.reorderPackLevel(self.io, self.allocator, pack_path_copy, level_idx, delta)) |moved| {
+        if (content_authoring.reorderPackLevel(self.io, self.allocator, pack_path_copy, level_idx, delta)) |moved| {
             if (moved) {
                 self.catalog_dirty = true;
                 try self.refreshLibrary();
@@ -628,114 +453,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
 
             .set_par => |next_par| _ = try self.editor.setMetaProp("par", .{ .int = next_par }),
 
-            .inspector_drag_state => |dragging| {
-                if (dragging) {
-                    if (!self.editor.history.hasActiveTransaction()) {
-                        try self.editor.beginEditTransaction();
-                    }
-                } else if (self.editor.history.hasActiveTransaction() and self.editor.drag == .none) {
-                    _ = try self.editor.commitEditTransaction();
-                }
-            },
-            .set_selected_pos_x => |x| {
-                if (self.editor.selectedEntity()) |ent| {
-                    _ = try self.editor.setSelectedPos(.{ .x = x, .y = ent.pos.y });
-                }
-            },
-            .set_selected_pos_y => |y| {
-                if (self.editor.selectedEntity()) |ent| {
-                    _ = try self.editor.setSelectedPos(.{ .x = ent.pos.x, .y = y });
-                }
-            },
-            .set_selected_rot => |rot| _ = try self.editor.setSelectedRot(rot),
-            .set_selected_shape_kind => |sk| _ = try self.editor.setSelectedShapeKind(sk),
-            .set_selected_circle_radius => |rad| {
-                if (self.editor.selectedEntity()) |ent| {
-                    if (ent.shape == .circle) {
-                        _ = try self.editor.setSelectedShape(.{ .circle = .{ .radius = rad } });
-                    }
-                }
-            },
-            .set_selected_rect_half_w => |hw| {
-                if (self.editor.selectedEntity()) |ent| {
-                    if (ent.shape == .rect) {
-                        _ = try self.editor.setSelectedShape(.{ .rect = .{ .half_w = hw, .half_h = ent.shape.rect.half_h } });
-                    }
-                }
-            },
-            .set_selected_rect_half_h => |hh| {
-                if (self.editor.selectedEntity()) |ent| {
-                    if (ent.shape == .rect) {
-                        _ = try self.editor.setSelectedShape(.{ .rect = .{ .half_w = ent.shape.rect.half_w, .half_h = hh } });
-                    }
-                }
-            },
-            .set_selected_segment_half_len => |hl| {
-                if (self.editor.selectedEntity()) |ent| {
-                    if (ent.shape == .segment) {
-                        _ = try self.editor.setSelectedShape(.{ .segment = .{ .half_length = hl, .thickness = ent.shape.segment.thickness } });
-                    }
-                }
-            },
-            .set_selected_prop_float => |pf| _ = try self.editor.setSelectedProp(pf.name, .{ .float = pf.value }),
-            .set_selected_prop_int => |pi| _ = try self.editor.setSelectedProp(pi.name, .{ .int = pi.value }),
-            .set_selected_motion_kind => |mk| {
-                if (self.editor.selectedEntity()) |ent| {
-                    if (std.meta.activeTag(ent.motion) != mk) {
-                        const next_motion: zlevel.format.MotionSpec = switch (mk) {
-                            .static => .static,
-                            .patrol => .{ .patrol = .{ .dx = 0.0, .dy = 100.0, .freq_hz = 0.22, .phase = 0.0 } },
-                            .orbit => .{ .orbit = .{ .radius = 65.0, .angular_vel = 0.85, .phase = 0.0 } },
-                        };
-                        _ = try self.editor.setSelectedMotion(next_motion);
-                    }
-                }
-            },
-            .set_selected_patrol_dx => |dx| {
-                if (self.editor.selectedEntity()) |ent| {
-                    if (ent.motion == .patrol) {
-                        var p = ent.motion.patrol;
-                        p.dx = dx;
-                        _ = try self.editor.setSelectedMotion(.{ .patrol = p });
-                    }
-                }
-            },
-            .set_selected_patrol_dy => |dy| {
-                if (self.editor.selectedEntity()) |ent| {
-                    if (ent.motion == .patrol) {
-                        var p = ent.motion.patrol;
-                        p.dy = dy;
-                        _ = try self.editor.setSelectedMotion(.{ .patrol = p });
-                    }
-                }
-            },
-            .set_selected_patrol_freq => |freq| {
-                if (self.editor.selectedEntity()) |ent| {
-                    if (ent.motion == .patrol) {
-                        var p = ent.motion.patrol;
-                        p.freq_hz = freq;
-                        _ = try self.editor.setSelectedMotion(.{ .patrol = p });
-                    }
-                }
-            },
-            .set_selected_orbit_radius => |r| {
-                if (self.editor.selectedEntity()) |ent| {
-                    if (ent.motion == .orbit) {
-                        var o = ent.motion.orbit;
-                        o.radius = r;
-                        _ = try self.editor.setSelectedMotion(.{ .orbit = o });
-                    }
-                }
-            },
-            .set_selected_orbit_angular_vel => |w| {
-                if (self.editor.selectedEntity()) |ent| {
-                    if (ent.motion == .orbit) {
-                        var o = ent.motion.orbit;
-                        o.angular_vel = w;
-                        _ = try self.editor.setSelectedMotion(.{ .orbit = o });
-                    }
-                }
-            },
+            else => _ = try inspector_events.applyInspectorEvent(&self.editor, ev),
         }
     }
 
@@ -744,31 +462,17 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     // ------------------------------------------------------------------------
 
     pub fn loadStarter(self: *EditorHost) !void {
-        if (self.submode == .playtest) self.submode = .edit;
-        self.solver.cancel();
-        self.browser_open = false;
         var starter = try adapter.createStarterLevel(self.allocator);
         defer starter.deinit(self.allocator);
-        try self.editor.loadLevel(&starter);
-        try self.setActivePaths(null, null);
-        self.solver_status = .unchecked;
-        self.pinned_shot_dirty = true;
+        try self.applyLoadedLevel(&starter, null, null);
         self.setStatus(false, "Created new unsaved starter level.", .{});
-        try self.syncPreview();
     }
 
     pub fn loadHoleSpec(self: *EditorHost, hole: *const types.HoleSpec, label: []const u8) !void {
-        if (self.submode == .playtest) self.submode = .edit;
-        self.solver.cancel();
-        self.browser_open = false;
         var lvl = try adapter.holeSpecToLevel(self.allocator, hole);
         defer lvl.deinit(self.allocator);
-        try self.editor.loadLevel(&lvl);
-        try self.setActivePaths(null, null);
-        self.solver_status = .unchecked;
-        self.pinned_shot_dirty = true;
+        try self.applyLoadedLevel(&lvl, null, null);
         self.setStatus(false, "Loaded {s}", .{label});
-        try self.syncPreview();
     }
 
     pub fn requestExit(self: *EditorHost) void {
@@ -804,6 +508,15 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         }
     }
 
+    fn applyPinnedPose(self: *EditorHost) !void {
+        if (self.pinned_shot.enabled) {
+            try self.preview_game.setSniperPose(.{
+                .aim_angle = self.pinned_shot.angle,
+                .power = self.pinned_shot.power,
+            });
+        }
+    }
+
     pub fn enterPlaytest(self: *EditorHost) !void {
         if (self.submode == .playtest) return;
 
@@ -830,13 +543,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         const hole = conv.hole.?;
         self.current_hole_spec = hole;
         try self.preview_game.startPracticeSpec(hole);
-
-        if (self.pinned_shot.enabled) {
-            try self.preview_game.setSniperPose(.{
-                .aim_angle = self.pinned_shot.angle,
-                .power = self.pinned_shot.power,
-            });
-        }
+        try self.applyPinnedPose();
 
         self.submode = .playtest;
         self.setStatus(false, "Playtesting unsaved level — press Tab or Edit to return.", .{});
@@ -854,12 +561,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     pub fn replayPlaytest(self: *EditorHost) !void {
         if (self.submode != .playtest) return;
         _ = try self.preview_game.replayHole();
-        if (self.pinned_shot.enabled) {
-            try self.preview_game.setSniperPose(.{
-                .aim_angle = self.pinned_shot.angle,
-                .power = self.pinned_shot.power,
-            });
-        }
+        try self.applyPinnedPose();
     }
 
     // ------------------------------------------------------------------------
@@ -988,8 +690,53 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     }
 
     // ------------------------------------------------------------------------
-    // Per-Frame Update & Preview Sync
+    // Per-Frame Update, Overlay & Preview Sync
     // ------------------------------------------------------------------------
+
+    /// Builds the read-only `EditorRenderOverlay` for `WorldPass` while in `.edit` submode.
+    /// Returns `null` during `.playtest` so the playtest view matches normal gameplay.
+    pub fn buildRenderOverlay(self: *const EditorHost) ?editor_overlay.EditorRenderOverlay {
+        if (self.submode != .edit) return null;
+        return .{
+            .camera = self.editor.camera,
+            .bounds = self.editor.level.bounds,
+            .gizmos = self.gizmos.items.items,
+            .pinned_trajectory = if (self.pinned_shot.enabled) .{
+                .points = self.pinned_sim.pointSlice(),
+                .outcome = self.pinned_sim.outcome,
+                .final_pos = self.pinned_sim.final_pos,
+            } else null,
+        };
+    }
+
+    /// Consumes a pending editor exit request, exiting playtest cleanly if active.
+    /// Returns `null` when no exit was requested, or `bool` indicating whether the
+    /// on-disk course catalog changed and should be reloaded.
+    pub fn consumeExit(self: *EditorHost) !?bool {
+        if (!self.exit_requested) return null;
+        self.exit_requested = false;
+        if (self.submode == .playtest) try self.exitPlaytest();
+        const reload_catalog = self.catalog_dirty;
+        self.catalog_dirty = false;
+        return reload_catalog;
+    }
+
+    /// Convenience adapter accepting a physical `zrend.Rect` playfield slot so callers
+    /// do not need to import `zlevel_editor.core.ViewportRect`.
+    pub fn updateEditRect(
+        self: *EditorHost,
+        input: ui_input.EditorInput,
+        slot: zrend.Rect,
+        ui_blocked: bool,
+        dt: f32,
+    ) !void {
+        try self.updateEdit(input, .{
+            .x = slot.x,
+            .y = slot.y,
+            .w = slot.width,
+            .h = slot.height,
+        }, ui_blocked, dt);
+    }
 
     pub fn updateEdit(
         self: *EditorHost,
@@ -1091,12 +838,6 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             self.current_hole_spec = conv.preview_hole;
             self.validation_errors = conv.report.errorCount();
             try self.preview_game.syncPreviewSpec(self.current_hole_spec);
-            if (self.pinned_shot.enabled) {
-                try self.preview_game.setSniperPose(.{
-                    .aim_angle = self.pinned_shot.angle,
-                    .power = self.pinned_shot.power,
-                });
-            }
 
             self.synced_revision = self.editor.revision;
             self.pinned_shot_dirty = true;
@@ -1109,12 +850,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
 
         if (self.pinned_shot_dirty or self.pinned_sim_revision != self.editor.revision) {
             self.recomputePinnedTrajectory();
-            if (self.pinned_shot.enabled) {
-                try self.preview_game.setSniperPose(.{
-                    .aim_angle = self.pinned_shot.angle,
-                    .power = self.pinned_shot.power,
-                });
-            }
+            try self.applyPinnedPose();
         }
 
         const next_key = GizmoCacheKey.fromEditor(&self.editor);
@@ -1346,4 +1082,151 @@ test "EditorHost direct storage lifecycle: init library refresh, Ctrl+S + concur
     try testing.expectEqualStrings("custom_02", host.editor.level.id);
     try testing.expect(host.active_pack_path == null);
     try testing.expectEqual(@as(usize, 3), host.library.loose_views.len);
+}
+
+test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle, t>0 drag, playtest, solver, JSON save/reload, full pipeline" {
+    if (comptime !ENABLED) return;
+
+    const game_render = @import("../game_render/root.zig");
+    const ui_fonts = @import("../ui/fonts.zig");
+    const ui_shell = @import("../ui/shell.zig");
+    const alloc = testing.allocator;
+
+    var nb = zrend.NullBackend.init(alloc);
+    defer nb.deinit();
+    var proc_atlas = try game_render.ProceduralAtlas.init(alloc);
+    defer proc_atlas.deinit(alloc);
+    const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
+    defer nb.destroyTexture(font_tex);
+
+    var font_set = try ui_fonts.FontSet.initMonospace(alloc, font_tex, 1.0);
+    defer font_set.deinit(alloc, null);
+    ui_fonts.setActiveFonts(&font_set);
+    defer ui_fonts.setActiveFonts(null);
+
+    var pipe = try game_render.initGamePipeline(
+        zrend.NullBackend,
+        alloc,
+        &nb,
+        &proc_atlas,
+        1280,
+        800,
+        game_render.headlessShaders(),
+    );
+    defer pipe.deinit(&nb);
+
+    var ui = try ui_shell.UiShell.init(alloc, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
+    defer ui.deinit();
+    var vfx_state = game_render.VfxState.init();
+    const kb = ui_shell.ActionKeyNames.defaults();
+
+    var host = try EditorHost.init(alloc, testing.io);
+    defer host.deinit();
+    host.editor.camera.grid_snap = false;
+
+    // 1. Load fixture Hole 9 (Black Hole, White Hole, Reflector, Wormhole pair, orbiting Target)
+    const hole9 = gravity_sniper.test_fixtures.holeByIndex(9);
+    try host.loadHoleSpec(&hole9, "Test Hole 9");
+    try host.startSolveCheck();
+    host.waitForSolve();
+    try testing.expect(host.solver_status == .solvable);
+    host.pinSolverWinningShot();
+    const orig_arc_end = host.pinned_sim.final_pos;
+
+    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+        .snapshot = host.activeSnapshot(),
+        .bindings = &kb,
+        .editor = host.buildUiView(),
+    });
+    const pf = ui.playfieldBoxPhysical().?;
+    const vp: zlevel.core.ViewportRect = .{ .x = pf.x, .y = pf.y, .w = pf.width, .h = pf.height };
+
+    // 2. Drag Black Hole via synthetic canvas pointer events and verify live pinned trajectory bends
+    var bh_id: zlevel.format.EntityId = 0;
+    var ref_id: zlevel.format.EntityId = 0;
+    var tgt_id: zlevel.format.EntityId = 0;
+    for (host.editor.level.entities.items) |*e| {
+        if (std.mem.eql(u8, e.kind, "black_hole")) bh_id = e.id;
+        if (std.mem.eql(u8, e.kind, "reflector")) ref_id = e.id;
+        if (std.mem.eql(u8, e.kind, "target")) tgt_id = e.id;
+    }
+    try testing.expect(bh_id != 0 and ref_id != 0 and tgt_id != 0);
+
+    const bh_s0 = host.editor.camera.worldToScreen(host.editor.level.findEntity(bh_id).?.pos, vp, host.editor.level.bounds);
+    const bh_s1 = host.editor.camera.worldToScreen(host.editor.level.findEntity(bh_id).?.pos.add(.{ .x = 0, .y = 90 }), vp, host.editor.level.bounds);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = bh_s0.x, .y = bh_s0.y }, .left_down = true, .left_pressed = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = bh_s1.x, .y = bh_s1.y }, .left_down = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = bh_s1.x, .y = bh_s1.y }, .left_released = true }, vp, false, types.FIXED_DT);
+    try testing.expect(host.pinned_sim.final_pos.dist(orig_arc_end) > 5.0);
+
+    // 3. Edit Reflector endpoint handle (rotates & resizes reflector)
+    host.editor.selectEntity(ref_id);
+    const ref_before = host.editor.level.findEntity(ref_id).?.*;
+    const ref_handles = zlevel.core.handles.computeHandles(&ref_before, 0.0);
+    var end_world: zlevel.format.Vec2 = .{};
+    for (ref_handles.slice()) |h| {
+        if (h.kind == .segment_end) end_world = h.world_pos;
+    }
+    const ref_s0 = host.editor.camera.worldToScreen(end_world, vp, host.editor.level.bounds);
+    const ref_s1 = host.editor.camera.worldToScreen(end_world.add(.{ .x = 30, .y = -25 }), vp, host.editor.level.bounds);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = ref_s0.x, .y = ref_s0.y }, .left_down = true, .left_pressed = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = ref_s1.x, .y = ref_s1.y }, .left_down = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = ref_s1.x, .y = ref_s1.y }, .left_released = true }, vp, false, types.FIXED_DT);
+    try testing.expect(@abs(host.editor.level.findEntity(ref_id).?.rot - ref_before.rot) > 0.01);
+
+    // 4. Scrub to t > 0 and drag orbiting Target -> anchor shifts cleanly
+    host.editor.setPreviewTime(1.2);
+    try host.syncPreview();
+    const tgt_anchor_before = host.editor.level.findEntity(tgt_id).?.pos;
+    const tgt_eval_before = host.editor.level.findEntity(tgt_id).?.evalPos(1.2);
+    const tgt_s0 = host.editor.camera.worldToScreen(tgt_eval_before, vp, host.editor.level.bounds);
+    const tgt_s1 = host.editor.camera.worldToScreen(tgt_eval_before.add(.{ .x = -25, .y = 15 }), vp, host.editor.level.bounds);
+    host.editor.selectEntity(tgt_id);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = tgt_s0.x, .y = tgt_s0.y }, .left_down = true, .left_pressed = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = tgt_s1.x, .y = tgt_s1.y }, .left_down = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = tgt_s1.x, .y = tgt_s1.y }, .left_released = true }, vp, false, types.FIXED_DT);
+    try testing.expect(host.editor.level.findEntity(tgt_id).?.pos.approxEql(tgt_anchor_before.add(.{ .x = -25, .y = 15 }), 1.5));
+
+    // Render full pipeline in Edit mode using `host.buildRenderOverlay()`
+    const overlay = host.buildRenderOverlay().?;
+    try game_render.renderGameFrame(&pipe, &nb, .{
+        .surface_width = 1280,
+        .surface_height = 800,
+        .playfield_box_physical = ui.playfieldBoxPhysical(),
+        .snapshot = host.activeSnapshot(),
+        .clay_commands = ui.renderCommands(),
+        .fonts = &font_set,
+        .vfx = &vfx_state,
+        .editor_overlay = &overlay,
+    });
+    try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
+    try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+
+    // 5. Toggle Playtest, fire shot, exit back to Edit
+    try host.togglePlaytest();
+    try testing.expectEqual(SubMode.playtest, host.submode);
+    try testing.expect(host.buildRenderOverlay() == null);
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{}, false, types.FIXED_DT);
+    try testing.expectEqual(@as(u32, 1), host.preview_game.runState().strokes_this_hole);
+    try host.togglePlaytest();
+    try testing.expectEqual(SubMode.edit, host.submode);
+
+    // 6. Save to `.level.json` and reload -> exact round-trip fidelity!
+    const tmp_path = "/tmp/gravity_sniper_e2e_editor_smoke.level.json";
+    defer std.Io.Dir.deleteFileAbsolute(testing.io, tmp_path) catch {};
+
+    var expected_copy = try host.editor.level.clone(alloc);
+    defer expected_copy.deinit(alloc);
+
+    try content_storage.saveLevelJson(testing.io, alloc, tmp_path, &host.editor.level);
+    host.editor.markSaved();
+    try testing.expect(!host.editor.isDirty());
+
+    var reloaded = try content_storage.loadLevelJson(testing.io, alloc, tmp_path);
+    defer reloaded.deinit(alloc);
+    try host.applyLoadedLevel(&reloaded, tmp_path, null);
+    try testing.expect(host.editor.level.eql(&expected_copy));
+    try testing.expectEqualStrings(tmp_path, host.active_file_path.?);
+    try testing.expect(!host.editor.isDirty());
 }

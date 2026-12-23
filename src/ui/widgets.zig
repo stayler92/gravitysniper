@@ -4,13 +4,14 @@
 //! Focusable widgets register with `UiShell.interact` and draw a focus ring when focused.
 const std = @import("std");
 const clay = @import("clay");
-const gravity_sniper = @import("gravity_sniper");
+const contract = @import("contract.zig");
 const theme = @import("theme.zig");
 const shell = @import("shell.zig");
 
 const UiShell = shell.UiShell;
-const FocusOpts = shell.FocusOpts;
-const Interaction = shell.Interaction;
+const FocusOpts = contract.FocusOpts;
+pub const FloatingWindowState = contract.FloatingWindowState;
+const Interaction = contract.Interaction;
 const colors = theme.colors;
 const space = theme.space;
 const radius = theme.radius;
@@ -22,79 +23,136 @@ pub const ButtonVariant = enum {
     ghost,
 };
 
+pub const StyledButtonOpts = struct {
+    width: f32,
+    height: f32,
+    variant: ButtonVariant = .secondary,
+    focus: FocusOpts = .{},
+    enabled: bool = true,
+    active: bool = false,
+    muted_when_inactive: bool = false,
+    corner_radius: f32 = radius.md,
+};
+
 const ButtonStyle = struct {
     bg: clay.Color,
     border: clay.Color,
     border_w: u16,
+    text: clay.TextElementConfig,
 };
 
-fn buttonStyle(variant: ButtonVariant, it: Interaction, opts: FocusOpts) ButtonStyle {
+fn resolveButtonStyle(
+    variant: ButtonVariant,
+    it: Interaction,
+    focus: FocusOpts,
+    enabled: bool,
+    active: bool,
+    muted_when_inactive: bool,
+) ButtonStyle {
+    if (!enabled) {
+        return .{
+            .bg = colors.bar_bg,
+            .border = colors.border_subtle,
+            .border_w = 1,
+            .text = theme.coloredText(theme.font.body, colors.text_muted),
+        };
+    }
+
     // Focusable widgets highlight on focus only (mouse hover moves focus), so there is
     // never more than one highlighted item. Non-focusable widgets highlight on hover.
-    const lit = if (opts.focusable) it.focused else it.hovered;
+    const lit = if (focus.focusable) it.focused else it.hovered;
+    const eff_variant: ButtonVariant = if (active and variant == .secondary) .primary else variant;
 
-    const bg = switch (variant) {
+    const bg = switch (eff_variant) {
         .primary => if (lit) colors.primary_hover else colors.primary,
         .secondary => if (lit) colors.surface_hover else colors.surface,
         .danger => if (lit) colors.danger_hover else colors.danger,
         .ghost => if (lit) colors.surface else colors.transparent,
     };
+    const text_cfg = if (muted_when_inactive and !active)
+        theme.coloredText(theme.font.body, colors.text_muted)
+    else
+        theme.labelText();
+
     if (it.focused) {
-        return .{ .bg = bg, .border = colors.focus_ring, .border_w = 2 };
+        return .{ .bg = bg, .border = colors.focus_ring, .border_w = 2, .text = text_cfg };
     }
-    const border = switch (variant) {
+    const border = switch (eff_variant) {
         .primary => colors.border_accent,
         .danger => colors.accent_coral,
         else => if (lit) colors.border_accent else colors.border_subtle,
     };
-    return .{ .bg = bg, .border = border, .border_w = 1 };
+    return .{ .bg = bg, .border = border, .border_w = 1, .text = text_cfg };
+}
+
+fn buttonImpl(
+    ui: *UiShell,
+    elem_id: clay.ElementId,
+    label: []const u8,
+    sizing: clay.Sizing,
+    padding: clay.Padding,
+    corner_radius: f32,
+    variant: ButtonVariant,
+    focus: FocusOpts,
+    enabled: bool,
+    active: bool,
+    muted_when_inactive: bool,
+) bool {
+    const eff_focus: FocusOpts = if (enabled) focus else .{ .focusable = false };
+    const it = ui.interact(elem_id, eff_focus);
+    const style = resolveButtonStyle(variant, it, eff_focus, enabled, active, muted_when_inactive);
+
+    clay.open(elem_id, .{
+        .layout = .{
+            .sizing = sizing,
+            .padding = padding,
+            .child_alignment = .{ .x = .center, .y = .center },
+        },
+        .background_color = style.bg,
+        .corner_radius = clay.CornerRadius.all(corner_radius),
+        .border = .{ .color = style.border, .width = clay.BorderWidth.outside(style.border_w) },
+    });
+    defer clay.close();
+
+    clay.text(label, style.text);
+    return enabled and it.activated;
 }
 
 /// Fit-width button. Returns `true` when clicked or activated with Enter while focused.
 pub fn button(ui: *UiShell, comptime id_label: []const u8, label: []const u8, variant: ButtonVariant, opts: FocusOpts) bool {
-    const elem_id = clay.ElementId.initStatic(id_label);
-    const it = ui.interact(elem_id, opts);
-    const style = buttonStyle(variant, it, opts);
-
-    clay.open(elem_id, .{
-        .layout = .{
-            .sizing = .{ .width = clay.SizingAxis.fit(.{}), .height = clay.SizingAxis.fit(.{}) },
-            .padding = clay.Padding.axes(16, 9),
-            .child_alignment = .{ .x = .center, .y = .center },
-        },
-        .background_color = style.bg,
-        .corner_radius = clay.CornerRadius.all(radius.md),
-        .border = .{ .color = style.border, .width = clay.BorderWidth.outside(style.border_w) },
-    });
-    defer clay.close();
-
-    clay.text(label, theme.labelText());
-    return it.activated;
+    return buttonImpl(
+        ui,
+        clay.ElementId.initStatic(id_label),
+        label,
+        .{ .width = clay.SizingAxis.fit(.{}), .height = clay.SizingAxis.fit(.{}) },
+        clay.Padding.axes(16, 9),
+        radius.md,
+        variant,
+        opts,
+        true,
+        false,
+        false,
+    );
 }
 
 /// Full-width menu button for modal cards (Pause, Title, Summary).
 pub fn fullButton(ui: *UiShell, comptime id_label: []const u8, label: []const u8, variant: ButtonVariant, opts: FocusOpts) bool {
-    const elem_id = clay.ElementId.initStatic(id_label);
-    const it = ui.interact(elem_id, opts);
-    const style = buttonStyle(variant, it, opts);
-
-    clay.open(elem_id, .{
-        .layout = .{
-            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(40) },
-            .padding = clay.Padding.axes(16, 8),
-            .child_alignment = .{ .x = .center, .y = .center },
-        },
-        .background_color = style.bg,
-        .corner_radius = clay.CornerRadius.all(radius.md),
-        .border = .{ .color = style.border, .width = clay.BorderWidth.outside(style.border_w) },
-    });
-    defer clay.close();
-
-    clay.text(label, theme.labelText());
-    return it.activated;
+    return buttonImpl(
+        ui,
+        clay.ElementId.initStatic(id_label),
+        label,
+        .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(40) },
+        clay.Padding.axes(16, 8),
+        radius.md,
+        variant,
+        opts,
+        true,
+        false,
+        false,
+    );
 }
 
-/// Fixed-size button for modal footers and toolbars sharing the canonical `buttonStyle`.
+/// Fixed-size button for modal footers and toolbars sharing the canonical button styling.
 pub fn sizedButton(
     ui: *UiShell,
     comptime id_label: []const u8,
@@ -104,23 +162,42 @@ pub fn sizedButton(
     variant: ButtonVariant,
     opts: FocusOpts,
 ) bool {
-    const elem_id = clay.ElementId.initStatic(id_label);
-    const it = ui.interact(elem_id, opts);
-    const style = buttonStyle(variant, it, opts);
+    return styledButton(ui, id_label, label, .{
+        .width = width,
+        .height = height,
+        .variant = variant,
+        .focus = opts,
+    });
+}
 
-    clay.open(elem_id, .{
-        .layout = .{
-            .sizing = clay.Sizing.fixed(width, height),
-            .child_alignment = .{ .x = .center, .y = .center },
-        },
-        .background_color = style.bg,
-        .corner_radius = clay.CornerRadius.all(radius.md),
-        .border = .{ .color = style.border, .width = clay.BorderWidth.outside(style.border_w) },
+/// Fixed-size button supporting disabled, active/toggled, and muted-inactive states.
+pub fn styledButton(
+    ui: *UiShell,
+    comptime id_label: []const u8,
+    label: []const u8,
+    opts: StyledButtonOpts,
+) bool {
+    return buttonImpl(
+        ui,
+        clay.ElementId.initStatic(id_label),
+        label,
+        clay.Sizing.fixed(opts.width, opts.height),
+        .{},
+        opts.corner_radius,
+        opts.variant,
+        opts.focus,
+        opts.enabled,
+        opts.active,
+        opts.muted_when_inactive,
+    );
+}
+
+/// Flexible horizontal spacer pushing subsequent row siblings to the right edge.
+pub fn spacer() void {
+    clay.openAuto(.{
+        .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(1) } },
     });
     defer clay.close();
-
-    clay.text(label, theme.labelText());
-    return it.activated;
 }
 
 /// Opens a focusable picker row containing `segmentedOption` pills. While focused,
@@ -169,13 +246,35 @@ pub fn stepEnum(comptime T: type, value: T, delta: i32) T {
 
 /// Selectable segmented pill used inside pickers. Clickable; not individually focusable.
 pub fn segmentedOption(ui: *UiShell, comptime id_label: []const u8, label: []const u8, selected: bool) bool {
-    const elem_id = clay.ElementId.initStatic(id_label);
+    return segmentedOptionById(ui, clay.ElementId.initStatic(id_label), label, selected, false);
+}
+
+/// Indexed selectable segmented pill for dynamic tab/option lists inside pickers.
+pub fn segmentedOptionIndexed(
+    ui: *UiShell,
+    comptime id_label: []const u8,
+    index: u32,
+    label: []const u8,
+    selected: bool,
+) bool {
+    return segmentedOptionById(ui, clay.ElementId.initIndex(id_label, index), label, selected, true);
+}
+
+fn segmentedOptionById(
+    ui: *UiShell,
+    elem_id: clay.ElementId,
+    label: []const u8,
+    selected: bool,
+    compact: bool,
+) bool {
     const it = ui.interact(elem_id, .{ .focusable = false });
 
     const bg = if (selected)
         colors.primary
     else if (it.hovered)
         colors.surface_hover
+    else if (compact)
+        colors.transparent
     else
         colors.surface;
 
@@ -183,29 +282,103 @@ pub fn segmentedOption(ui: *UiShell, comptime id_label: []const u8, label: []con
 
     clay.open(elem_id, .{
         .layout = .{
-            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(36) },
-            .padding = clay.Padding.axes(12, 6),
+            .sizing = .{
+                .width = clay.SizingAxis.grow(.{}),
+                .height = if (compact) clay.SizingAxis.fit(.{}) else clay.SizingAxis.fixed(36),
+            },
+            .padding = if (compact) clay.Padding.axes(4, 6) else clay.Padding.axes(12, 6),
             .child_alignment = .{ .x = .center, .y = .center },
         },
         .background_color = bg,
         .corner_radius = clay.CornerRadius.all(radius.sm),
-        .border = .{ .color = border_col, .width = clay.BorderWidth.outside(if (selected) 2 else 1) },
+        .border = if (compact) .{} else .{
+            .color = border_col,
+            .width = clay.BorderWidth.outside(if (selected) 2 else 1),
+        },
     });
     defer clay.close();
 
-    clay.text(label, if (selected) theme.labelText() else theme.coloredText(theme.font.body, colors.text_muted));
+    clay.text(
+        label,
+        if (compact)
+            theme.coloredText(theme.font.small, colors.text_primary)
+        else if (selected)
+            theme.labelText()
+        else
+            theme.coloredText(theme.font.body, colors.text_muted),
+    );
     return it.activated;
 }
 
-/// Shared chapter/course pack selector bar used on Title, Practice Select, and Leaderboards.
-/// Emits `.step_pack` via Left/Right keyboard picker navigation or `<` / `>` arrow buttons.
-pub fn packPicker(
+/// Focusable horizontal stepper row with Left/Right keyboard stepping and clickable `-` / `+` buttons.
+pub fn stepperRow(
+    ui: *UiShell,
+    comptime picker_id: []const u8,
+    comptime prev_id: []const u8,
+    comptime next_id: []const u8,
+    value_label: []const u8,
+    can_prev: bool,
+    can_next: bool,
+) i32 {
+    const it = openPicker(ui, picker_id);
+    defer closePicker(it);
+
+    var delta: i32 = it.delta;
+
+    if (styledButton(ui, prev_id, "-", .{
+        .width = 38,
+        .height = 34,
+        .variant = .secondary,
+        .focus = .{ .focusable = false },
+        .enabled = can_prev,
+        .corner_radius = radius.sm,
+    })) {
+        delta -= 1;
+    }
+
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(34) },
+                .child_alignment = .{ .x = .center, .y = .center },
+            },
+            .background_color = colors.surface,
+            .corner_radius = clay.CornerRadius.all(radius.sm),
+            .border = .{
+                .color = if (it.focused) colors.border_accent else colors.border_subtle,
+                .width = clay.BorderWidth.outside(1),
+            },
+        });
+        defer clay.close();
+
+        clay.text(value_label, theme.labelText());
+    }
+
+    if (styledButton(ui, next_id, "+", .{
+        .width = 38,
+        .height = 34,
+        .variant = .secondary,
+        .focus = .{ .focusable = false },
+        .enabled = can_next,
+        .corner_radius = radius.sm,
+    })) {
+        delta += 1;
+    }
+
+    return delta;
+}
+
+/// Generic cycling selector bar displaying a title + optional subtitle with `<` / `>` buttons
+/// and Left/Right keyboard picker stepping. Returns the requested step delta (`-1`, `0`, `+1`).
+pub fn cyclePicker(
     ui: *UiShell,
     comptime id_label: []const u8,
-    packs: []const gravity_sniper.CoursePack,
-    selected_index: usize,
-) void {
-    if (packs.len == 0) {
+    title: ?[]const u8,
+    subtitle: ?[]const u8,
+    empty_message: []const u8,
+    can_cycle: bool,
+) i32 {
+    const title_txt = title orelse {
         clay.openAuto(.{
             .layout = .{
                 .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
@@ -217,19 +390,11 @@ pub fn packPicker(
             .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
         });
         defer clay.close();
-        clay.textStatic("No level packs found in levels/ — create one in the Level Editor.", theme.coloredText(theme.font.small, colors.accent_coral));
-        return;
-    }
+        clay.text(empty_message, theme.coloredText(theme.font.small, colors.accent_coral));
+        return 0;
+    };
 
-    const idx = @min(selected_index, packs.len - 1);
-    const pack = &packs[idx];
-    const summary_txt = ui.fmt("{s}  ({d} Holes, Par {d})", .{
-        pack.nameSlice(),
-        pack.holeCount(),
-        pack.totalPar(),
-    });
-
-    if (packs.len == 1) {
+    if (!can_cycle) {
         clay.openAuto(.{
             .layout = .{
                 .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
@@ -241,19 +406,16 @@ pub fn packPicker(
             .border = .{ .color = colors.border_accent, .width = clay.BorderWidth.outside(1) },
         });
         defer clay.close();
-        clay.text(summary_txt, theme.strongText(theme.font.body, colors.accent_cyan));
-        return;
+        clay.text(title_txt, theme.strongText(theme.font.body, colors.accent_cyan));
+        return 0;
     }
 
     const picker = openPicker(ui, id_label);
     defer closePicker(picker);
 
-    if (picker.delta != 0) {
-        ui.emit(.{ .step_pack = picker.delta });
-    }
-
+    var delta: i32 = picker.delta;
     if (button(ui, id_label ++ "_prev", "<", .secondary, .{ .focusable = false })) {
-        ui.emit(.{ .step_pack = -1 });
+        delta -= 1;
     }
 
     {
@@ -266,16 +428,17 @@ pub fn packPicker(
             },
         });
         defer clay.close();
-        clay.text(summary_txt, theme.strongText(theme.font.body, colors.accent_cyan));
-        clay.text(
-            ui.fmt("Pack {d}/{d}", .{ idx + 1, packs.len }),
-            theme.coloredText(theme.font.small, colors.text_muted),
-        );
+        clay.text(title_txt, theme.strongText(theme.font.body, colors.accent_cyan));
+        if (subtitle) |sub| {
+            clay.text(sub, theme.coloredText(theme.font.small, colors.text_muted));
+        }
     }
 
     if (button(ui, id_label ++ "_next", ">", .secondary, .{ .focusable = false })) {
-        ui.emit(.{ .step_pack = 1 });
+        delta += 1;
     }
+
+    return delta;
 }
 
 /// Compact HUD metric pill with muted caption and colored value.
@@ -295,113 +458,6 @@ pub fn statBadge(label: []const u8, value: []const u8, value_color: clay.Color) 
 
     clay.text(label, theme.strongText(theme.font.small, colors.text_muted));
     clay.text(value, theme.strongText(theme.font.body, value_color));
-}
-
-/// Labeled horizontal progress bar used for pre-set shot launch power.
-pub fn powerBar(ui: *UiShell, ratio: f32) void {
-    const clamped = std.math.clamp(ratio, 0.0, 1.0);
-    const pct: u32 = @intFromFloat(@round(clamped * 100.0));
-    const track_w: f32 = 110.0;
-    const fill_w: f32 = @max(@as(f32, 2.0), track_w * clamped);
-
-    clay.openAuto(.{
-        .layout = .{
-            .sizing = .{ .width = clay.SizingAxis.fit(.{}), .height = clay.SizingAxis.fit(.{}) },
-            .padding = clay.Padding.axes(10, 5),
-            .child_gap = 8,
-            .child_alignment = .{ .x = .left, .y = .center },
-        },
-        .background_color = colors.surface,
-        .corner_radius = clay.CornerRadius.all(radius.sm),
-        .border = .{
-            .color = colors.border_subtle,
-            .width = clay.BorderWidth.outside(1),
-        },
-    });
-    defer clay.close();
-
-    clay.textStatic("PWR", theme.strongText(theme.font.small, colors.text_muted));
-
-    // Bar track
-    {
-        clay.openAuto(.{
-            .layout = .{
-                .sizing = clay.Sizing.fixed(track_w, 12),
-                .child_alignment = .{ .x = .left, .y = .center },
-            },
-            .background_color = colors.perf_graph_bg,
-            .corner_radius = clay.CornerRadius.all(radius.sm),
-            .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
-        });
-        defer clay.close();
-
-        clay.openAuto(.{
-            .layout = .{ .sizing = clay.Sizing.fixed(fill_w, 10) },
-            .background_color = colors.accent_gold,
-            .corner_radius = clay.CornerRadius.all(radius.sm),
-        });
-        defer clay.close();
-    }
-
-    clay.text(ui.fmt("{d}%", .{pct}), theme.strongText(theme.font.small, colors.accent_gold));
-}
-
-/// Interactive two-column row for the Controls screen. Returns `true` when clicked or
-/// activated with Enter to start key capture.
-pub fn keybindRow(
-    ui: *UiShell,
-    index: u32,
-    action_label: []const u8,
-    key_label: []const u8,
-    is_capturing: bool,
-) bool {
-    const elem_id = clay.ElementId.initIndex("keybind_row", index);
-    const it = ui.interact(elem_id, .{});
-
-    const bg = if (is_capturing)
-        colors.primary
-    else if (it.focused)
-        colors.surface_hover
-    else
-        colors.surface;
-
-    const border_col = if (is_capturing)
-        colors.accent_gold
-    else if (it.focused)
-        colors.focus_ring
-    else
-        colors.border_subtle;
-
-    clay.open(elem_id, .{
-        .layout = .{
-            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(36) },
-            .padding = clay.Padding.axes(14, 6),
-            .child_alignment = .{ .x = .left, .y = .center },
-        },
-        .background_color = bg,
-        .corner_radius = clay.CornerRadius.all(radius.sm),
-        .border = .{
-            .color = border_col,
-            .width = clay.BorderWidth.outside(if (it.focused or is_capturing) 2 else 1),
-        },
-    });
-    defer clay.close();
-
-    clay.text(action_label, theme.bodyText());
-
-    // Flex spacer pushing the key badge to the right edge.
-    {
-        clay.openAuto(.{ .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(1) } } });
-        defer clay.close();
-    }
-
-    if (is_capturing) {
-        clay.textStatic("Press key...", theme.strongText(theme.font.body, colors.accent_gold));
-    } else {
-        clay.text(key_label, theme.strongText(theme.font.body, colors.accent_cyan));
-    }
-
-    return it.activated;
 }
 
 /// Key-cap badge followed by a muted action label, used in hint bars.
@@ -585,15 +641,6 @@ fn sliderById(
 
     return .{ .value = out_val, .changed = changed, .dragging = dragging };
 }
-
-/// Position and drag offset state for a draggable floating tool window.
-pub const FloatingWindowState = struct {
-    initialized_pos: bool = false,
-    x: f32 = 0.0,
-    y: f32 = 66.0,
-    drag_offset_x: f32 = 0.0,
-    drag_offset_y: f32 = 0.0,
-};
 
 pub const FloatingWindowOpts = struct {
     window_id: clay.ElementId,

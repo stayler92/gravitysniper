@@ -473,8 +473,10 @@ pub const RaylibAudioBackend = struct {
         }
     }
 
-    pub fn isStreamPlaying(self: *const RaylibAudioBackend, handle: BackendStreamHandle) bool {
+    pub fn isStreamPlaying(self: *RaylibAudioBackend, handle: BackendStreamHandle) bool {
         if (!self.device_ready or handle == .invalid) return false;
+        self.stream_mutex.lockUncancelable(self.io);
+        defer self.stream_mutex.unlock(self.io);
         const entry = self.streams.get(handle) orelse return false;
         return switch (entry.kind) {
             .music => |music| rl.IsMusicStreamPlaying(music),

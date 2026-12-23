@@ -57,7 +57,25 @@ pub fn build(ui: *UiShell, view: UiView) void {
         }
     }
 
-    widgets.packPicker(ui, "lb_pack_picker", view.packs, view.selected_pack_index);
+    {
+        const title_txt: ?[]const u8 = if (active_pack) |p|
+            ui.fmt("{s}  ({d} Holes, Par {d})", .{ p.nameSlice(), p.holeCount(), p.totalPar() })
+        else
+            null;
+        const sub_txt: ?[]const u8 = if (view.packs.len > 1)
+            ui.fmt("Pack {d}/{d}", .{ @min(view.selected_pack_index, view.packs.len - 1) + 1, view.packs.len })
+        else
+            null;
+        const delta = widgets.cyclePicker(
+            ui,
+            "lb_pack_picker",
+            title_txt,
+            sub_txt,
+            "No level packs found in levels/ — create one in the Level Editor.",
+            view.packs.len > 1,
+        );
+        if (delta != 0) ui.emit(.{ .step_pack = delta });
+    }
 
     // Board selector picker (Left/Right steps across Course + Holes 1..N)
     if (hole_count > 0) {
@@ -76,21 +94,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
         }
         var h: u32 = 1;
         while (h <= hole_count) : (h += 1) {
-            const opt_id = clay.ElementId.initIndex("lb_tab_hole", h);
-            const selected = (tab == h);
-            const hov = !ui.isPointerOccluded() and clay.pointerOver(opt_id);
-            clay.open(opt_id, .{
-                .layout = .{
-                    .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
-                    .padding = clay.Padding.axes(4, 6),
-                    .child_alignment = .{ .x = .center, .y = .center },
-                },
-                .background_color = if (selected) colors.primary else if (hov) colors.surface_hover else colors.transparent,
-                .corner_radius = clay.CornerRadius.all(theme.radius.sm),
-            });
-            defer clay.close();
-            clay.text(ui.fmt("{d}", .{h}), theme.coloredText(theme.font.small, colors.text_primary));
-            if (ui.wasClicked(opt_id)) {
+            if (widgets.segmentedOptionIndexed(ui, "lb_tab_hole", h, ui.fmt("{d}", .{h}), tab == h)) {
                 ui.emit(.{ .select_leaderboard_tab = h });
             }
         }
@@ -148,10 +152,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
 
                 clay.text(ui.fmt("#{d}", .{idx + 1}), theme.coloredText(theme.font.small, if (idx == 0) colors.accent_gold else colors.text_muted));
                 clay.text(ui.fmt("{s}", .{entry.name.slice()}), theme.bodyText());
-                {
-                    clay.openAuto(.{ .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(1) } } });
-                    defer clay.close();
-                }
+                widgets.spacer();
                 clay.text(ui.fmt("{d} strokes", .{entry.strokes}), theme.bodyText());
                 clay.text(ui.fmt("({s})", .{delta_txt}), theme.coloredText(theme.font.body, delta_col));
             }

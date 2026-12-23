@@ -42,19 +42,15 @@ pub fn packSortKey(
         tex_bits;
 }
 
-const DrawItem = struct {
-    sort_key: u64,
-    seq: u32,
-    first_index: u32,
-    index_count: u32,
+const MaterialState = struct {
     texture: TextureHandle,
-    shader: ?ShaderHandle,
-    uniform_start: u32,
-    uniform_len: u16,
-    blend: BlendMode,
-    scissor: ?Rect,
+    shader: ?ShaderHandle = null,
+    uniform_start: u32 = 0,
+    uniform_len: u16 = 0,
+    blend: BlendMode = .alpha,
+    scissor: ?Rect = null,
 
-    fn sameMaterialState(a: DrawItem, b: DrawItem) bool {
+    fn eql(a: MaterialState, b: MaterialState) bool {
         return a.blend == b.blend and
             a.shader == b.shader and
             a.uniform_start == b.uniform_start and
@@ -62,6 +58,73 @@ const DrawItem = struct {
             a.texture == b.texture and
             optRectEql(a.scissor, b.scissor);
     }
+};
+
+const PassStateTracker = struct {
+    blend: BlendMode = .alpha,
+    shader: ?ShaderHandle = null,
+    uniform_start: u32 = 0,
+    uniform_len: u16 = 0,
+    scissor: ?Rect = null,
+
+    fn apply(self: *PassStateTracker, backend: anytype, mat: MaterialState, uniforms: []const UniformBinding) void {
+        if (mat.blend != self.blend) {
+            backend.setBlendMode(mat.blend);
+            self.blend = mat.blend;
+        }
+        if (mat.shader != self.shader or
+            mat.uniform_start != self.uniform_start or
+            mat.uniform_len != self.uniform_len)
+        {
+            const u_slice: []const UniformBinding = if (mat.shader != null and mat.uniform_len > 0)
+                uniforms[mat.uniform_start .. mat.uniform_start + mat.uniform_len]
+            else
+                &.{};
+            backend.setShader(mat.shader, u_slice);
+            self.shader = mat.shader;
+            self.uniform_start = mat.uniform_start;
+            self.uniform_len = mat.uniform_len;
+        }
+        if (!optRectEql(mat.scissor, self.scissor)) {
+            backend.setScissor(mat.scissor);
+            self.scissor = mat.scissor;
+        }
+    }
+
+    fn restoreDefaults(self: *const PassStateTracker, backend: anytype) void {
+        if (self.scissor != null) backend.setScissor(null);
+        if (self.shader != null) backend.setShader(null, &.{});
+        if (self.blend != .alpha) backend.setBlendMode(.alpha);
+    }
+};
+
+fn appendShaderUniforms(
+    allocator: std.mem.Allocator,
+    uniforms: *std.ArrayListUnmanaged(UniformBinding),
+    shader_out: *?ShaderHandle,
+    uniform_start_out: *u32,
+    uniform_len_out: *u16,
+    shader: ?ShaderHandle,
+    bindings: []const UniformBinding,
+) !void {
+    shader_out.* = shader;
+    if (shader != null and bindings.len > 0) {
+        const start: u32 = @intCast(uniforms.items.len);
+        try uniforms.appendSlice(allocator, bindings);
+        uniform_start_out.* = start;
+        uniform_len_out.* = @intCast(bindings.len);
+    } else {
+        uniform_start_out.* = 0;
+        uniform_len_out.* = 0;
+    }
+}
+
+const DrawItem = struct {
+    sort_key: u64,
+    seq: u32,
+    first_index: u32,
+    index_count: u32,
+    material: MaterialState,
 };
 
 /// World-space / general 2D batcher that sorts draw items by
@@ -142,16 +205,15 @@ pub const SortedBatch = struct {
     }
 
     pub fn setShader(self: *SortedBatch, shader: ?ShaderHandle, bindings: []const UniformBinding) !void {
-        self.shader = shader;
-        if (shader != null and bindings.len > 0) {
-            const start: u32 = @intCast(self.uniforms.items.len);
-            try self.uniforms.appendSlice(self.allocator, bindings);
-            self.uniform_start = start;
-            self.uniform_len = @intCast(bindings.len);
-        } else {
-            self.uniform_start = 0;
-            self.uniform_len = 0;
-        }
+        try appendShaderUniforms(
+            self.allocator,
+            &self.uniforms,
+            &self.shader,
+            &self.uniform_start,
+            &self.uniform_len,
+            shader,
+            bindings,
+        );
     }
 
     fn recordItem(self: *SortedBatch, layer: u16, texture: TextureHandle, start_idx: usize) !void {
@@ -160,16 +222,19 @@ pub const SortedBatch = struct {
 
         // Fast-path coalesce with the immediately previous item if identical sort key & material.
         const key = packSortKey(layer, self.sub_order, self.blend, self.shader, texture);
+        const mat: MaterialState = .{
+            .texture = texture,
+            .shader = self.shader,
+            .uniform_start = self.uniform_start,
+            .uniform_len = self.uniform_len,
+            .blend = self.blend,
+            .scissor = self.scissor,
+        };
         if (self.items.items.len > 0) {
             const last = &self.items.items[self.items.items.len - 1];
             if (last.sort_key == key and
                 last.first_index + last.index_count == @as(u32, @intCast(start_idx)) and
-                last.texture == texture and
-                last.shader == self.shader and
-                last.uniform_start == self.uniform_start and
-                last.uniform_len == self.uniform_len and
-                last.blend == self.blend and
-                optRectEql(last.scissor, self.scissor))
+                last.material.eql(mat))
             {
                 last.index_count += @intCast(added);
                 return;
@@ -181,12 +246,7 @@ pub const SortedBatch = struct {
             .seq = self.next_seq,
             .first_index = @intCast(start_idx),
             .index_count = @intCast(added),
-            .texture = texture,
-            .shader = self.shader,
-            .uniform_start = self.uniform_start,
-            .uniform_len = self.uniform_len,
-            .blend = self.blend,
-            .scissor = self.scissor,
+            .material = mat,
         });
         self.next_seq += 1;
     }
@@ -322,11 +382,7 @@ pub const SortedBatch = struct {
         self.sorted_indices.clearRetainingCapacity();
         try self.sorted_indices.ensureTotalCapacity(self.allocator, self.raw_indices.items.len);
 
-        var active_blend: BlendMode = .alpha;
-        var active_shader: ?ShaderHandle = null;
-        var active_uniform_start: u32 = 0;
-        var active_uniform_len: u16 = 0;
-        var active_scissor: ?Rect = null;
+        var tracker: PassStateTracker = .{};
 
         var i: usize = 0;
         while (i < self.items.items.len) {
@@ -334,57 +390,29 @@ pub const SortedBatch = struct {
             const run_start = self.sorted_indices.items.len;
 
             var j = i;
-            while (j < self.items.items.len and first.sameMaterialState(self.items.items[j])) : (j += 1) {
+            while (j < self.items.items.len and first.material.eql(self.items.items[j].material)) : (j += 1) {
                 const it = self.items.items[j];
                 const src = self.raw_indices.items[it.first_index .. it.first_index + it.index_count];
                 self.sorted_indices.appendSliceAssumeCapacity(src);
             }
 
-            if (first.blend != active_blend) {
-                backend.setBlendMode(first.blend);
-                active_blend = first.blend;
-            }
-            if (first.shader != active_shader or
-                first.uniform_start != active_uniform_start or
-                first.uniform_len != active_uniform_len)
-            {
-                const u_slice: []const UniformBinding = if (first.shader != null and first.uniform_len > 0)
-                    self.uniforms.items[first.uniform_start .. first.uniform_start + first.uniform_len]
-                else
-                    &.{};
-                backend.setShader(first.shader, u_slice);
-                active_shader = first.shader;
-                active_uniform_start = first.uniform_start;
-                active_uniform_len = first.uniform_len;
-            }
-            if (!optRectEql(first.scissor, active_scissor)) {
-                backend.setScissor(first.scissor);
-                active_scissor = first.scissor;
-            }
+            tracker.apply(backend, first.material, self.uniforms.items);
 
             const run_slice = self.sorted_indices.items[run_start..];
             if (run_slice.len > 0) {
-                backend.submitMesh(self.verts.items, run_slice, first.texture);
+                backend.submitMesh(self.verts.items, run_slice, first.material.texture);
             }
             i = j;
         }
 
-        // Restore clean default pass state.
-        if (active_scissor != null) backend.setScissor(null);
-        if (active_shader != null) backend.setShader(null, &.{});
-        if (active_blend != .alpha) backend.setBlendMode(.alpha);
+        tracker.restoreDefaults(backend);
     }
 };
 
 const OrderedRun = struct {
     first_index: u32,
     index_count: u32,
-    texture: TextureHandle,
-    shader: ?ShaderHandle,
-    uniform_start: u32,
-    uniform_len: u16,
-    blend: BlendMode,
-    scissor: ?Rect,
+    material: MaterialState,
 };
 
 /// Painter-ordered 2D batcher for UI and overlays.
@@ -449,16 +477,15 @@ pub const OrderedBatch = struct {
     }
 
     pub fn setShader(self: *OrderedBatch, shader: ?ShaderHandle, bindings: []const UniformBinding) !void {
-        self.shader = shader;
-        if (shader != null and bindings.len > 0) {
-            const start: u32 = @intCast(self.uniforms.items.len);
-            try self.uniforms.appendSlice(self.allocator, bindings);
-            self.uniform_start = start;
-            self.uniform_len = @intCast(bindings.len);
-        } else {
-            self.uniform_start = 0;
-            self.uniform_len = 0;
-        }
+        try appendShaderUniforms(
+            self.allocator,
+            &self.uniforms,
+            &self.shader,
+            &self.uniform_start,
+            &self.uniform_len,
+            shader,
+            bindings,
+        );
     }
 
     pub fn pushScissor(self: *OrderedBatch, rect: Rect) !void {
@@ -489,16 +516,17 @@ pub const OrderedBatch = struct {
         const added = self.indices.items.len - start_idx;
         if (added == 0) return;
 
-        const cur_scissor = self.currentScissor();
+        const mat: MaterialState = .{
+            .texture = texture,
+            .shader = self.shader,
+            .uniform_start = self.uniform_start,
+            .uniform_len = self.uniform_len,
+            .blend = self.blend,
+            .scissor = self.currentScissor(),
+        };
         if (self.runs.items.len > 0) {
             const last = &self.runs.items[self.runs.items.len - 1];
-            if (last.texture == texture and
-                last.blend == self.blend and
-                last.shader == self.shader and
-                last.uniform_start == self.uniform_start and
-                last.uniform_len == self.uniform_len and
-                optRectEql(last.scissor, cur_scissor))
-            {
+            if (last.material.eql(mat)) {
                 last.index_count += @intCast(added);
                 return;
             }
@@ -507,12 +535,7 @@ pub const OrderedBatch = struct {
         try self.runs.append(self.allocator, .{
             .first_index = @intCast(start_idx),
             .index_count = @intCast(added),
-            .texture = texture,
-            .shader = self.shader,
-            .uniform_start = self.uniform_start,
-            .uniform_len = self.uniform_len,
-            .blend = self.blend,
-            .scissor = cur_scissor,
+            .material = mat,
         });
     }
 
@@ -552,9 +575,35 @@ pub const OrderedBatch = struct {
         try self.recordRun(self.white_texture, start);
     }
 
+    pub fn drawLineGradient(
+        self: *OrderedBatch,
+        a: ScreenPos,
+        b: ScreenPos,
+        thickness: f32,
+        color_a: Color,
+        color_b: Color,
+    ) !void {
+        const start = self.indices.items.len;
+        try tess.pushLineGradient(self.allocator, &self.verts, &self.indices, a, b, thickness, color_a, color_b);
+        try self.recordRun(self.white_texture, start);
+    }
+
     pub fn drawCircle(self: *OrderedBatch, center: ScreenPos, radius: f32, color: Color, segments: u32) !void {
         const start = self.indices.items.len;
         try tess.pushCircle(self.allocator, &self.verts, &self.indices, center, radius, color, segments);
+        try self.recordRun(self.white_texture, start);
+    }
+
+    pub fn drawCircleOutline(
+        self: *OrderedBatch,
+        center: ScreenPos,
+        radius: f32,
+        thickness: f32,
+        color: Color,
+        segments: u32,
+    ) !void {
+        const start = self.indices.items.len;
+        try tess.pushCircleOutline(self.allocator, &self.verts, &self.indices, center, radius, thickness, color, segments);
         try self.recordRun(self.white_texture, start);
     }
 
@@ -606,43 +655,17 @@ pub const OrderedBatch = struct {
         std.debug.assert(self.scissor_stack.items.len == 0);
         if (self.runs.items.len == 0) return;
 
-        var active_blend: BlendMode = .alpha;
-        var active_shader: ?ShaderHandle = null;
-        var active_uniform_start: u32 = 0;
-        var active_uniform_len: u16 = 0;
-        var active_scissor: ?Rect = null;
+        var tracker: PassStateTracker = .{};
 
         for (self.runs.items) |run| {
-            if (run.blend != active_blend) {
-                backend.setBlendMode(run.blend);
-                active_blend = run.blend;
-            }
-            if (run.shader != active_shader or
-                run.uniform_start != active_uniform_start or
-                run.uniform_len != active_uniform_len)
-            {
-                const u_slice: []const UniformBinding = if (run.shader != null and run.uniform_len > 0)
-                    self.uniforms.items[run.uniform_start .. run.uniform_start + run.uniform_len]
-                else
-                    &.{};
-                backend.setShader(run.shader, u_slice);
-                active_shader = run.shader;
-                active_uniform_start = run.uniform_start;
-                active_uniform_len = run.uniform_len;
-            }
-            if (!optRectEql(run.scissor, active_scissor)) {
-                backend.setScissor(run.scissor);
-                active_scissor = run.scissor;
-            }
+            tracker.apply(backend, run.material, self.uniforms.items);
             const slice = self.indices.items[run.first_index .. run.first_index + run.index_count];
             if (slice.len > 0) {
-                backend.submitMesh(self.verts.items, slice, run.texture);
+                backend.submitMesh(self.verts.items, slice, run.material.texture);
             }
         }
 
-        if (active_scissor != null) backend.setScissor(null);
-        if (active_shader != null) backend.setShader(null, &.{});
-        if (active_blend != .alpha) backend.setBlendMode(.alpha);
+        tracker.restoreDefaults(backend);
     }
 };
 

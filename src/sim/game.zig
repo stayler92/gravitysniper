@@ -52,7 +52,6 @@ pub const Game = struct {
     pub const Snapshot = struct {
         world: WorldSnapshot = .empty,
         clock: ecs.FixedClock = ecs.FixedClock.init(types.FIXED_DT, 5),
-        phase_before_settings: types.RunPhase = .title,
         pack_id: types.PackId = .empty,
         pack_name: types.PackName = types.PackName.fromSlice("No Pack Loaded"),
         pack_chapter: u32 = 0,
@@ -73,42 +72,19 @@ pub const Game = struct {
             self.pack_holes.clearRetainingCapacity();
             try self.pack_holes.appendSlice(allocator, game.active_pack.holes);
             self.clock = game.clock;
-            self.phase_before_settings = game.phase_before_settings;
         }
 
         pub fn restore(self: *const Snapshot, game: *Game) !void {
-            if (game.active_pack.holes.len == self.pack_holes.items.len) {
-                try self.world.restore(&game.world);
-                game.active_pack.id = self.pack_id;
-                game.active_pack.name = self.pack_name;
-                game.active_pack.chapter = self.pack_chapter;
-                if (self.pack_holes.items.len > 0) {
-                    @memcpy(game.active_pack.holes, self.pack_holes.items);
-                }
-            } else if (self.pack_holes.items.len == 0) {
-                try self.world.restore(&game.world);
-                game.active_pack.deinit(game.allocator);
-                game.active_pack.id = self.pack_id;
-                game.active_pack.name = self.pack_name;
-                game.active_pack.chapter = self.pack_chapter;
-            } else {
-                var restored_pack = try course.CoursePack.init(
-                    game.allocator,
-                    self.pack_id.slice(),
-                    self.pack_name.slice(),
-                    self.pack_chapter,
-                    self.pack_holes.items,
-                );
-                restored_pack.id = self.pack_id;
-                errdefer restored_pack.deinit(game.allocator);
-
-                try self.world.restore(&game.world);
-                game.active_pack.deinit(game.allocator);
-                game.active_pack = restored_pack;
-            }
+            try game.active_pack.copyFrom(
+                game.allocator,
+                self.pack_id,
+                self.pack_name,
+                self.pack_chapter,
+                self.pack_holes.items,
+            );
+            try self.world.restore(&game.world);
             game.world.stores.hits.getMut().clearRetainingCapacity();
             game.clock = self.clock;
-            game.phase_before_settings = self.phase_before_settings;
             try game.refreshSnapshot(game.clock.alpha());
         }
     };
@@ -121,7 +97,6 @@ pub const Game = struct {
     snapshot: RenderSnapshot = .{},
     active_pack: course.CoursePack = .empty,
     quit_requested: bool = false,
-    phase_before_settings: types.RunPhase = .title,
 
     pub fn init(allocator: std.mem.Allocator, config: Config) !Game {
         var world = GameWorld.init(allocator);
@@ -434,10 +409,10 @@ pub const Game = struct {
     pub fn openSettings(self: *Game) void {
         const rs = self.world.stores.run.getMut();
         if (rs.phase == .title or rs.phase == .paused) {
-            self.phase_before_settings = rs.phase;
+            rs.phase_before_settings = rs.phase;
             rs.phase = .settings;
         } else if (rs.phase == .playing) {
-            self.phase_before_settings = .paused;
+            rs.phase_before_settings = .paused;
             rs.phase = .settings;
         }
     }
@@ -445,7 +420,7 @@ pub const Game = struct {
     pub fn closeSettings(self: *Game) void {
         const rs = self.world.stores.run.getMut();
         if (rs.phase == .settings) {
-            rs.phase = self.phase_before_settings;
+            rs.phase = rs.phase_before_settings;
         }
     }
 
@@ -462,6 +437,13 @@ pub const Game = struct {
     /// `stage_time`, trails, hit queue, and straight aim ray.
     pub fn loadHoleSpec(self: *Game, spec: types.HoleSpec) !void {
         try self.loadHoleSpecInternal(spec, .{});
+    }
+
+    fn spawnWithMotion(self: *Game, bundle: anytype, motion: types.MotionPath) !void {
+        const eid = try self.world.spawn(bundle);
+        if (motion.isMoving()) {
+            try self.world.addComponent(eid, .motion, components.Motion{ .path = motion });
+        }
     }
 
     fn loadHoleSpecInternal(self: *Game, spec: types.HoleSpec, opts: LoadHoleOpts) !void {
@@ -487,155 +469,71 @@ pub const Game = struct {
 
         // 2. Gravity Wells (Black Holes mass > 0, White Holes mass < 0)
         for (spec.wellSlice()) |w| {
-            const wpos = w.motion.positionAt(0.0);
-            if (w.motion.isMoving()) {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(wpos),
-                    .gravity = components.GravitySource{ .mass = w.mass },
-                    .collider = components.Collider{ .shape = .{ .circle = w.core_radius } },
-                    .motion = components.Motion{ .path = w.motion },
-                });
-            } else {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(wpos),
-                    .gravity = components.GravitySource{ .mass = w.mass },
-                    .collider = components.Collider{ .shape = .{ .circle = w.core_radius } },
-                });
-            }
+            try self.spawnWithMotion(.{
+                .pos = components.Position.fromVec2(w.motion.positionAt(0.0)),
+                .gravity = components.GravitySource{ .mass = w.mass },
+                .collider = components.Collider{ .shape = .{ .circle = w.core_radius } },
+            }, w.motion);
         }
 
         // 3. Flat Angled Reflectors
         for (spec.reflectorSlice()) |r| {
-            const rpos = r.motion.positionAt(0.0);
-            if (r.motion.isMoving()) {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(rpos),
-                    .reflector = components.Reflector{
-                        .half_length = r.half_length,
-                        .angle = r.angle,
-                        .thickness = r.thickness,
-                    },
-                    .motion = components.Motion{ .path = r.motion },
-                });
-            } else {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(rpos),
-                    .reflector = components.Reflector{
-                        .half_length = r.half_length,
-                        .angle = r.angle,
-                        .thickness = r.thickness,
-                    },
-                });
-            }
+            try self.spawnWithMotion(.{
+                .pos = components.Position.fromVec2(r.motion.positionAt(0.0)),
+                .reflector = components.Reflector{
+                    .half_length = r.half_length,
+                    .angle = r.angle,
+                    .thickness = r.thickness,
+                },
+            }, r.motion);
         }
 
         // 4. Accelerator & Decelerator Speed Zones
         for (spec.speedZoneSlice()) |z| {
-            const zpos = z.motion.positionAt(0.0);
-            if (z.motion.isMoving()) {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(zpos),
-                    .speed_zone = components.SpeedZone{
-                        .kind = z.kind,
-                        .shape = z.shape,
-                        .rate = z.rate,
-                    },
-                    .motion = components.Motion{ .path = z.motion },
-                });
-            } else {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(zpos),
-                    .speed_zone = components.SpeedZone{
-                        .kind = z.kind,
-                        .shape = z.shape,
-                        .rate = z.rate,
-                    },
-                });
-            }
+            try self.spawnWithMotion(.{
+                .pos = components.Position.fromVec2(z.motion.positionAt(0.0)),
+                .speed_zone = components.SpeedZone{
+                    .kind = z.kind,
+                    .shape = z.shape,
+                    .rate = z.rate,
+                },
+            }, z.motion);
         }
 
         // 5. Bidirectional Wormhole Pairs (spawn linked A and B entities)
         for (spec.wormholeSlice()) |wh| {
-            const pa = wh.motion_a.positionAt(0.0);
-            if (wh.motion_a.isMoving()) {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(pa),
-                    .wormhole = components.Wormhole{ .pair_id = wh.pair_id, .endpoint = .a, .radius = wh.radius },
-                    .motion = components.Motion{ .path = wh.motion_a },
-                });
-            } else {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(pa),
-                    .wormhole = components.Wormhole{ .pair_id = wh.pair_id, .endpoint = .a, .radius = wh.radius },
-                });
-            }
-
-            const pb = wh.motion_b.positionAt(0.0);
-            if (wh.motion_b.isMoving()) {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(pb),
-                    .wormhole = components.Wormhole{ .pair_id = wh.pair_id, .endpoint = .b, .radius = wh.radius },
-                    .motion = components.Motion{ .path = wh.motion_b },
-                });
-            } else {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(pb),
-                    .wormhole = components.Wormhole{ .pair_id = wh.pair_id, .endpoint = .b, .radius = wh.radius },
-                });
-            }
+            try self.spawnWithMotion(.{
+                .pos = components.Position.fromVec2(wh.motion_a.positionAt(0.0)),
+                .wormhole = components.Wormhole{ .pair_id = wh.pair_id, .endpoint = .a, .radius = wh.radius },
+            }, wh.motion_a);
+            try self.spawnWithMotion(.{
+                .pos = components.Position.fromVec2(wh.motion_b.positionAt(0.0)),
+                .wormhole = components.Wormhole{ .pair_id = wh.pair_id, .endpoint = .b, .radius = wh.radius },
+            }, wh.motion_b);
         }
 
         // 6. Solid Blocks (indestructible when max_hp == 0)
         for (spec.blockSlice()) |b| {
-            const bpos = b.motion.positionAt(0.0);
-            if (b.max_hp == 0) {
-                if (b.motion.isMoving()) {
-                    _ = try self.world.spawn(.{
-                        .pos = components.Position.fromVec2(bpos),
-                        .collider = components.Collider{ .shape = .{ .rect = b.half_extents } },
-                        .motion = components.Motion{ .path = b.motion },
-                    });
-                } else {
-                    _ = try self.world.spawn(.{
-                        .pos = components.Position.fromVec2(bpos),
-                        .collider = components.Collider{ .shape = .{ .rect = b.half_extents } },
-                    });
-                }
-            } else if (b.motion.isMoving()) {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(bpos),
-                    .collider = components.Collider{ .shape = .{ .rect = b.half_extents } },
-                    .health = components.Health.full(b.max_hp),
-                    .motion = components.Motion{ .path = b.motion },
-                });
-            } else {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(bpos),
-                    .collider = components.Collider{ .shape = .{ .rect = b.half_extents } },
-                    .health = components.Health.full(b.max_hp),
-                });
+            const eid = try self.world.spawn(.{
+                .pos = components.Position.fromVec2(b.motion.positionAt(0.0)),
+                .collider = components.Collider{ .shape = .{ .rect = b.half_extents } },
+            });
+            if (b.max_hp > 0) {
+                try self.world.addComponent(eid, .health, components.Health.full(b.max_hp));
+            }
+            if (b.motion.isMoving()) {
+                try self.world.addComponent(eid, .motion, components.Motion{ .path = b.motion });
             }
         }
 
         // 7. Objective Goals
         for (spec.targetSlice()) |t| {
-            const tpos = t.motion.positionAt(0.0);
-            if (t.motion.isMoving()) {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(tpos),
-                    .collider = components.Collider{ .shape = .{ .circle = t.radius } },
-                    .health = components.Health.full(t.max_hp),
-                    .objective = components.Objective{},
-                    .motion = components.Motion{ .path = t.motion },
-                });
-            } else {
-                _ = try self.world.spawn(.{
-                    .pos = components.Position.fromVec2(tpos),
-                    .collider = components.Collider{ .shape = .{ .circle = t.radius } },
-                    .health = components.Health.full(t.max_hp),
-                    .objective = components.Objective{},
-                });
-            }
+            try self.spawnWithMotion(.{
+                .pos = components.Position.fromVec2(t.motion.positionAt(0.0)),
+                .collider = components.Collider{ .shape = .{ .circle = t.radius } },
+                .health = components.Health.full(t.max_hp),
+                .objective = components.Objective{},
+            }, t.motion);
         }
 
         self.recomputePreviewNow();

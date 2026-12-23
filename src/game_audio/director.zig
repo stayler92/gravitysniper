@@ -10,8 +10,9 @@ const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const zaudio = @import("zaudio");
 const ui_audio = @import("../ui/audio.zig");
-const ui_shell = @import("../ui/shell.zig");
+const ui_contract = @import("../ui/contract.zig");
 const schema_mod = @import("schema.zig");
+const music_synth = @import("music_synth.zig");
 const sound_bank = @import("sound_bank.zig");
 
 const types = gravity_sniper.types;
@@ -49,8 +50,8 @@ pub const InitOptions = struct {
 pub const AudioFrameInput = struct {
     snapshot: *const RenderSnapshot,
     audio_config: ui_audio.AudioConfig = .{},
-    ui_events: []const ui_shell.UiEvent = &.{},
-    ui_feedback: ui_shell.UiFeedback = .{},
+    ui_events: []const ui_contract.UiEvent = &.{},
+    ui_feedback: ui_contract.UiFeedback = .{},
     dt: f32 = 0.0,
 };
 
@@ -60,7 +61,7 @@ pub fn GameAudio(comptime Backend: type) type {
         pub const Engine = zaudio.AudioEngine(GameAudioSchema, Backend);
 
         allocator: std.mem.Allocator,
-        music_synths: *sound_bank.MusicSynthPair,
+        music_synths: *music_synth.MusicSynthPair,
         engine: Engine,
         listener: zaudio.SpatialListener = zaudio.SpatialListener.forArena(types.WORLD_WIDTH, types.WORLD_HEIGHT),
 
@@ -73,37 +74,32 @@ pub fn GameAudio(comptime Backend: type) type {
         stream_sources: [GameAudioSchema.stream_count]ActiveStreamSource = @splat(.procedural),
 
         pub fn init(allocator: std.mem.Allocator, backend: *Backend, opts: InitOptions) !Self {
-            const music_synths = try allocator.create(sound_bank.MusicSynthPair);
+            const music_synths = try allocator.create(music_synth.MusicSynthPair);
             errdefer allocator.destroy(music_synths);
-            music_synths.* = sound_bank.MusicSynthPair.init();
+            music_synths.* = music_synth.MusicSynthPair.init();
 
             var bank = try sound_bank.ProceduralSoundBank.init(allocator);
             defer bank.deinit(allocator);
 
-            var desc = bank.initDesc(music_synths);
-            if (opts.music_paths.bgm_title != null) desc.streams.bgm_title = .unloaded;
-            if (opts.music_paths.bgm_play != null) desc.streams.bgm_play = .unloaded;
-
-            var engine = try Engine.init(backend, desc);
+            var engine = try Engine.init(backend, .{
+                .sounds = bank.soundsInit(),
+                .streams = .{},
+            });
             errdefer engine.deinit();
 
             var stream_sources: [GameAudioSchema.stream_count]ActiveStreamSource = @splat(.procedural);
-            if (opts.music_paths.bgm_title) |path| {
-                stream_sources[GameAudioSchema.streamIndex(.bgm_title)] = try loadMusicWithFallback(
-                    &engine,
-                    .bgm_title,
-                    path,
-                    .{ .procedural = music_synths.title.streamDesc() },
-                );
-            }
-            if (opts.music_paths.bgm_play) |path| {
-                stream_sources[GameAudioSchema.streamIndex(.bgm_play)] = try loadMusicWithFallback(
-                    &engine,
-                    .bgm_play,
-                    path,
-                    .{ .procedural = music_synths.play.streamDesc() },
-                );
-            }
+            stream_sources[GameAudioSchema.streamIndex(.bgm_title)] = try loadMusicTrack(
+                &engine,
+                .bgm_title,
+                opts.music_paths.bgm_title,
+                .{ .procedural = music_synths.title.streamDesc() },
+            );
+            stream_sources[GameAudioSchema.streamIndex(.bgm_play)] = try loadMusicTrack(
+                &engine,
+                .bgm_play,
+                opts.music_paths.bgm_play,
+                .{ .procedural = music_synths.play.streamDesc() },
+            );
 
             var self: Self = .{
                 .allocator = allocator,
@@ -115,18 +111,19 @@ pub fn GameAudio(comptime Backend: type) type {
             return self;
         }
 
-        fn loadMusicWithFallback(
+        fn loadMusicTrack(
             engine: *Engine,
             id: StreamId,
-            path: [:0]const u8,
+            opt_path: ?[:0]const u8,
             fallback: zaudio.StreamSource,
         ) !ActiveStreamSource {
-            if (engine.loadStream(id, .{ .file = path })) {
-                return .file;
-            } else |_| {
-                try engine.loadStream(id, fallback);
-                return .procedural;
+            if (opt_path) |path| {
+                if (engine.loadStream(id, .{ .file = path })) {
+                    return .file;
+                } else |_| {}
             }
+            try engine.loadStream(id, fallback);
+            return .procedural;
         }
 
         pub fn streamSourceKind(self: *const Self, id: StreamId) ActiveStreamSource {
@@ -314,7 +311,7 @@ pub fn GameAudio(comptime Backend: type) type {
         // Audio-free UI event & feedback cue routing
         // ------------------------------------------------------------------
 
-        fn processUiCues(self: *Self, events: []const ui_shell.UiEvent, fb: ui_shell.UiFeedback) void {
+        fn processUiCues(self: *Self, events: []const ui_contract.UiEvent, fb: ui_contract.UiFeedback) void {
             var played_action = false;
             for (events) |ev| {
                 switch (ev) {

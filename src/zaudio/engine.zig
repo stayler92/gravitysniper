@@ -7,6 +7,7 @@ const types = @import("types.zig");
 const sources = @import("sources.zig");
 const backend_mod = @import("backend.zig");
 const mixer_mod = @import("mixer.zig");
+const synth_mod = @import("synth.zig");
 const voices_mod = @import("voices.zig");
 
 pub const VoiceHandle = types.VoiceHandle;
@@ -21,30 +22,7 @@ pub const VoicePool = voices_mod.VoicePool;
 
 pub const DEFAULT_MAX_VOICES: usize = 64;
 
-/// Deterministic splitmix/xorshift PRNG for organic pitch/gain jitter without heap state.
-const JitterRng = struct {
-    state: u64,
-
-    fn init(seed: u64) JitterRng {
-        return .{ .state = if (seed == 0) 0x9E37_79B9_7F4A_7C15 else seed };
-    }
-
-    fn nextU64(self: *JitterRng) u64 {
-        var x = self.state;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.state = x;
-        return x *% 2685821657736338717;
-    }
-
-    /// Returns a deterministic float in `[-1.0, 1.0]`.
-    fn nextSigned(self: *JitterRng) f32 {
-        const u: u32 = @truncate(self.nextU64() >> 40); // 24-bit mantissa precision
-        const norm: f32 = @as(f32, @floatFromInt(u)) / @as(f32, @floatFromInt((@as(u32, 1) << 24) - 1));
-        return norm * 2.0 - 1.0;
-    }
-};
+const JitterRng = synth_mod.SynthRng;
 
 pub fn AudioEngine(comptime AudioSchema: type, comptime Backend: type) type {
     return AudioEngineEx(AudioSchema, Backend, DEFAULT_MAX_VOICES);

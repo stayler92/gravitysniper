@@ -315,6 +315,7 @@ pub const StageClock = struct {
 /// Course & Practice progression state owned by the headless simulation.
 pub const RunState = struct {
     phase: RunPhase = .title,
+    phase_before_settings: RunPhase = .title,
     play_mode: PlayMode = .course,
     pack_id: types.PackId = types.PackId.empty,
     pack_name: types.PackName = types.PackName.fromSlice("No Pack Loaded"),

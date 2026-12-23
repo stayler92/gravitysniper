@@ -7,7 +7,6 @@
 //! capturing per-command `.sim`/`.zecs` logs into each response's `"logs"` array.
 const std = @import("std");
 const builtin = @import("builtin");
-const assets = @import("assets");
 const ecs = @import("ecs");
 const gravity_sniper = @import("gravity_sniper");
 const zaudio = @import("zaudio");
@@ -18,9 +17,12 @@ const debug_inspect = @import("debug_io/inspect.zig");
 const debug_json = @import("debug_io/json.zig");
 const game_audio = @import("game_audio/root.zig");
 const game_render = @import("game_render/root.zig");
-const render_raylib = @import("platform/render_raylib.zig");
+const log_router = @import("log_router.zig");
 const content_storage = @import("platform/content_storage.zig");
-const rl = @import("platform/c.zig").rl;
+const display_raylib = @import("platform/display_raylib.zig");
+const font_raylib = @import("platform/font_raylib.zig");
+const log_raylib = @import("platform/log_raylib.zig");
+const render_raylib = @import("platform/render_raylib.zig");
 const ui_display = @import("ui/display.zig");
 const ui_fonts = @import("ui/fonts.zig");
 const ui_shell = @import("ui/shell.zig");
@@ -28,14 +30,6 @@ const ui_shell = @import("ui/shell.zig");
 const Game = gravity_sniper.Game;
 const types = gravity_sniper.types;
 const sim_log = gravity_sniper.log;
-
-pub const DEFAULT_STARFIELD_SHADER_PATH = "assets/shaders/starfield.fs";
-pub const DEFAULT_GRAVITY_LENS_SHADER_PATH = "assets/shaders/gravity_lens.fs";
-pub const DEFAULT_BLACK_HOLE_SHADER_PATH = "assets/shaders/black_hole.fs";
-pub const DEFAULT_BLOOM_EXTRACT_SHADER_PATH = "assets/shaders/bloom_extract.fs";
-pub const DEFAULT_BLOOM_BLUR_SHADER_PATH = "assets/shaders/bloom_blur.fs";
-pub const DEFAULT_PRESENT_SHADER_PATH = "assets/shaders/present.fs";
-pub const readFileZ = debug_json.readFileZ;
 
 pub const InitOptions = struct {
     width: u32 = 1280,
@@ -51,13 +45,13 @@ pub const RunMode = enum {
 };
 
 fn raylibLogSink(level: []const u8, message: []const u8) void {
-    app_shell.emitExternalLog("raylib", level, message);
+    log_router.emitExternalLog("raylib", level, message);
 }
 
 /// Runs an interactive or piped JSONL debug session over `stdin`/`stdout` using `mode`.
 pub fn runStdio(allocator: std.mem.Allocator, io: std.Io, mode: RunMode, opts: InitOptions) !void {
-    app_shell.setDebugIoLogMode(true);
-    defer app_shell.setDebugIoLogMode(false);
+    log_router.setDebugIoLogMode(true);
+    defer log_router.setDebugIoLogMode(false);
 
     switch (mode) {
         .headless => {
@@ -113,27 +107,21 @@ pub fn DebugSession(comptime Backend: type) type {
             const h = @max(opts.height, 1);
 
             if (comptime is_graphical) {
-                render_raylib.setTraceLogSink(raylibLogSink);
+                log_raylib.setTraceLogSink(raylibLogSink);
             }
-            errdefer if (comptime is_graphical) render_raylib.setTraceLogSink(null);
+            errdefer if (comptime is_graphical) log_raylib.setTraceLogSink(null);
 
             if (comptime is_graphical) {
-                var flags: c_uint = rl.FLAG_MSAA_4X_HINT;
-                if (opts.visible) {
-                    flags |= rl.FLAG_WINDOW_RESIZABLE;
-                } else {
-                    flags |= rl.FLAG_WINDOW_HIDDEN;
-                }
-                rl.SetConfigFlags(flags);
-                rl.InitWindow(@intCast(w), @intCast(h), "Gravity Sniper [debug-io]");
-                if (!rl.IsWindowReady()) {
-                    return error.WindowInitFailed;
-                }
-                rl.SetExitKey(rl.KEY_NULL);
+                try display_raylib.openWindow(.{
+                    .width = w,
+                    .height = h,
+                    .title = "Gravity Sniper [debug-io]",
+                    .target_fps = null,
+                    .resizable = opts.visible,
+                    .hidden = !opts.visible,
+                });
             }
-            errdefer if (comptime is_graphical) {
-                if (rl.IsWindowReady()) rl.CloseWindow();
-            };
+            errdefer if (comptime is_graphical) display_raylib.closeWindow();
 
             var backend = Backend.init(allocator);
             errdefer backend.deinit();
@@ -141,7 +129,7 @@ pub fn DebugSession(comptime Backend: type) type {
             var headless_font_tex: zrend.TextureHandle = .invalid;
             var fonts: ui_fonts.FontSet = undefined;
             if (comptime is_graphical) {
-                fonts = try render_raylib.loadFontSet(allocator, &backend, 1.0);
+                fonts = try font_raylib.loadFontSet(allocator, &backend, 1.0);
             } else {
                 headless_font_tex = try backend.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
                 errdefer backend.destroyTexture(headless_font_tex);
@@ -159,26 +147,13 @@ pub fn DebugSession(comptime Backend: type) type {
             var proc_atlas = try game_render.ProceduralAtlas.init(allocator);
             errdefer proc_atlas.deinit(allocator);
 
-            const shaders_init: game_render.GameRenderSchema.ShadersInit = if (comptime is_graphical) .{
-                .starfield = .{ .fragment_src = assets.starfield_fs },
-                .gravity_lens = .{ .fragment_src = assets.gravity_lens_fs },
-                .black_hole = .{ .fragment_src = assets.black_hole_fs },
-                .bloom_extract = .{ .fragment_src = assets.bloom_extract_fs },
-                .bloom_blur = .{ .fragment_src = assets.bloom_blur_fs },
-                .present = .{ .fragment_src = assets.present_fs },
-            } else game_render.headlessShaders();
+            const shaders_init = if (comptime is_graphical)
+                game_render.shippedShaders()
+            else
+                game_render.headlessShaders();
 
-            var pipeline = try PipelineType.init(allocator, &backend, .{
-                .initial_width = w,
-                .initial_height = h,
-                .atlases = .{ .vfx = proc_atlas.textureDesc() },
-                .shaders = shaders_init,
-            }, .{
-                .sorted = .{ .initial_verts = 16384, .initial_indices = 32768, .initial_items = 4096 },
-                .ordered = .{ .initial_verts = 4096, .initial_indices = 8192, .initial_runs = 512 },
-            });
+            var pipeline = try game_render.initGamePipeline(Backend, allocator, &backend, &proc_atlas, w, h, shaders_init);
             errdefer pipeline.deinit(&backend);
-            try game_render.resizeSceneTargets(&pipeline, &backend, w, h);
 
             var ui = try ui_shell.UiShell.init(
                 allocator,
@@ -258,8 +233,8 @@ pub fn DebugSession(comptime Backend: type) type {
             }
             self.backend.deinit();
             if (comptime is_graphical) {
-                if (rl.IsWindowReady()) rl.CloseWindow();
-                render_raylib.setTraceLogSink(null);
+                display_raylib.closeWindow();
+                log_raylib.setTraceLogSink(null);
             }
         }
 
@@ -307,15 +282,15 @@ pub fn DebugSession(comptime Backend: type) type {
             defer arena_state.deinit();
             const arena = arena_state.allocator();
 
-            var log_cap: app_shell.LogCapture = .{};
-            app_shell.beginLogCapture(&log_cap);
-            defer app_shell.endLogCapture();
+            var log_cap: log_router.LogCapture = .{};
+            log_router.beginLogCapture(&log_cap);
+            defer log_router.endLogCapture();
 
             var body_alloc: std.Io.Writer.Allocating = .init(arena);
             const exec_res = self.dispatchLine(arena, line, &body_alloc.writer);
 
             // Stop capturing before serializing logs so log_cap is immutable.
-            app_shell.endLogCapture();
+            log_router.endLogCapture();
 
             var out_alloc: std.Io.Writer.Allocating = .init(arena);
             var jw: std.json.Stringify = .{ .writer = &out_alloc.writer, .options = .{} };
@@ -442,20 +417,19 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn syncFontsForScale(self: *Self, scale: f32) !void {
-            if (@abs(scale - self.fonts.raster_scale) <= 1e-3) return;
             if (comptime is_graphical) {
-                const new_fonts = try render_raylib.loadFontSet(self.allocator, &self.backend, scale);
-                ui_fonts.setActiveFonts(null);
-                self.fonts.deinit(self.allocator, &self.backend);
-                self.fonts = new_fonts;
+                if (try font_raylib.syncFontSetForScale(self.allocator, &self.backend, &self.fonts, scale)) {
+                    self.ui.invalidateTextCache();
+                }
             } else {
+                if (@abs(scale - self.fonts.raster_scale) <= 1e-3) return;
                 const new_fonts = try ui_fonts.FontSet.initMonospace(self.allocator, self.headless_font_tex, scale);
                 ui_fonts.setActiveFonts(null);
                 self.fonts.deinit(self.allocator, null);
                 self.fonts = new_fonts;
+                ui_fonts.setActiveFonts(&self.fonts);
+                self.ui.invalidateTextCache();
             }
-            ui_fonts.setActiveFonts(&self.fonts);
-            self.ui.invalidateTextCache();
         }
 
         fn buildUiFrame(self: *Self, input: ui_shell.UiInput) !void {
@@ -876,10 +850,21 @@ pub fn DebugSession(comptime Backend: type) type {
             jw.objectField("phase") catch return .{ .err = "write failed" };
             jw.write(@tagName(self.game.runState().phase)) catch return .{ .err = "write failed" };
             jw.objectField("focused_id") catch return .{ .err = "write failed" };
-            jw.write(self.ui.focused_id) catch return .{ .err = "write failed" };
+            jw.write(self.ui.focus.focused_id) catch return .{ .err = "write failed" };
             jw.objectField("clay_error_count") catch return .{ .err = "write failed" };
             jw.write(self.ui.error_stats.count) catch return .{ .err = "write failed" };
             return .ok;
+        }
+
+        fn stepOneTick(self: *Self, sim_input: gravity_sniper.components.SimInput) !void {
+            self.game.setInput(sim_input);
+            _ = try self.game.stepTick();
+            self.vfx_state.update(self.game.renderSnapshot(), types.FIXED_DT);
+            self.audio.update(.{
+                .snapshot = self.game.renderSnapshot(),
+                .audio_config = self.app.audio,
+                .dt = types.FIXED_DT,
+            });
         }
 
         fn cmdStep(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
@@ -896,14 +881,7 @@ pub fn DebugSession(comptime Backend: type) type {
 
             var i: u32 = 0;
             while (i < ticks) : (i += 1) {
-                self.game.setInput(if (i == 0) inp else held_inp);
-                _ = self.game.stepTick() catch return .{ .err = "stepTick failed" };
-                self.vfx_state.update(self.game.renderSnapshot(), types.FIXED_DT);
-                self.audio.update(.{
-                    .snapshot = self.game.renderSnapshot(),
-                    .audio_config = self.app.audio,
-                    .dt = types.FIXED_DT,
-                });
+                self.stepOneTick(if (i == 0) inp else held_inp) catch return .{ .err = "stepTick failed" };
             }
             self.game.setInput(.{});
 
@@ -956,14 +934,7 @@ pub fn DebugSession(comptime Backend: type) type {
             var reached = false;
 
             while (elapsed < max_ticks) {
-                self.game.setInput(if (elapsed == 0) inp else held_inp);
-                _ = self.game.stepTick() catch return .{ .err = "stepTick failed" };
-                self.vfx_state.update(self.game.renderSnapshot(), types.FIXED_DT);
-                self.audio.update(.{
-                    .snapshot = self.game.renderSnapshot(),
-                    .audio_config = self.app.audio,
-                    .dt = types.FIXED_DT,
-                });
+                self.stepOneTick(if (elapsed == 0) inp else held_inp) catch return .{ .err = "stepTick failed" };
                 elapsed += 1;
 
                 const snap = self.game.renderSnapshot();
@@ -1135,21 +1106,10 @@ pub fn DebugSession(comptime Backend: type) type {
             if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.reload_shader_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
 
-            const shader_id = (debug_json.optString(arena, root, "id", &ferr) catch return .{ .err = ferr }) orelse "black_hole";
-            const default_path: []const u8 = if (std.mem.eql(u8, shader_id, "starfield"))
-                DEFAULT_STARFIELD_SHADER_PATH
-            else if (std.mem.eql(u8, shader_id, "gravity_lens"))
-                DEFAULT_GRAVITY_LENS_SHADER_PATH
-            else if (std.mem.eql(u8, shader_id, "black_hole"))
-                DEFAULT_BLACK_HOLE_SHADER_PATH
-            else if (std.mem.eql(u8, shader_id, "bloom_extract"))
-                DEFAULT_BLOOM_EXTRACT_SHADER_PATH
-            else if (std.mem.eql(u8, shader_id, "bloom_blur"))
-                DEFAULT_BLOOM_BLUR_SHADER_PATH
-            else if (std.mem.eql(u8, shader_id, "present"))
-                DEFAULT_PRESENT_SHADER_PATH
-            else
+            const shader_id_str = (debug_json.optString(arena, root, "id", &ferr) catch return .{ .err = ferr }) orelse "black_hole";
+            const shader_id = std.meta.stringToEnum(game_render.ShaderId, shader_id_str) orelse
                 return .{ .err = "unknown shader id (expected 'starfield'|'gravity_lens'|'black_hole'|'bloom_extract'|'bloom_blur'|'present')" };
+            const default_path = game_render.defaultShaderPath(shader_id);
 
             const maybe_source = debug_json.optString(arena, root, "source", &ferr) catch return .{ .err = ferr };
             const maybe_path = debug_json.optString(arena, root, "path", &ferr) catch return .{ .err = ferr };
@@ -1167,25 +1127,12 @@ pub fn DebugSession(comptime Backend: type) type {
                     return .{ .err = "failed to read shader source file" };
             };
 
-            const reload_res = if (std.mem.eql(u8, shader_id, "starfield"))
-                self.pipeline.reloadShader(&self.backend, .starfield, .{ .fragment_src = src_z })
-            else if (std.mem.eql(u8, shader_id, "gravity_lens"))
-                self.pipeline.reloadShader(&self.backend, .gravity_lens, .{ .fragment_src = src_z })
-            else if (std.mem.eql(u8, shader_id, "black_hole"))
-                self.pipeline.reloadShader(&self.backend, .black_hole, .{ .fragment_src = src_z })
-            else if (std.mem.eql(u8, shader_id, "bloom_extract"))
-                self.pipeline.reloadShader(&self.backend, .bloom_extract, .{ .fragment_src = src_z })
-            else if (std.mem.eql(u8, shader_id, "bloom_blur"))
-                self.pipeline.reloadShader(&self.backend, .bloom_blur, .{ .fragment_src = src_z })
-            else
-                self.pipeline.reloadShader(&self.backend, .present, .{ .fragment_src = src_z });
-
-            reload_res catch {
+            game_render.reloadShaderById(&self.pipeline, &self.backend, shader_id, src_z) catch {
                 return .{ .err = "shader compilation failed; previous shader preserved" };
             };
 
             jw.objectField("id") catch return .{ .err = "write failed" };
-            jw.write(shader_id) catch return .{ .err = "write failed" };
+            jw.write(shader_id_str) catch return .{ .err = "write failed" };
             jw.objectField("source_origin") catch return .{ .err = "write failed" };
             jw.write(origin) catch return .{ .err = "write failed" };
             return .ok;
@@ -1204,7 +1151,7 @@ pub fn DebugSession(comptime Backend: type) type {
             else
                 null;
             const maybe_ecs: ?ecs.LogLevel = if (debug_json.optString(arena, root, "ecs_level", &ferr) catch return .{ .err = ferr }) |ecs_s|
-                app_shell.parseEcsLevel(ecs_s) orelse return .{ .err = "invalid ecs log level" }
+                log_router.parseEcsLevel(ecs_s) orelse return .{ .err = "invalid ecs log level" }
             else
                 null;
 
@@ -1504,19 +1451,19 @@ test "DebugSession(NullBackend) - reload_shader success/failure and headless scr
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"reload_shader\"}");
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
-        try testing.expectEqualStrings(DEFAULT_BLACK_HOLE_SHADER_PATH, p.value.object.get("source_origin").?.string);
+        try testing.expectEqualStrings(game_render.defaultShaderPath(.black_hole), p.value.object.get("source_origin").?.string);
     }
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"reload_shader\",\"id\":\"starfield\"}");
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
-        try testing.expectEqualStrings(DEFAULT_STARFIELD_SHADER_PATH, p.value.object.get("source_origin").?.string);
+        try testing.expectEqualStrings(game_render.defaultShaderPath(.starfield), p.value.object.get("source_origin").?.string);
     }
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"reload_shader\",\"id\":\"gravity_lens\"}");
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
-        try testing.expectEqualStrings(DEFAULT_GRAVITY_LENS_SHADER_PATH, p.value.object.get("source_origin").?.string);
+        try testing.expectEqualStrings(game_render.defaultShaderPath(.gravity_lens), p.value.object.get("source_origin").?.string);
     }
 }
 

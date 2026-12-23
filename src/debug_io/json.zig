@@ -3,10 +3,12 @@
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 
-const app_shell = @import("../app_shell.zig");
+const log_router = @import("../log_router.zig");
+const fs_util = @import("../platform/fs_util.zig");
 const ui_audio = @import("../ui/audio.zig");
+const ui_contract = @import("../ui/contract.zig");
 const ui_display = @import("../ui/display.zig");
-const ui_shell = @import("../ui/shell.zig");
+const ui_input = @import("../ui/input.zig");
 
 const types = gravity_sniper.types;
 const components = gravity_sniper.components;
@@ -31,7 +33,7 @@ pub const shader_id_names = [_][]const u8{ "starfield", "gravity_lens", "black_h
 
 pub const gravity_obj_fields: []const []const u8 = &(.{"preset"} ++ @typeInfo(types.GravityParams).@"struct".field_names.*);
 pub const sim_input_fields: []const []const u8 = structFieldNames(components.SimInput);
-pub const ui_nav_fields: []const []const u8 = structFieldNames(ui_shell.NavInput);
+pub const ui_nav_fields: []const []const u8 = structFieldNames(ui_contract.NavInput);
 
 pub const schema_fields = [_][]const u8{"cmd"};
 pub const load_stage_fields = [_][]const u8{ "cmd", "pack", "hole", "mode", "gravity", "phase" };
@@ -50,7 +52,7 @@ pub const reload_shader_fields = [_][]const u8{ "cmd", "id", "path", "source" };
 pub const set_log_fields = [_][]const u8{ "cmd", "level", "categories", "ecs_level" };
 pub const quit_fields = [_][]const u8{"cmd"};
 
-pub fn writeLogsToStringify(jw: *std.json.Stringify, cap: *const app_shell.LogCapture) !void {
+pub fn writeLogsToStringify(jw: *std.json.Stringify, cap: *const log_router.LogCapture) !void {
     try jw.objectField("logs");
     try jw.beginArray();
     for (0..cap.line_count) |i| {
@@ -63,7 +65,7 @@ pub fn writeLogsToStringify(jw: *std.json.Stringify, cap: *const app_shell.LogCa
     }
 }
 
-pub fn appendLogsFields(writer: *std.Io.Writer, cap: *const app_shell.LogCapture) !void {
+pub fn appendLogsFields(writer: *std.Io.Writer, cap: *const log_router.LogCapture) !void {
     try writer.writeAll(",\"logs\":[");
     for (0..cap.line_count) |i| {
         if (i > 0) try writer.writeByte(',');
@@ -82,25 +84,7 @@ pub fn dupeZ(allocator: std.mem.Allocator, s: []const u8) ![:0]u8 {
 }
 
 /// Reads a file from `cwd` (or absolute path) into a null-terminated slice allocated on `allocator`.
-pub fn readFileZ(io: std.Io, allocator: std.mem.Allocator, path: []const u8) ![:0]u8 {
-    if (std.fs.path.isAbsolute(path)) {
-        var file = try std.Io.Dir.openFileAbsolute(io, path, .{});
-        defer file.close(io);
-        var buf: [4096]u8 = undefined;
-        var reader = file.reader(io, &buf);
-        const bytes = try reader.interface.allocRemaining(allocator, .limited(256 * 1024));
-        defer allocator.free(bytes);
-        return try dupeZ(allocator, bytes);
-    }
-    return try std.Io.Dir.cwd().readFileAllocOptions(
-        io,
-        path,
-        allocator,
-        .limited(256 * 1024),
-        .of(u8),
-        0,
-    );
-}
+pub const readFileZ = fs_util.readFileZ;
 
 fn formatAllowedList(arena: std.mem.Allocator, allowed: []const []const u8) []const u8 {
     var out: std.Io.Writer.Allocating = .init(arena);
@@ -296,16 +280,16 @@ pub fn parseSimInput(
     };
 }
 
-/// Decodes a `ui_event` command payload into a typed `ui_shell.UiEvent` using an exhaustive
-/// switch over `std.meta.Tag(ui_shell.UiEvent)` so new UI events stay compile-time verified.
+/// Decodes a `ui_event` command payload into a typed `ui_contract.UiEvent` using an exhaustive
+/// switch over `std.meta.Tag(ui_contract.UiEvent)` so new UI events stay compile-time verified.
 pub fn parseUiEvent(
     arena: std.mem.Allocator,
     root: std.json.ObjectMap,
     current_gravity: types.GravityParams,
     ferr: *[]const u8,
-) FieldError!ui_shell.UiEvent {
+) FieldError!ui_contract.UiEvent {
     const ev_name = try reqString(arena, root, "event", ferr);
-    const tag = std.meta.stringToEnum(std.meta.Tag(ui_shell.UiEvent), ev_name) orelse {
+    const tag = std.meta.stringToEnum(std.meta.Tag(ui_contract.UiEvent), ev_name) orelse {
         ferr.* = "unknown ui_event name";
         return error.InvalidField;
     };
@@ -339,7 +323,7 @@ pub fn parseUiEvent(
                 ferr.* = "select_settings_tab requires string 'settings_tab'";
                 return error.InvalidField;
             };
-            const tab = std.meta.stringToEnum(ui_shell.SettingsTab, ts) orelse {
+            const tab = std.meta.stringToEnum(ui_contract.SettingsTab, ts) orelse {
                 ferr.* = "invalid settings_tab";
                 return error.InvalidField;
             };
@@ -424,7 +408,7 @@ pub fn parseUiEvent(
                 ferr.* = "begin_rebind requires string 'action'";
                 return error.InvalidField;
             };
-            const act = std.meta.stringToEnum(app_shell.GameAction, as) orelse {
+            const act = std.meta.stringToEnum(ui_input.GameAction, as) orelse {
                 ferr.* = "invalid action";
                 return error.InvalidField;
             };

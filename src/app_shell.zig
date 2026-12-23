@@ -1,15 +1,13 @@
-//! Shared application shell state (`AppState`), unified `UiEvent` dispatch, and
-//! thread-safe log routing (`stdout` default for interactive play vs. per-command
-//! capture + `stderr` fallback for `--debug-io`).
+//! Shared application shell state (`AppState`) and unified `UiEvent` / gameplay
+//! input dispatch shared across interactive desktop play and `--debug-io`.
 const std = @import("std");
 const app_build_options = @import("app_build_options");
-const ecs = @import("ecs");
 const gravity_sniper = @import("gravity_sniper");
 const controls = @import("platform/controls.zig");
 const ui_audio = @import("ui/audio.zig");
+const ui_contract = @import("ui/contract.zig");
 const ui_display = @import("ui/display.zig");
 const ui_perf = @import("ui/perf.zig");
-const ui_shell = @import("ui/shell.zig");
 
 pub const AppMode = enum {
     game,
@@ -17,39 +15,25 @@ pub const AppMode = enum {
 };
 
 const Game = gravity_sniper.Game;
-const sim_log = gravity_sniper.log;
 const leaderboard_mod = gravity_sniper.leaderboard;
 pub const KeyBindings = controls.KeyBindings;
 pub const GameAction = controls.GameAction;
 pub const AudioConfig = ui_audio.AudioConfig;
 pub const DisplayConfig = ui_display.DisplayConfig;
-pub const SettingsTab = ui_shell.SettingsTab;
+pub const SettingsTab = ui_contract.SettingsTab;
 
-/// Parses a simulation/CLI log level string into `ecs.LogLevel`.
-pub fn parseEcsLevel(text: []const u8) ?ecs.LogLevel {
-    const lvl = sim_log.Level.parse(text) orelse return null;
-    return switch (lvl) {
-        .off => .off,
-        .err => .err,
-        .warn => .warn,
-        .info => .info,
-        .debug => .debug,
-        .trace => .trace,
-    };
-}
-
-/// Per-frame external context combined with `AppState` to construct a `ui_shell.UiView`.
-/// Shared by interactive play (`main.zig`) and `--debug-io` so UI state cannot drift.
+/// Per-frame external context combined with `AppState` to construct a `ui_contract.UiView`.
+/// Shared by interactive play (`desktop_app.zig`) and `--debug-io` so UI state cannot drift.
 pub const UiViewContext = struct {
     snapshot: *const gravity_sniper.RenderSnapshot,
-    bindings: *const ui_shell.ActionKeyNames,
+    bindings: *const ui_contract.ActionKeyNames,
     display_metrics: ui_display.DisplayMetrics,
     monitor_resolution: ui_display.Resolution,
     available_resolutions: []const ui_display.Resolution,
     fps: i32 = 60,
     ui_time: f32 = 0.0,
     allow_gravity_window: bool = false,
-    editor: ?ui_shell.EditorView = null,
+    editor: ?ui_contract.EditorView = null,
 };
 
 pub const DisplayConfirmState = struct {
@@ -57,7 +41,7 @@ pub const DisplayConfirmState = struct {
     previous_resolution: ui_display.Resolution,
     remaining_sec: f32 = ui_display.CONFIRM_REVERT_SECONDS,
 
-    pub fn toView(self: DisplayConfirmState) ui_shell.DisplayConfirmView {
+    pub fn toView(self: DisplayConfirmState) ui_contract.DisplayConfirmView {
         return .{
             .remaining_sec = self.remaining_sec,
             .previous_mode = self.previous_mode,
@@ -155,13 +139,13 @@ pub const AppState = struct {
         self.display_draft = self.display;
     }
 
-    pub fn confirmView(self: *const AppState) ?ui_shell.DisplayConfirmView {
+    pub fn confirmView(self: *const AppState) ?ui_contract.DisplayConfirmView {
         const c = self.display_confirm orelse return null;
         return c.toView();
     }
 
-    /// Assembles a read-only `ui_shell.UiView` from `AppState` and per-frame shell context.
-    pub fn buildUiView(self: *const AppState, ctx: UiViewContext) ui_shell.UiView {
+    /// Assembles a read-only `ui_contract.UiView` from `AppState` and per-frame shell context.
+    pub fn buildUiView(self: *const AppState, ctx: UiViewContext) ui_contract.UiView {
         return .{
             .snapshot = ctx.snapshot,
             .bindings = ctx.bindings,
@@ -237,16 +221,104 @@ pub const AppState = struct {
     }
 };
 
+pub const NavInputMode = enum {
+    none,
+    menu,
+    text_submit,
+};
+
+/// Returns whether the user is currently typing a leaderboard name on `.course_complete`.
+pub fn isTypingPlayerName(game: *const Game) bool {
+    const rs = game.runState();
+    return rs.phase == .course_complete and !rs.score_submitted;
+}
+
+/// Determines which UI keyboard navigation mode is active for the current frame.
+pub fn navInputMode(app: *const AppState, game: *const Game) NavInputMode {
+    if (app.mode == .editor) return .none;
+    if (isTypingPlayerName(game)) return .text_submit;
+    if (game.runState().phase != .playing and app.capturing_action == null) return .menu;
+    return .none;
+}
+
+/// Routes a platform-agnostic `GameInputSnapshot` into `AppState` and `Game`
+/// (key rebind capture, Escape/Pause handling per `RunPhase`, gameplay controls,
+/// and player-name entry on `.course_complete`).
+pub fn handleGameInput(app: *AppState, game: *Game, input: controls.GameInputSnapshot) void {
+    if (app.capturing_action) |target_action| {
+        switch (input.capture) {
+            .none => {},
+            .cancel => app.capturing_action = null,
+            .key => |new_key| {
+                if (app.bindings.rebind(target_action, new_key)) {
+                    app.settings_dirty = true;
+                }
+                app.capturing_action = null;
+            },
+        }
+        game.setInput(.{});
+        return;
+    }
+
+    switch (game.runState().phase) {
+        .playing => {
+            if (input.pause_pressed) {
+                game.togglePause();
+                game.setInput(.{});
+            } else {
+                game.setInput(input.sim_input);
+            }
+        },
+        .paused => {
+            game.setInput(.{});
+            if (input.pause_pressed) {
+                game.togglePause();
+            }
+        },
+        .settings => {
+            game.setInput(.{});
+            if (input.pause_pressed) {
+                if (app.display_confirm != null) {
+                    app.revertPendingDisplay();
+                } else {
+                    app.syncDisplayDraft();
+                    game.closeSettings();
+                }
+            }
+        },
+        .practice_select, .leaderboard => {
+            game.setInput(.{});
+            if (input.pause_pressed) {
+                game.returnToTitle();
+            }
+        },
+        .course_complete => {
+            game.setInput(.{});
+            if (!game.runState().score_submitted) {
+                if (input.text_input.backspace) {
+                    app.popNameChar();
+                }
+                for (input.text_input.chars()) |ch| {
+                    app.pushNameChar(ch);
+                }
+            }
+        },
+        .title, .hole_clear => {
+            game.setInput(.{});
+        },
+    }
+}
+
 /// Dispatches a slice of typed `UiEvent`s against `AppState` and `Game`.
-/// Shared by both interactive play (`main.zig`) and `--debug-io` (`debug_io.zig`).
-pub fn handleUiEvents(allocator: std.mem.Allocator, app: *AppState, game: *Game, events: []const ui_shell.UiEvent) !void {
+/// Shared by both interactive play (`desktop_app.zig`) and `--debug-io` (`debug_io.zig`).
+pub fn handleUiEvents(allocator: std.mem.Allocator, app: *AppState, game: *Game, events: []const ui_contract.UiEvent) !void {
     for (events) |ev| {
         try handleUiEvent(allocator, app, game, ev);
     }
 }
 
 /// Dispatches a single typed `UiEvent` against `AppState` and `Game`.
-pub fn handleUiEvent(allocator: std.mem.Allocator, app: *AppState, game: *Game, ev: ui_shell.UiEvent) !void {
+pub fn handleUiEvent(allocator: std.mem.Allocator, app: *AppState, game: *Game, ev: ui_contract.UiEvent) !void {
     switch (ev) {
         .step_pack => |delta| try app.stepPack(delta, game),
         .select_pack => |idx| try app.selectPack(idx, game),
@@ -374,275 +446,11 @@ pub fn handleUiEvent(allocator: std.mem.Allocator, app: *AppState, game: *Game, 
     }
 }
 
-/// Bounded fixed-capacity log capture buffer used during `--debug-io` command execution.
-/// Never allocates and tracks overflow via `truncated_count`.
-pub const LogCapture = struct {
-    pub const max_lines: usize = 256;
-    pub const max_bytes: usize = 32 * 1024;
-
-    storage: [max_bytes]u8 = undefined,
-    used_bytes: usize = 0,
-    line_starts: [max_lines]u32 = undefined,
-    line_lens: [max_lines]u32 = undefined,
-    line_count: usize = 0,
-    truncated_count: u32 = 0,
-
-    pub fn reset(self: *LogCapture) void {
-        self.used_bytes = 0;
-        self.line_count = 0;
-        self.truncated_count = 0;
-    }
-
-    pub fn push(self: *LogCapture, line: []const u8) void {
-        if (self.line_count >= max_lines or self.used_bytes + line.len > max_bytes) {
-            self.truncated_count += 1;
-            return;
-        }
-        const start = self.used_bytes;
-        @memcpy(self.storage[start .. start + line.len], line);
-        self.line_starts[self.line_count] = @intCast(start);
-        self.line_lens[self.line_count] = @intCast(line.len);
-        self.line_count += 1;
-        self.used_bytes += line.len;
-    }
-
-    pub fn lineAt(self: *const LogCapture, index: usize) []const u8 {
-        const start: usize = self.line_starts[index];
-        const len: usize = self.line_lens[index];
-        return self.storage[start .. start + len];
-    }
-};
-
-var log_lock: std.atomic.Value(bool) = .init(false);
-var debug_io_mode: bool = false;
-var active_capture: ?*LogCapture = null;
-
-fn acquireLogLock() void {
-    while (log_lock.swap(true, .acquire)) {
-        std.atomic.spinLoopHint();
-    }
-}
-
-fn releaseLogLock() void {
-    log_lock.store(false, .release);
-}
-
-fn simCaptureSink(level: sim_log.Level, category: sim_log.Category, message: []const u8) void {
-    acquireLogLock();
-    defer releaseLogLock();
-    if (active_capture) |cap| {
-        var line_buf: [1024]u8 = undefined;
-        const line = std.fmt.bufPrint(&line_buf, "[sim][{s}] [{s}] {s}", .{
-            level.asText(),
-            @tagName(category),
-            message,
-        }) catch return;
-        cap.push(line);
-    }
-}
-
-fn ecsCaptureSink(level: ecs.LogLevel, category: ecs.log.Category, message: []const u8) void {
-    acquireLogLock();
-    defer releaseLogLock();
-    if (active_capture) |cap| {
-        var line_buf: [1024]u8 = undefined;
-        const line = std.fmt.bufPrint(&line_buf, "[zecs][{s}] [{s}] {s}", .{
-            @tagName(level),
-            @tagName(category),
-            message,
-        }) catch return;
-        cap.push(line);
-    }
-}
-
-/// Switches out-of-band log routing between `stdout` (default interactive play)
-/// and `stderr` (`--debug-io` mode so `stdout` stays strictly valid JSONL).
-pub fn setDebugIoLogMode(enabled: bool) void {
-    acquireLogLock();
-    defer releaseLogLock();
-    debug_io_mode = enabled;
-    if (!enabled) {
-        active_capture = null;
-        sim_log.setSink(null);
-        ecs.log.setSink(null);
-    }
-}
-
-pub fn isDebugIoLogMode() bool {
-    acquireLogLock();
-    defer releaseLogLock();
-    return debug_io_mode;
-}
-
-/// Begins capturing subsequent `.sim` / `.zecs` / application logs into `capture`.
-pub fn beginLogCapture(capture: *LogCapture) void {
-    acquireLogLock();
-    defer releaseLogLock();
-    capture.reset();
-    active_capture = capture;
-    sim_log.setSink(simCaptureSink);
-    ecs.log.setSink(ecsCaptureSink);
-}
-
-/// Stops capturing logs into the active `LogCapture` buffer.
-pub fn endLogCapture() void {
-    acquireLogLock();
-    defer releaseLogLock();
-    active_capture = null;
-    sim_log.setSink(null);
-    ecs.log.setSink(null);
-}
-
-/// Routes `std.log` (including `.sim` and `.zecs` scoped logs) to:
-/// 1. `active_capture` when a debug-IO command is capturing logs,
-/// 2. `stderr` when in `--debug-io` mode outside an active capture,
-/// 3. `stdout` during normal interactive play.
-pub fn logFn(
-    comptime message_level: std.log.Level,
-    comptime scope: @EnumLiteral(),
-    comptime format: []const u8,
-    args: anytype,
-) void {
-    const io = std.Options.debug_io;
-    const prev = io.swapCancelProtection(.blocked);
-    defer _ = io.swapCancelProtection(prev);
-
-    acquireLogLock();
-    defer releaseLogLock();
-
-    if (active_capture) |cap| {
-        var line_buf: [1024]u8 = undefined;
-        const line = std.fmt.bufPrint(&line_buf, "[{s}][{s}] " ++ format, .{
-            @tagName(scope),
-            message_level.asText(),
-        } ++ args) catch blk: {
-            // Fall back to truncated prefix when a single formatted log line exceeds 1024 bytes.
-            break :blk std.fmt.bufPrint(&line_buf, "[{s}][{s}] <log line truncated>", .{
-                @tagName(scope),
-                message_level.asText(),
-            }) catch return;
-        };
-        cap.push(line);
-        return;
-    }
-
-    var buf: [1024]u8 = undefined;
-    const file = if (debug_io_mode) std.Io.File.stderr() else std.Io.File.stdout();
-    var writer = file.writer(io, &buf);
-    writer.interface.print("[{s}][{s}] " ++ format ++ "\n", .{
-        @tagName(scope),
-        message_level.asText(),
-    } ++ args) catch return;
-    writer.interface.flush() catch return;
-}
-
-/// Routes a pre-formatted log line from an external source (e.g. Raylib C TraceLog)
-/// through the active per-command `LogCapture`, or to `stderr` in `--debug-io` mode
-/// (and `stdout` in normal interactive play).
-pub fn emitExternalLog(scope: []const u8, level: []const u8, message: []const u8) void {
-    const io = std.Options.debug_io;
-    const prev = io.swapCancelProtection(.blocked);
-    defer _ = io.swapCancelProtection(prev);
-
-    acquireLogLock();
-    defer releaseLogLock();
-
-    if (active_capture) |cap| {
-        var line_buf: [1024]u8 = undefined;
-        const line = std.fmt.bufPrint(&line_buf, "[{s}][{s}] {s}", .{
-            scope,
-            level,
-            message,
-        }) catch blk: {
-            const prefix = std.fmt.bufPrint(&line_buf, "[{s}][{s}] ", .{ scope, level }) catch return;
-            const avail = line_buf.len - prefix.len;
-            const copy_len = @min(message.len, avail);
-            @memcpy(line_buf[prefix.len .. prefix.len + copy_len], message[0..copy_len]);
-            break :blk line_buf[0 .. prefix.len + copy_len];
-        };
-        cap.push(line);
-        return;
-    }
-
-    var buf: [1024]u8 = undefined;
-    const file = if (debug_io_mode) std.Io.File.stderr() else std.Io.File.stdout();
-    var writer = file.writer(io, &buf);
-    writer.interface.print("[{s}][{s}] {s}\n", .{ scope, level, message }) catch return;
-    writer.interface.flush() catch return;
-}
-
 // ====================================================================
 // TESTS
 // ====================================================================
 
 const testing = std.testing;
-
-test "LogCapture enforces line and byte bounds and tracks truncation count" {
-    var cap: LogCapture = .{};
-    cap.push("first line");
-    cap.push("second line");
-    try testing.expectEqual(@as(usize, 2), cap.line_count);
-    try testing.expectEqual(@as(u32, 0), cap.truncated_count);
-    try testing.expectEqualStrings("first line", cap.lineAt(0));
-    try testing.expectEqualStrings("second line", cap.lineAt(1));
-
-    // Fill past max_lines and verify overflow increments truncated_count safely.
-    var i: usize = 2;
-    while (i < LogCapture.max_lines + 5) : (i += 1) {
-        cap.push("x");
-    }
-    try testing.expectEqual(LogCapture.max_lines, cap.line_count);
-    try testing.expectEqual(@as(u32, 5), cap.truncated_count);
-
-    // Reset clears both stored lines and truncation counter.
-    cap.reset();
-    try testing.expectEqual(@as(usize, 0), cap.line_count);
-    try testing.expectEqual(@as(u32, 0), cap.truncated_count);
-
-    // Byte bound check.
-    var big_chunk: [1024]u8 = @splat('a');
-    var j: usize = 0;
-    while (j < 40) : (j += 1) {
-        cap.push(&big_chunk);
-    }
-    try testing.expectEqual(@as(usize, 32), cap.line_count);
-    try testing.expectEqual(@as(u32, 8), cap.truncated_count);
-}
-
-test "logFn captures scoped .sim logs during capture window and restores default mode" {
-    if (comptime !sim_log.compiled_in) return;
-
-    const prev_level = sim_log.getLevel();
-    const prev_cats = sim_log.getCategories();
-    const prev_debug_mode = isDebugIoLogMode();
-    defer {
-        sim_log.setLevel(prev_level);
-        sim_log.setCategories(prev_cats);
-        endLogCapture();
-        setDebugIoLogMode(prev_debug_mode);
-    }
-
-    sim_log.setLevel(.debug);
-    sim_log.setCategories(.{ .physics = true });
-
-    var cap: LogCapture = .{};
-    setDebugIoLogMode(true);
-    try testing.expect(isDebugIoLogMode());
-
-    beginLogCapture(&cap);
-    sim_log.debug(.physics, "test_capture_msg val={d}", .{42});
-    logFn(.info, .app, "direct_log_fn val={d}", .{7});
-    endLogCapture();
-
-    try testing.expectEqual(@as(usize, 2), cap.line_count);
-    try testing.expectEqual(@as(u32, 0), cap.truncated_count);
-    try testing.expect(std.mem.indexOf(u8, cap.lineAt(0), "[sim][debug]") != null);
-    try testing.expect(std.mem.indexOf(u8, cap.lineAt(0), "test_capture_msg val=42") != null);
-    try testing.expect(std.mem.indexOf(u8, cap.lineAt(1), "[app][info] direct_log_fn val=7") != null);
-
-    setDebugIoLogMode(false);
-    try testing.expect(!isDebugIoLogMode());
-}
 
 test "handleUiEvents shares unified dispatch across Cosmic Golf modes, pack switching, and toggles" {
     const fixtures = gravity_sniper.test_fixtures;
@@ -733,30 +541,10 @@ test "handleUiEvents handles immediate UI scale / render res and Apply -> Keep /
     try testing.expectEqual(@as(u32, 900), app.display.window_resolution.height);
 }
 
-test "emitExternalLog captures external platform messages inside active capture window" {
-    const prev_debug_mode = isDebugIoLogMode();
-    defer {
-        endLogCapture();
-        setDebugIoLogMode(prev_debug_mode);
-    }
-
-    var cap: LogCapture = .{};
-    setDebugIoLogMode(true);
-    beginLogCapture(&cap);
-    emitExternalLog("raylib", "warn", "SHADER: failed to compile fragment shader");
-    endLogCapture();
-
-    try testing.expectEqual(@as(usize, 1), cap.line_count);
-    try testing.expectEqualStrings(
-        "[raylib][warn] SHADER: failed to compile fragment shader",
-        cap.lineAt(0),
-    );
-}
-
 test "AppState.buildUiView shares display/monitor view and respects allow_gravity_window policy" {
     var app: AppState = .{ .show_perf = true, .show_gravity = true };
     const snap: gravity_sniper.RenderSnapshot = .{};
-    const kb = ui_shell.ActionKeyNames.defaults();
+    const kb = ui_contract.ActionKeyNames.defaults();
     var res_buf: [ui_display.STANDARD_RESOLUTIONS.len]ui_display.Resolution = undefined;
     const avail = ui_display.filterResolutionsForMonitor(2560, 1440, &res_buf);
     const metrics = ui_display.resolveDisplayMetrics(2560, 1440, 1.0, app.display);
@@ -783,8 +571,6 @@ test "AppState.buildUiView shares display/monitor view and respects allow_gravit
         .allow_gravity_window = true,
     });
     try testing.expect(debug_view.show_gravity_window);
-    try testing.expectEqual(ecs.LogLevel.warn, parseEcsLevel("warning").?);
-    try testing.expect(parseEcsLevel("bogus") == null);
 }
 
 test "handleUiEvents applies audio volume and mute changes immediately with settings_dirty" {
@@ -806,4 +592,182 @@ test "handleUiEvents applies audio volume and mute changes immediately with sett
     try testing.expect(app.audio.sfx_muted);
     try testing.expect(app.display_confirm == null);
     try testing.expect(app.settings_dirty);
+}
+
+test "handleGameInput and navInputMode route capture, pause, settings revert, and menus without Raylib" {
+    const fixtures = gravity_sniper.test_fixtures;
+    var app: AppState = .{};
+    defer app.deinit(testing.allocator);
+    var game = try Game.init(testing.allocator, .{});
+    defer game.deinit();
+
+    try app.catalog.addPack(testing.allocator, try fixtures.createTestPack(testing.allocator));
+    try app.selectPack(0, &game);
+
+    // On title screen: menu nav active.
+    try testing.expectEqual(NavInputMode.menu, navInputMode(&app, &game));
+
+    // In playing phase: nav is none; pause_pressed toggles pause; pause_pressed again resumes.
+    try game.startCourse();
+    try testing.expectEqual(NavInputMode.none, navInputMode(&app, &game));
+    handleGameInput(&app, &game, .{ .pause_pressed = true });
+    try testing.expectEqual(gravity_sniper.types.RunPhase.paused, game.runState().phase);
+    try testing.expectEqual(NavInputMode.menu, navInputMode(&app, &game));
+    handleGameInput(&app, &game, .{ .pause_pressed = true });
+    try testing.expectEqual(gravity_sniper.types.RunPhase.playing, game.runState().phase);
+
+    // Key capture mode disables menu nav and cancels cleanly on .cancel.
+    app.capturing_action = .fire;
+    try testing.expectEqual(NavInputMode.none, navInputMode(&app, &game));
+    handleGameInput(&app, &game, .{ .capture = .cancel });
+    try testing.expect(app.capturing_action == null);
+
+    // Settings with pending display confirm: pause_pressed reverts display first, then closes settings.
+    try handleUiEvents(testing.allocator, &app, &game, &.{
+        .open_settings,
+        .{ .set_draft_window_mode = .fullscreen },
+        .apply_display_mode,
+    });
+    try testing.expect(app.display_confirm != null);
+    handleGameInput(&app, &game, .{ .pause_pressed = true });
+    try testing.expect(app.display_confirm == null);
+    try testing.expectEqual(gravity_sniper.types.RunPhase.settings, game.runState().phase);
+    handleGameInput(&app, &game, .{ .pause_pressed = true });
+    try testing.expectEqual(gravity_sniper.types.RunPhase.paused, game.runState().phase);
+
+    // Editor mode suppresses game nav input.
+    app.mode = .editor;
+    try testing.expectEqual(NavInputMode.none, navInputMode(&app, &game));
+}
+
+test "End-to-end Cosmic Golf: 10-hole Course submission, Practice exclusion, and full-phase pipeline rendering" {
+    const zrend = @import("zrend");
+    const game_render = @import("game_render/root.zig");
+    const ui_fonts = @import("ui/fonts.zig");
+    const ui_shell = @import("ui/shell.zig");
+    const types = gravity_sniper.types;
+
+    const allocator = testing.allocator;
+
+    var nb = zrend.NullBackend.init(allocator);
+    defer nb.deinit();
+
+    var proc_atlas = try game_render.ProceduralAtlas.init(allocator);
+    defer proc_atlas.deinit(allocator);
+
+    const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
+    defer nb.destroyTexture(font_tex);
+
+    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex, 1.0);
+    defer font_set.deinit(allocator, null);
+    ui_fonts.setActiveFonts(&font_set);
+    defer ui_fonts.setActiveFonts(null);
+
+    var pipe = try game_render.initGamePipeline(zrend.NullBackend, allocator, &nb, &proc_atlas, 1280, 800, game_render.headlessShaders());
+    defer pipe.deinit(&nb);
+
+    var ui = try ui_shell.UiShell.init(allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
+    defer ui.deinit();
+
+    var app: AppState = .{};
+    defer app.deinit(allocator);
+    var game = try Game.init(allocator, .{});
+    defer game.deinit();
+    const test_pack = try gravity_sniper.test_fixtures.createTestPack(allocator);
+    try app.catalog.addPack(allocator, test_pack);
+    try app.selectPack(0, &game);
+    const active_pack = app.activePack().?;
+    const total_holes = active_pack.holeCount();
+    var vfx_state = game_render.VfxState.init();
+    const kb = ui_contract.ActionKeyNames.defaults();
+
+    // 1. Complete a full Course Mode run (verifying each hole advances and locks strokes).
+    try handleUiEvent(allocator, &app, &game, .start_course);
+    var h: u32 = 1;
+    while (h <= total_holes) : (h += 1) {
+        try testing.expectEqual(h, game.runState().hole_index);
+        const orig_hole = active_pack.holeByIndex(h).?;
+        var simple_hole: types.HoleSpec = .{
+            .hole_index = h,
+            .name = orig_hole.name,
+            .par = orig_hole.par,
+            .tee_y = 360.0,
+            .target_count = 1,
+        };
+        simple_hole.targets[0] = .{ .radius = 30.0, .motion = .{ .static = .{ .x = 800.0, .y = 360.0 } } };
+        try game.loadHoleSpec(simple_hole);
+
+        game.setInput(.{ .fire = true });
+        _ = try game.stepFrame(types.FIXED_DT);
+        game.setInput(.{});
+        for (0..180) |_| {
+            _ = try game.stepFrame(types.FIXED_DT);
+            if (game.runState().phase != .playing) break;
+        }
+        if (h < total_holes) {
+            try testing.expectEqual(types.RunPhase.hole_clear, game.runState().phase);
+            try handleUiEvent(allocator, &app, &game, .continue_summary);
+        } else {
+            try testing.expectEqual(types.RunPhase.course_complete, game.runState().phase);
+        }
+    }
+
+    // Submit score -> populates both Course Leaderboard and all Per-Stage Leaderboards for this pack.
+    try handleUiEvent(allocator, &app, &game, .submit_course_score);
+    try testing.expect(game.runState().score_submitted);
+    const pboard = app.leaderboard.findPack(active_pack.idSlice()).?;
+    try testing.expectEqual(@as(usize, 1), pboard.course_board.count);
+    try testing.expectEqual(total_holes, pboard.course_board.slice()[0].strokes);
+    for (0..total_holes) |idx| {
+        try testing.expectEqual(@as(usize, 1), pboard.stage_boards[idx].count);
+        try testing.expectEqual(@as(u32, 1), pboard.stage_boards[idx].slice()[0].strokes);
+    }
+
+    // 2. Practice Mode hole selection, replay, and sink NEVER mutates leaderboards.
+    try handleUiEvent(allocator, &app, &game, .{ .start_practice = 5 });
+    try testing.expectEqual(types.PlayMode.practice, game.runState().play_mode);
+    try testing.expect(try game.replayHole());
+    try handleUiEvent(allocator, &app, &game, .submit_course_score);
+    try testing.expectEqual(@as(usize, 1), pboard.course_board.count);
+
+    // 3. Render every single Golf UI phase through the full headless pipeline with zero errors/leaks.
+    const all_phases = [_]types.RunPhase{
+        .title,
+        .practice_select,
+        .leaderboard,
+        .playing,
+        .hole_clear,
+        .course_complete,
+        .paused,
+        .settings,
+    };
+    try game.startPractice(10);
+    for (all_phases) |p| {
+        game.world.stores.run.getMut().phase = p;
+        try game.refreshSnapshot(0.0);
+        vfx_state.update(game.renderSnapshot(), types.FIXED_DT);
+        ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+            .snapshot = game.renderSnapshot(),
+            .bindings = &kb,
+            .packs = app.catalog.slice(),
+            .selected_pack_index = app.selected_pack_index,
+            .leaderboard = &app.leaderboard,
+            .leaderboard_tab = 0,
+            .player_name = app.playerName(),
+            .ui_time = vfx_state.elapsed_time,
+        });
+        const ctx: game_render.FrameCtx = .{
+            .snapshot = game.renderSnapshot(),
+            .playfield_slot = game_render.toZrendRect(ui.playfieldBoxPhysical()),
+            .shake_offset = vfx_state.shakeOffset(),
+            .display_time = vfx_state.elapsed_time,
+            .clay_commands = ui.renderCommands(),
+            .fonts = &font_set,
+            .vfx = &vfx_state,
+        };
+        try pipe.renderFrame(&nb, 1280, 800, &ctx);
+        try testing.expectEqual(@as(usize, 0), ui.errorCount());
+        try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
+        try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+    }
 }

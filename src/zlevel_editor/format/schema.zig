@@ -66,6 +66,24 @@ pub const PropDef = struct {
         }
         return false;
     }
+
+    pub fn clampValue(self: *const PropDef, value: doc.PropValue) doc.PropValue {
+        return switch (value) {
+            .float => |v| blk: {
+                var out = if (std.math.isFinite(v)) v else self.default_value.float;
+                if (self.min_value) |mn| out = @max(out, mn);
+                if (self.max_value) |mx| out = @min(out, mx);
+                break :blk .{ .float = out };
+            },
+            .int => |v| blk: {
+                var out = v;
+                if (self.min_value) |mn| out = @max(out, @as(i64, @intFromFloat(mn)));
+                if (self.max_value) |mx| out = @min(out, @as(i64, @intFromFloat(mx)));
+                break :blk .{ .int = out };
+            },
+            else => value,
+        };
+    }
 };
 
 pub const LinkRule = struct {

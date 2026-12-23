@@ -3,6 +3,7 @@ const std = @import("std");
 const ecs = @import("ecs");
 const world_mod = @import("world.zig");
 const systems = @import("systems.zig");
+const render_system = @import("render_system.zig");
 
 pub const SimSchedule = ecs.Schedule(world_mod.GameWorld, world_mod.SimCtx, .{
     ecs.stage(.input, .{
@@ -28,7 +29,7 @@ pub const SimSchedule = ecs.Schedule(world_mod.GameWorld, world_mod.SimCtx, .{
 
 pub const RenderSchedule = ecs.Schedule(world_mod.GameWorld, world_mod.RenderCtx, .{
     ecs.stage(.render, .{
-        systems.RenderSystem,
+        render_system.RenderSystem,
     }),
 });
 

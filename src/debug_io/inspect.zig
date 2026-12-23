@@ -148,9 +148,9 @@ pub fn writeUiJson(session: anytype, jw: *std.json.Stringify) !void {
         try jw.write(null);
     }
     try jw.objectField("focused_id");
-    try jw.write(session.ui.focused_id);
+    try jw.write(session.ui.focus.focused_id);
     try jw.objectField("focusable_count");
-    try jw.write(session.ui.focus_count);
+    try jw.write(session.ui.focus.count);
     try jw.objectField("render_command_count");
     try jw.write(session.ui.last_commands.len);
     try jw.objectField("show_perf");

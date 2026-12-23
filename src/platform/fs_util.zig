@@ -48,6 +48,15 @@ pub fn readBytes(io: std.Io, allocator: std.mem.Allocator, path: []const u8) ![]
     return try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(MAX_READ_BYTES));
 }
 
+/// Reads an entire file at `path` into an owned NUL-terminated buffer (e.g. GLSL shader source).
+pub fn readFileZ(io: std.Io, allocator: std.mem.Allocator, path: []const u8) ![:0]u8 {
+    const bytes = try readBytes(io, allocator, path);
+    defer allocator.free(bytes);
+    const out = try allocator.allocSentinel(u8, bytes.len, 0);
+    @memcpy(out, bytes);
+    return out;
+}
+
 /// Writes `bytes` directly to `path` (truncating any existing file).
 pub fn writeBytesDirect(io: std.Io, path: []const u8, bytes: []const u8) !void {
     if (std.fs.path.isAbsolute(path)) {

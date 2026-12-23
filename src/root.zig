@@ -12,6 +12,7 @@ pub const components = @import("sim/components.zig");
 pub const snapshot = @import("sim/snapshot.zig");
 pub const world = @import("sim/world.zig");
 pub const systems = @import("sim/systems.zig");
+pub const render_system = @import("sim/render_system.zig");
 pub const schedules = @import("sim/schedules.zig");
 pub const game = @import("sim/game.zig");
 

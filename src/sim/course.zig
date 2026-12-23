@@ -68,6 +68,36 @@ pub const CoursePack = struct {
         self.* = .empty;
     }
 
+    /// Replaces this pack's metadata and holes from `id`/`name`/`chapter`/`holes_in`,
+    /// reusing the existing slice allocation whenever the hole count matches.
+    pub fn copyFrom(
+        self: *CoursePack,
+        allocator: std.mem.Allocator,
+        id: types.PackId,
+        name: types.PackName,
+        chapter: u32,
+        holes_in: []const HoleSpec,
+    ) std.mem.Allocator.Error!void {
+        if (self.holes.len == holes_in.len) {
+            self.id = id;
+            self.name = name;
+            self.chapter = chapter;
+            if (holes_in.len > 0) @memcpy(self.holes, holes_in);
+            return;
+        }
+        if (holes_in.len == 0) {
+            self.deinit(allocator);
+            self.id = id;
+            self.name = name;
+            self.chapter = chapter;
+            return;
+        }
+        var next = try CoursePack.init(allocator, id.slice(), name.slice(), chapter, holes_in);
+        next.id = id;
+        self.deinit(allocator);
+        self.* = next;
+    }
+
     pub fn idSlice(self: *const CoursePack) []const u8 {
         return self.id.slice();
     }

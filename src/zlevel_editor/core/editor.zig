@@ -236,13 +236,7 @@ pub const Editor = struct {
     // ------------------------------------------------------------------------
 
     pub fn setMetaProp(self: *Editor, name: []const u8, value: format.PropValue) std.mem.Allocator.Error!bool {
-        var clamped = value;
-        for (self.schema.meta_fields) |mf| {
-            if (std.mem.eql(u8, mf.name, name)) {
-                clamped = clampPropValue(&mf, value);
-                break;
-            }
-        }
+        const clamped = if (self.schema.findMetaField(name)) |mf| mf.clampValue(value) else value;
         if (self.level.findMeta(name)) |existing| {
             if (existing.eql(clamped)) return false;
         }
@@ -326,7 +320,7 @@ pub const Editor = struct {
         var clamped = value;
         if (self.schema.findKind(ent.kind)) |kdef| {
             if (kdef.findProp(name)) |pdef| {
-                clamped = clampPropValue(pdef, value);
+                clamped = pdef.clampValue(value);
             }
         }
         if (ent.findProp(name)) |existing| {
@@ -425,22 +419,11 @@ pub const Editor = struct {
         try self.history.pushDiscreteBefore(self.allocator, &self.level);
 
         _ = self.level.removeEntity(self.allocator, id);
+        self.level.removeLinksTo(self.allocator, id);
         if (partner_id) |pid| {
             if (pid != id) {
                 _ = self.level.removeEntity(self.allocator, pid);
-            }
-        }
-        // Scrub any remaining references to deleted IDs
-        for (self.level.entities.items) |*other| {
-            var i: usize = 0;
-            while (i < other.links.items.len) {
-                const tid = other.links.items[i].target_id;
-                if (tid == id or (partner_id != null and tid == partner_id.?)) {
-                    other.links.items[i].deinit(self.allocator);
-                    _ = other.links.orderedRemove(i);
-                } else {
-                    i += 1;
-                }
+                self.level.removeLinksTo(self.allocator, pid);
             }
         }
 
@@ -514,13 +497,54 @@ pub const Editor = struct {
     // ------------------------------------------------------------------------
 
     pub fn update(self: *Editor, input: CanvasInput) std.mem.Allocator.Error!void {
-        // Advance preview time without mutating document or dirty state
         if (self.preview_playing and input.dt > 0.0) {
             self.preview_time += input.dt;
             if (self.preview_time > 60.0) self.preview_time -= 60.0;
         }
 
-        // Global shortcuts
+        try self.handleShortcuts(input);
+
+        self.cursor_in_viewport = input.pointer_in_viewport;
+        self.cursor_bypass_snap = input.alt_down;
+        self.cursor_world = self.camera.screenToWorld(input.pointer_screen, input.viewport, self.level.bounds);
+
+        if (input.pointer_in_viewport and @abs(input.wheel_y) > 1e-4) {
+            const factor = std.math.pow(f32, 1.12, input.wheel_y);
+            self.camera.zoomAt(input.pointer_screen, factor, input.viewport, self.level.bounds);
+            self.cursor_world = self.camera.screenToWorld(input.pointer_screen, input.viewport, self.level.bounds);
+        }
+
+        if (input.pointer_in_viewport and input.right_pressed and self.tool == .place) {
+            self.tool = .select;
+            return;
+        }
+
+        if (try self.stepActiveDrag(input)) return;
+
+        if (!input.pointer_in_viewport) {
+            self.hovered_id = null;
+            self.hovered_handle = null;
+            return;
+        }
+
+        if (input.middle_pressed or (input.right_pressed and self.tool == .select) or (input.space_down and input.left_pressed)) {
+            self.drag = .{ .pan = .{ .last_screen = input.pointer_screen } };
+            return;
+        }
+
+        switch (self.tool) {
+            .place => |kind| {
+                self.hovered_id = null;
+                self.hovered_handle = null;
+                if (input.left_pressed) {
+                    _ = try self.placeEntityAt(kind, self.cursor_world, input.alt_down);
+                }
+            },
+            .select => try self.updateHoverAndSelect(input),
+        }
+    }
+
+    fn handleShortcuts(self: *Editor, input: CanvasInput) std.mem.Allocator.Error!void {
         if (input.key_undo) _ = try self.undo();
         if (input.key_redo) _ = try self.redo();
         if (input.key_delete) _ = try self.deleteSelected();
@@ -542,25 +566,9 @@ pub const Editor = struct {
                 self.selected_id = null;
             }
         }
+    }
 
-        self.cursor_in_viewport = input.pointer_in_viewport;
-        self.cursor_bypass_snap = input.alt_down;
-        self.cursor_world = self.camera.screenToWorld(input.pointer_screen, input.viewport, self.level.bounds);
-
-        // Zoom on wheel inside viewport
-        if (input.pointer_in_viewport and @abs(input.wheel_y) > 1e-4) {
-            const factor = std.math.pow(f32, 1.12, input.wheel_y);
-            self.camera.zoomAt(input.pointer_screen, factor, input.viewport, self.level.bounds);
-            self.cursor_world = self.camera.screenToWorld(input.pointer_screen, input.viewport, self.level.bounds);
-        }
-
-        // Right-click cancels placement mode
-        if (input.pointer_in_viewport and input.right_pressed and self.tool == .place) {
-            self.tool = .select;
-            return;
-        }
-
-        // Active drag continuation / completion
+    fn stepActiveDrag(self: *Editor, input: CanvasInput) std.mem.Allocator.Error!bool {
         switch (self.drag) {
             .pan => |*p| {
                 const still_panning = input.middle_down or input.right_down or (input.space_down and input.left_down);
@@ -571,13 +579,13 @@ pub const Editor = struct {
                     self.camera.panScreenDelta(delta, input.viewport, self.level.bounds);
                     p.last_screen = input.pointer_screen;
                 }
-                return;
+                return true;
             },
             .move_entity => |*m| {
                 if (!input.left_down or input.left_released) {
                     _ = try self.commitEditTransaction();
                     self.drag = .none;
-                    return;
+                    return true;
                 }
                 if (self.level.findEntityMut(m.entity_id)) |ent| {
                     const delta = self.cursor_world.sub(m.grab_world);
@@ -593,13 +601,13 @@ pub const Editor = struct {
                         self.revision += 1;
                     }
                 }
-                return;
+                return true;
             },
             .handle => |h| {
                 if (!input.left_down or input.left_released) {
                     _ = try self.commitEditTransaction();
                     self.drag = .none;
-                    return;
+                    return true;
                 }
                 if (self.level.findEntityMut(h.entity_id)) |ent| {
                     const kdef = self.schema.findKind(ent.kind);
@@ -614,37 +622,13 @@ pub const Editor = struct {
                     );
                     self.revision += 1;
                 }
-                return;
+                return true;
             },
-            .none => {},
+            .none => return false,
         }
+    }
 
-        if (!input.pointer_in_viewport) {
-            self.hovered_id = null;
-            self.hovered_handle = null;
-            return;
-        }
-
-        // Start pan (middle button, right button in select mode, or space + left button)
-        if (input.middle_pressed or (input.right_pressed and self.tool == .select) or (input.space_down and input.left_pressed)) {
-            self.drag = .{ .pan = .{ .last_screen = input.pointer_screen } };
-            return;
-        }
-
-        // Palette placement mode
-        switch (self.tool) {
-            .place => |kind| {
-                self.hovered_id = null;
-                self.hovered_handle = null;
-                if (input.left_pressed) {
-                    _ = try self.placeEntityAt(kind, self.cursor_world, input.alt_down);
-                }
-                return;
-            },
-            .select => {},
-        }
-
-        // Smart Select hover & press handling
+    fn updateHoverAndSelect(self: *Editor, input: CanvasInput) std.mem.Allocator.Error!void {
         self.hovered_handle = null;
         if (self.selectedEntity()) |sel| {
             self.hovered_handle = handles_mod.hitTestHandle(
@@ -661,7 +645,6 @@ pub const Editor = struct {
         self.hovered_id = self.hitTestTopEntity(self.cursor_world, scale);
 
         if (input.left_pressed) {
-            // 1. Selected entity handle takes highest priority
             if (self.hovered_handle) |hkind| {
                 if (self.selected_id) |sid| {
                     try self.beginEditTransaction();
@@ -669,7 +652,6 @@ pub const Editor = struct {
                     return;
                 }
             }
-            // 2. Entity body selection + drag start
             if (self.hovered_id) |hit_id| {
                 self.selected_id = hit_id;
                 if (self.level.findEntity(hit_id)) |ent| {
@@ -735,24 +717,6 @@ pub const Editor = struct {
         }
     }
 };
-
-fn clampPropValue(pdef: *const format.PropDef, value: format.PropValue) format.PropValue {
-    return switch (value) {
-        .float => |v| blk: {
-            var out = if (std.math.isFinite(v)) v else pdef.default_value.float;
-            if (pdef.min_value) |mn| out = @max(out, mn);
-            if (pdef.max_value) |mx| out = @min(out, mx);
-            break :blk .{ .float = out };
-        },
-        .int => |v| blk: {
-            var out = v;
-            if (pdef.min_value) |mn| out = @max(out, @as(i64, @intFromFloat(mn)));
-            if (pdef.max_value) |mx| out = @min(out, @as(i64, @intFromFloat(mx)));
-            break :blk .{ .int = out };
-        },
-        else => value,
-    };
-}
 
 fn applySchemaDefaultMeta(allocator: std.mem.Allocator, level: *Level, schema: *const Schema) std.mem.Allocator.Error!void {
     for (schema.meta_fields) |mf| {

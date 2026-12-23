@@ -5,8 +5,8 @@
 const std = @import("std");
 const clay = @import("clay");
 const zrend = @import("zrend");
+const ui_contract = @import("../ui/contract.zig");
 const ui_fonts = @import("../ui/fonts.zig");
-const ui_shell = @import("../ui/shell.zig");
 const ui_theme = @import("../ui/theme.zig");
 const ui_perf = @import("../ui/perf.zig");
 const ui_widgets = @import("../ui/widgets.zig");
@@ -45,6 +45,15 @@ fn toCornerRadiusScaled(cr: clay.CornerRadius, scale: f32) CornerRadius {
     };
 }
 
+fn drawMaybeRoundedRect(batch: *OrderedBatch, rect: Rect, corner_radius: CornerRadius, col: Color) !void {
+    if (col.a == 0) return;
+    if (corner_radius.isZero()) {
+        try batch.drawRect(rect, col);
+    } else {
+        try batch.drawRoundedRect(rect, corner_radius, col);
+    }
+}
+
 /// Emits every Clay render command in strict painter's order into `batch`, scaling all
 /// logical Clay coordinates, radii, borders, scissors, typography, and custom widgets
 /// uniformly by `ui_scale` into physical render-surface pixels.
@@ -63,14 +72,7 @@ pub fn drawClayCommands(
         switch (cmd.payload()) {
             .none => {},
             .rectangle => |data| {
-                const col = toColor(data.background_color);
-                if (col.a == 0) continue;
-                const cr = toCornerRadiusScaled(data.corner_radius, s);
-                if (cr.isZero()) {
-                    try batch.drawRect(rect, col);
-                } else {
-                    try batch.drawRoundedRect(rect, cr, col);
-                }
+                try drawMaybeRoundedRect(batch, rect, toCornerRadiusScaled(data.corner_radius, s), toColor(data.background_color));
             },
             .border => |data| {
                 const col = toColor(data.color);
@@ -106,7 +108,7 @@ pub fn drawClayCommands(
             },
             .custom => |data| {
                 const raw = data.custom_data orelse continue;
-                const payload: *const ui_shell.UiCustomPayload = @ptrCast(@alignCast(raw));
+                const payload: *const ui_contract.UiCustomPayload = @ptrCast(@alignCast(raw));
                 switch (payload.*) {
                     .sprite => |sp| {
                         switch (sp.id) {
@@ -149,13 +151,7 @@ fn drawPerfGraph(
     const pad = 1.0 * ui_scale;
     if (rect.width <= pad * 2.0 or rect.height <= pad * 2.0) return;
 
-    if (bg_color.a > 0) {
-        if (corner_radius.isZero()) {
-            try batch.drawRect(rect, bg_color);
-        } else {
-            try batch.drawRoundedRect(rect, corner_radius, bg_color);
-        }
-    }
+    try drawMaybeRoundedRect(batch, rect, corner_radius, bg_color);
 
     const inner: Rect = .{
         .x = rect.x + pad,
@@ -171,7 +167,7 @@ fn drawPerfGraph(
     const curve_line = @max(@as(f32, 1.5), 1.5 * ui_scale);
 
     // Subtle Tron oscilloscope grid lines (horizontal 25%/50%/75% + vertical quarter divisions)
-    const grid_col = Color.rgba(0, 174, 224, 52);
+    const grid_col = toColor(ui_theme.colors.border_accent).mulAlpha(0.24);
     inline for ([_]f32{ 0.25, 0.5, 0.75 }) |frac| {
         const gy = inner.y + inner.height * frac;
         try batch.drawLine(.{ .x = inner.x, .y = gy }, .{ .x = inner.x + inner.width, .y = gy }, thin_line, grid_col);
@@ -186,7 +182,7 @@ fn drawPerfGraph(
             .{ .x = inner.x, .y = y60 },
             .{ .x = inner.x + inner.width, .y = y60 },
             thin_line,
-            Color.rgba(25, 255, 155, 130),
+            toColor(ui_theme.colors.accent_green).mulAlpha(0.51),
         );
     }
 
@@ -229,7 +225,7 @@ fn drawPerfGraph(
             const cpu_h = @max(1.0, norm_cpu * inner.height);
             try batch.drawRect(
                 .{ .x = bx, .y = inner.y + inner.height - cpu_h, .width = bar_w, .height = cpu_h },
-                Color.rgba(0, 232, 255, 138),
+                toColor(ui_theme.colors.accent_cyan).mulAlpha(0.54),
             );
         }
 
@@ -259,13 +255,7 @@ fn drawPerfPhaseBar(
 ) !void {
     if (rect.width <= 1.0 or rect.height <= 1.0) return;
 
-    if (bg_color.a > 0) {
-        if (corner_radius.isZero()) {
-            try batch.drawRect(rect, bg_color);
-        } else {
-            try batch.drawRoundedRect(rect, corner_radius, bg_color);
-        }
-    }
+    try drawMaybeRoundedRect(batch, rect, corner_radius, bg_color);
 
     const total = sim_ms + vfx_ms + ui_ms + render_ms;
     if (total <= 0.0001) return;
@@ -335,7 +325,7 @@ fn drawSlider(
     );
 
     // Subtle quarter calibration graduation ticks along the rail
-    const grad_col = Color.rgba(0, 168, 224, 72);
+    const grad_col = toColor(ui_theme.colors.border_accent).mulAlpha(0.32);
     inline for ([_]f32{ 0.25, 0.5, 0.75 }) |g_t| {
         const gx = track_x + track_w * g_t;
         try batch.drawLine(.{ .x = gx, .y = track_y - 2.0 * s }, .{ .x = gx, .y = track_y }, 1.0 * s, grad_col);
@@ -349,7 +339,7 @@ fn drawSlider(
         .{ .x = def_x, .y = track_y - 3.5 * s },
         .{ .x = def_x, .y = track_y + track_h + 3.5 * s },
         1.4 * s,
-        Color.rgba(234, 250, 255, 135),
+        toColor(ui_theme.colors.text_primary).mulAlpha(0.53),
     );
 
     // Active neon calibration bar fill + razor top highlight
@@ -366,7 +356,7 @@ fn drawSlider(
         try batch.drawRect(.{ .x = track_x, .y = track_y, .width = fill_w, .height = track_h }, fill_col);
         try batch.drawRect(
             .{ .x = track_x, .y = track_y, .width = fill_w, .height = @max(@as(f32, 1.0), 1.5 * s) },
-            Color.rgba(234, 250, 255, if (dragging) 190 else 130),
+            toColor(ui_theme.colors.text_primary).mulAlpha(if (dragging) 0.75 else 0.51),
         );
     }
 
@@ -422,6 +412,7 @@ test "ClayUiPass renders title screen cards, borders, FontAtlas text, and custom
     ui_fonts.setActiveFonts(&font_set);
     defer ui_fonts.setActiveFonts(null);
 
+    const ui_shell = @import("../ui/shell.zig");
     var ui = try ui_shell.UiShell.init(allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
     defer ui.deinit();
 
@@ -439,7 +430,7 @@ test "ClayUiPass renders title screen cards, borders, FontAtlas text, and custom
     try testing.expect(ui.custom_used >= 1);
     switch (ui.custom_scratch[0]) {
         .sprite => |sp| {
-            try testing.expectEqual(ui_shell.UiSpriteId.title_emblem, sp.id);
+            try testing.expectEqual(ui_contract.UiSpriteId.title_emblem, sp.id);
             try testing.expectApproxEqAbs(@as(f32, 0.5), sp.anim_time, 1e-6);
         },
         else => return error.UnexpectedPayload,
@@ -480,6 +471,7 @@ test "ClayUiPass renders floating performance window graph and CPU phase bar wit
     ui_fonts.setActiveFonts(&font_set);
     defer ui_fonts.setActiveFonts(null);
 
+    const ui_shell = @import("../ui/shell.zig");
     var ui = try ui_shell.UiShell.init(allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
     defer ui.deinit();
 
@@ -544,6 +536,7 @@ test "ClayUiPass renders floating gravity settings window sliders cleanly" {
     ui_fonts.setActiveFonts(&font_set);
     defer ui_fonts.setActiveFonts(null);
 
+    const ui_shell = @import("../ui/shell.zig");
     var ui = try ui_shell.UiShell.init(allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
     defer ui.deinit();
 
