@@ -57,68 +57,35 @@ Run `zig build run -- --portable` to read and write both new files in the workin
 
 ## Architecture
 
-Gravity Sniper enforces strict one-way architectural boundaries across five core layers plus two shared frontends (`main.zig` for desktop play and `debug_io.zig` for scripted JSONL testing).
+### 1. Layer dependencies
 
-### 1. High-Level Layer & Dependency Architecture
+[`main.zig`](src/main.zig) starts either the [desktop app](src/desktop_app.zig) or the [JSONL debug session](src/debug_io.zig). The arrows point to the main dependencies these frontends share.
 
 ```mermaid
 flowchart TB
-    subgraph Entrypoints["Application Entrypoints & Shared Shell"]
-        main["src/main.zig - Desktop Interactive Loop"]
-        debugio["src/debug_io.zig - JSONL Debug Session"]
-        shell["src/app_shell.zig - AppState, UiEvent Dispatch & Log Routing"]
-    end
+    Apps["Desktop and debug frontends"]
+    Shell["app_shell.zig<br/>State and events"]
+    Platform["platform/<br/>Raylib and storage"]
+    Render["game_render/<br/>Game passes"]
+    UI["ui/<br/>Clay layout"]
+    Sim["sim/<br/>Headless simulation"]
+    Zrend["zrend/<br/>2D renderer"]
 
-    subgraph Presentation["Presentation & UI Layers"]
-        ui["src/ui/ - Clay Layout, Screens, Widgets & Display Policy"]
-        gr["src/game_render/ - 7-Pass GamePipeline, Warped Grid & VFX"]
-    end
-
-    subgraph Core["Pure Headless / Agnostic Core Modules"]
-        sim["src/sim/ (gravity_sniper) - Headless ECS, Physics & Course"]
-        zrend["src/zrend/ (zrend) - Pure-Zig 2D Renderer, Schema & Pipeline"]
-    end
-
-    subgraph Platform["Platform & Embedded Assets"]
-        plat["src/platform/ - RaylibBackend, Windowing, Input & Disk I/O"]
-        assets["assets/ - Embedded OpenSans Fonts & GLSL Shaders"]
-    end
-
-    main --> shell
-    main --> ui
-    main --> gr
-    main --> plat
-    main --> sim
-    main --> assets
-
-    debugio --> shell
-    debugio --> ui
-    debugio --> gr
-    debugio --> plat
-    debugio --> sim
-    debugio --> zrend
-    debugio --> assets
-
-    shell --> ui
-    shell --> sim
-    shell --> plat
-
-    gr --> sim
-    gr --> zrend
-    gr --> ui
-
-    ui --> sim
-    ui --> zrend
-
-    plat --> zrend
-    plat --> sim
-    plat --> ui
-    plat --> assets
+    Apps --> Shell
+    Apps --> Platform
+    Apps --> Render
+    Shell --> Sim
+    Shell --> UI
+    Platform --> UI
+    Render --> UI
+    Render --> Zrend
+    UI --> Sim
+    UI --> Zrend
 ```
 
 **Hard Layer Invariants:**
 
-- **`src/sim/` (`gravity_sniper` Zig module):** Strictly headless, deterministic, and platform-agnostic. Imports only `std`, `ecs` (`zecs`), and `sim_build_options`. Never imports Raylib, Clay, `zrend`, or platform code.
+- **`src/sim/` (`gravity_sniper` Zig module):** Strictly headless, deterministic, and platform-agnostic. Never imports Raylib, Clay, `zrend`, or platform code.
 - **`src/zrend/` (`zrend` Zig module):** Pure-Zig (`std`-only) generic 2D renderer. Never imports `src/sim/` or game-specific types.
 - **`src/game_render/`:** Translates read-only `RenderSnapshot`, renderer-owned `VfxState`, and Clay render commands into `zrend` draw batches and passes.
 - **`src/ui/`:** Raylib-free Clay layout and widgets. Reads an immutable `UiView` and emits typed `UiEvent` intents; never mutates simulation stores directly.
@@ -126,76 +93,59 @@ flowchart TB
 
 ---
 
-### 2. Per-Frame Execution & Data Flow
+### 2. One gameplay frame
 
-Every frame follows a unidirectional loop: input flows into the fixed-timestep simulation, a read-only `RenderSnapshot` feeds VFX, UI layout, and rendering, and UI interactions return as typed `UiEvent` intents dispatched through `app_shell`.
+[`DesktopApp.stepFrame`](src/desktop_app.zig) coordinates the frame. The game advances by zero or more fixed ticks, then produces a read-only snapshot for visual effects, UI layout, and rendering.
 
 ```mermaid
 sequenceDiagram
-    participant P as Platform (Raylib / Controls)
-    participant G as sim/Game (zecs)
-    participant V as game_render/VfxState
-    participant U as ui/UiShell (Clay)
-    participant A as app_shell (AppState)
-    participant R as game_render/GamePipeline (zrend)
-    participant B as Backend (RaylibBackend / NullBackend)
+    participant G as Game
+    participant A as DesktopApp
+    participant U as UiShell
+    participant R as GamePipeline
 
-    P->>G: setInput(SimInput)
-    G->>G: stepFrame(frame_dt) via FixedClock (60 Hz)
-    Note over G: SimSchedule (N fixed steps) then read-only RenderSchedule
-    G-->>V: *const RenderSnapshot (seq-stamped RenderEvents)
-    V->>V: update(snapshot, frame_dt)
-
-    P->>U: UiInput (mouse + nav)
-    A->>U: UiView (snapshot + bindings + display metrics)
-    U->>U: buildFrame() -> Clay layout + playfield_slot + []UiEvent
-
-    U-->>A: eventsSlice() ([]UiEvent)
-    A->>G: handleUiEvents() -> typed Game methods
-    A->>P: Persist settings/leaderboard if dirty
-
-    U-->>R: []clay.RenderCommand + playfield_box_physical
-    G-->>R: *const RenderSnapshot
-    V-->>R: *const VfxState
-    R->>B: Execute 7-pass comptime Pipeline
-    B-->>P: Present to swapchain / PNG capture
+    A->>G: Input and frame time
+    G-->>A: RenderSnapshot
+    A->>A: Update VFX
+    A->>U: UiInput and UiView
+    U-->>A: Layout and UI events
+    opt UI events received
+        A->>G: Dispatch game actions
+        G-->>A: Refreshed snapshot
+        A->>A: Refresh VFX
+    end
+    A->>R: Snapshot, VFX and Clay commands
+    R->>R: Draw frame
 ```
+
+Before drawing, the app saves any changes to settings or scores and updates audio. Both frontends use the same [UI event dispatcher](#5-ui-event-flow).
 
 ---
 
-### 3. Headless ECS Simulation (`src/sim/`)
+### 3. Headless ECS simulation (`src/sim/`)
 
-`Game` owns a `zecs` `GameWorld`, a `FixedClock` (`1/60s` fixed timestep with 4 physics substeps per tick and catch-up capping), a 6-stage `SimSchedule`, and a `comptime`-verified read-only `RenderSchedule` (`std.debug.assert(RenderSchedule.is_read_only)`).
+[`Game`](src/sim/game.zig) uses a `FixedClock` to run the simulation at 60 Hz with four physics substeps per tick and a cap on catch-up ticks. The compiler checks that `RenderSchedule` can read the [world stores](src/sim/world.zig) without modifying them.
 
 ```mermaid
-flowchart LR
-    subgraph World["GameWorld (zecs)"]
-        direction TB
-        Comps["SparseSet Components\nPosition, Velocity, Motion, Collider,\nGravitySource, Reflector, SpeedZone,\nWormhole, Health, Objective,\nProjectile, Sniper"]
-        Sings["Singletons & Queues\nSimInput, SimConfig, StageClock, RunState,\nTrailBuffer, GhostTrails, PreviewCache,\nEventQueue(HitEvent), RenderEvents"]
-    end
-
-    subgraph SimSched["SimSchedule (Fixed 60 Hz Tick)"]
-        direction LR
-        S1[".input\nSniperControlSystem"] --> S2[".projectile\nProjectilePhysicsSystem"]
-        S2 --> S3[".motion\nMotionSystem"]
-        S3 --> S4[".resolve\nDamageSystem +\nProjectileImpactSystem"]
-        S4 --> S5[".objective\nObjectiveSystem"]
-        S5 --> S6[".preview\nPreviewSystem"]
-    end
-
-    subgraph RenderSched["RenderSchedule (comptime Read-Only)"]
-        RS[".render\nRenderSystem"]
-    end
-
-    Snap["RenderSnapshot\nInterpolated Views, Trails,\nPreview Ray & RenderEvents"]
-    Chk["Game.Snapshot\nDeterministic Checkpoint\nCapture & Restore"]
-
-    World <--> SimSched
-    World -->|"const *GameWorld + alpha"| RenderSched
-    RenderSched --> Snap
-    World <--> Chk
+flowchart TB
+    Clock["FixedClock"] -->|Ticks due| Sim["SimSchedule"]
+    Sim -->|Updates| World["GameWorld<br/>Components and shared state"]
+    World <-->|Save or restore| Checkpoint["Game.Snapshot<br/>Checkpoint"]
+    World -->|Read only| Render["RenderSchedule<br/>RenderSystem"]
+    Clock -->|Interpolation factor| Render
+    Render --> Frame["RenderSnapshot<br/>Views, trails, aim ray and events"]
 ```
+
+Each tick runs the six stages of [`SimSchedule`](src/sim/schedules.zig) in order.
+
+| Stage | Systems |
+| --- | --- |
+| 1. `.input` | `SniperControlSystem` |
+| 2. `.projectile` | `ProjectilePhysicsSystem` |
+| 3. `.motion` | `MotionSystem` |
+| 4. `.resolve` | `DamageSystem`, `ProjectileImpactSystem` |
+| 5. `.objective` | `ObjectiveSystem` |
+| 6. `.preview` | `PreviewSystem` |
 
 **Key Simulation Properties:**
 
@@ -205,93 +155,48 @@ flowchart LR
 
 ---
 
-### 4. Comptime-Verified 7-Pass Rendering Pipeline (`src/zrend/` + `src/game_render/`)
+### 4. Rendering pipeline (`src/game_render/` and `src/zrend/`)
 
-`zrend` separates pure-Zig geometry tessellation, sorting, font atlas layout, and resource graph validation from the minimal GPU execution backend. `GamePipeline(Backend)` is parameterized over any type satisfying `zrend.verifyBackend(Backend)` — **`RaylibBackend`** in desktop/graphical runs and **`zrend.NullBackend`** in headless tests and CI.
+[`GamePipeline`](src/game_render/root.zig) runs nine passes. The numbers show execution order and the arrows show which textures each stage receives. Pass 8 combines the original scene with its blurred highlights, then pass 9 draws the UI at native resolution.
 
 ```mermaid
-flowchart LR
-    subgraph Inputs["Per-Frame Inputs (FrameCtx)"]
-        Snap["RenderSnapshot"]
-        Vfx["VfxState +\nProceduralAtlas (.vfx)"]
-        ClayCmd["Clay RenderCommands +\nFontSet"]
-    end
+flowchart TB
+    Raw["1 · WorldPass<br/>2 · VfxPass"]
+    Scene["3 · GravityLensPass<br/>4 · WellOverlayPass"]
+    Bloom["5 · BloomExtractPass<br/>6 · Horizontal blur<br/>7 · Vertical blur"]
+    Present["8 · PresentPass"]
+    UI["9 · ClayUiPass"]
 
-    subgraph ScenePasses["Offscreen .scene Target (Dynamic RenderScale)"]
-        P1["Pass 1: WorldPass\nSortedBatch + black_hole.fs\nWriteTarget(.scene, clear)"]
-        P2["Pass 2: VfxPass\nSortedBatch + .vfx atlas\nWriteTarget(.scene, load)"]
-    end
-
-    subgraph BloomPasses["Half-Res Bloom Ping-Pong (.bloom_a / .bloom_b)"]
-        P3["Pass 3: BloomExtractPass\nOrderedBatch + bloom_extract.fs\nRead(.scene) -> Write(.bloom_a)"]
-        P4["Pass 4: BloomBlurHPass\nOrderedBatch + bloom_blur.fs\nRead(.bloom_a) -> Write(.bloom_b)"]
-        P5["Pass 5: BloomBlurVPass\nOrderedBatch + bloom_blur.fs\nRead(.bloom_b) -> Write(.bloom_a)"]
-    end
-
-    subgraph SwapchainPasses["Physical .swapchain Target"]
-        P6["Pass 6: PresentPass\nOrderedBatch + present.fs\nRead(.scene, .bloom_a) -> Write(.swapchain, clear)"]
-        P7["Pass 7: ClayUiPass\nOrderedBatch + .vfx atlas + FontSet\nWriteTarget(.swapchain, load)"]
-    end
-
-    subgraph Backends["Interchangeable Backends"]
-        RL["RaylibBackend\n(OpenGL / rlgl)"]
-        NB["zrend.NullBackend\n(Headless Telemetry)"]
-    end
-
-    Snap --> P1
-    P1 --> P2
-    Vfx --> P2
-    P2 --> P3
-    P3 --> P4
-    P4 --> P5
-    P2 --> P6
-    P5 --> P6
-    P6 --> P7
-    ClayCmd --> P7
-    P7 --> RL
-    P7 --> NB
+    Raw -->|.scene_raw| Scene
+    Scene -->|.scene| Bloom
+    Scene -->|.scene| Present
+    Bloom -->|.bloom_a| Present
+    Present -->|.swapchain| UI
 ```
+
+The bloom passes extract highlights into `.bloom_a`, blur horizontally into `.bloom_b`, then blur vertically back into `.bloom_a`. The same pipeline runs on `RaylibBackend` for graphical output or `zrend.NullBackend` for headless tests.
 
 **Pipeline Highlights:**
 
 - **Compile-Time Validation:** `zrend.Pipeline` inspects every pass's `run(...)` signature at compile time to verify target ordering (no reading unwritten targets or feedback loops), shader uniform struct types (`UseShader`), atlas bindings (`UseAtlas`), and backend capabilities.
-- **Dynamic Scaling:** `.scene` scales independently via `RenderScale` (keeping half-resolution `.bloom_a` / `.bloom_b` targets in sync), while `ClayUiPass` renders UI at crisp native physical resolution using scale-aware rasterized `FontSet` atlases.
-- **Batching Modes:** `WorldPass` and `VfxPass` submit to `zrend.SortedBatch` (explicit back-to-front `u16` layer keys), while post-processing and `ClayUiPass` submit to `zrend.OrderedBatch` (strict painter's order with scissor stacks).
+- **Dynamic Scaling:** `RenderScale` resizes `.scene_raw` and `.scene` together. The bloom targets stay at half the scene resolution, while `ClayUiPass` draws at native resolution using scale-aware `FontSet` atlases.
+- **Batching Modes:** `WorldPass`, `VfxPass`, and `WellOverlayPass` submit to `zrend.SortedBatch` (explicit back-to-front `u16` layer keys), while post-processing and `ClayUiPass` submit to `zrend.OrderedBatch` (strict painter's order with scissor stacks).
 
 ---
 
-### 5. UI Shell, Shared `AppState` & Dual Frontends
+### 5. UI event flow
 
-Both the interactive desktop app (`src/main.zig`) and the scripted JSONL debug harness (`src/debug_io.zig`) share the exact same `AppState`, `UiShell`, `handleUiEvents`, and `renderGameFrame` paths so interactive behavior and automated tests never drift.
+Both frontends use [`AppState`](src/app_shell.zig) to build a read-only `UiView`. [`UiShell`](src/ui/shell.zig) lays out the screens and returns typed events. The shared dispatcher applies each event to the app or the game.
 
 ```mermaid
-flowchart LR
-    subgraph Frontends["Frontends"]
-        Main["src/main.zig\nRaylib Window + Live Input"]
-        Debug["src/debug_io.zig\nstdin/stdout JSONL Protocol"]
-    end
-
-    subgraph Shared["Shared Orchestration (src/app_shell.zig)"]
-        AppState["AppState\nBindings, DisplayConfig/Draft,\n10s Confirm Timer, Leaderboard,\nPerfMetrics"]
-        Dispatch["handleUiEvents()\nUnified UiEvent Dispatcher"]
-    end
-
-    subgraph UiLayer["Raylib-Free UI (src/ui/)"]
-        Shell["UiShell\nClay Arena, Spatial Keyboard Focus,\nPlayfield Slot & Event Queue"]
-        Screens["Screens\nTitle, HUD, Practice Select,\nLeaderboard, Pause, Settings,\nSummary, Perf & Gravity Windows"]
-    end
-
-    Sim["src/sim/Game"]
-    Storage["src/platform/storage.zig\nAtomic Settings & Leaderboard Files"]
-
-    Main --> AppState
-    Debug --> AppState
-    AppState -->|"UiView (read-only)"| Shell
-    Shell --- Screens
-    Shell -->|"[]UiEvent"| Dispatch
-    Dispatch --> AppState
-    Dispatch --> Sim
-    AppState -->|"dirty flags"| Storage
+flowchart TB
+    Desktop["Desktop input"] --> State["AppState"]
+    Debug["JSONL commands"] --> State
+    State -->|UiView| UI["UiShell<br/>Screens and widgets"]
+    UI -->|UiEvent| Dispatch["handleUiEvents()"]
+    Dispatch -->|Update settings| State
+    Dispatch -->|Game actions| Game["Game"]
+    State -->|Save changes| Storage["Storage<br/>Settings and scores"]
 ```
 
 ---
