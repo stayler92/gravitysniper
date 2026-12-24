@@ -7,7 +7,7 @@
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const zlevel = @import("zlevel_editor");
-const fs_util = @import("fs_util.zig");
+const z = @import("zstorage");
 
 pub const CoursePack = gravity_sniper.CoursePack;
 pub const CourseCatalog = gravity_sniper.CourseCatalog;
@@ -132,356 +132,314 @@ pub const DiscoveryResult = struct {
     }
 };
 
-/// Serializes `level` as `.level.json` and writes it atomically to `path`.
-pub fn saveLevelJson(
+/// All document paths are keys relative to the levels mount.
+pub const Store = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
-    path: []const u8,
-    level: *const zlevel.format.Level,
-) !void {
-    fs_util.ensureParentDir(io, path);
-    const payload = try zlevel.format.json.serializeLevel(allocator, level);
-    defer allocator.free(payload);
-    try fs_util.saveBytesAtomic(io, path, payload);
-}
+    backend: z.Backend,
 
-/// Reads and parses a `.level.json` file from `path`.
-/// Returns a typed error if the file is missing, unreadable, or malformed.
-pub fn loadLevelJson(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    path: []const u8,
-) LevelLoadError!zlevel.format.Level {
-    const bytes = fs_util.readBytes(io, allocator, path) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.IoError,
-    };
-    defer allocator.free(bytes);
-    return try zlevel.format.json.parseLevel(allocator, bytes);
-}
-
-/// Serializes `pack` as `.pack.json` / `pack.json` and writes it atomically to `path`.
-pub fn savePackJson(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    path: []const u8,
-    pack: *const zlevel.format.PackManifest,
-) !void {
-    fs_util.ensureParentDir(io, path);
-    const payload = try zlevel.format.json.serializePack(allocator, pack);
-    defer allocator.free(payload);
-    try fs_util.saveBytesAtomic(io, path, payload);
-}
-
-/// Reads and parses a `.pack.json` / `pack.json` manifest from `path`.
-/// Returns a typed error if the file is missing, unreadable, or malformed.
-pub fn loadPackJson(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    path: []const u8,
-) LevelLoadError!zlevel.format.PackManifest {
-    const bytes = fs_util.readBytes(io, allocator, path) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.IoError,
-    };
-    defer allocator.free(bytes);
-    return try zlevel.format.json.parsePack(allocator, bytes);
-}
-
-/// Recursively scans `root_dir` (up to depth 3) for `pack.json` / `*.pack.json` chapter
-/// manifests and `*.level.json` files, optionally populating a playable `CourseCatalog`
-/// (`opts.build_catalog`) alongside full file metadata for the Level Editor.
-/// Missing directories or malformed files never crash discovery; issues are captured in
-/// `result.warnings`.
-pub fn discoverContent(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    root_dir: []const u8,
-    opts: DiscoverOptions,
-) std.mem.Allocator.Error!DiscoveryResult {
-    var result: DiscoveryResult = .empty;
-    errdefer result.deinit(allocator);
-
-    const norm_root = try fs_util.normalizeRelPath(allocator, root_dir);
-    defer allocator.free(norm_root);
-
-    var pack_paths: std.ArrayListUnmanaged([]u8) = .empty;
-    defer {
-        for (pack_paths.items) |p| allocator.free(p);
-        pack_paths.deinit(allocator);
+    /// Serializes `level` as `.level.json` and writes it atomically to `path`.
+    pub fn saveLevelJson(
+        self: Store,
+        path: []const u8,
+        level: *const zlevel.format.Level,
+    ) !void {
+        const allocator = self.allocator;
+        const payload = try zlevel.format.json.serializeLevel(allocator, level);
+        defer allocator.free(payload);
+        try self.backend.writeAtomic(self.io, allocator, path, payload);
     }
 
-    var level_paths: std.ArrayListUnmanaged([]u8) = .empty;
-    defer {
-        for (level_paths.items) |p| allocator.free(p);
-        level_paths.deinit(allocator);
-    }
-
-    try scanDirectoryRecursive(io, allocator, norm_root, 0, &pack_paths, &level_paths);
-
-    sortStringList(pack_paths.items);
-    sortStringList(level_paths.items);
-
-    var claimed_paths: std.StringHashMapUnmanaged(void) = .empty;
-    defer {
-        var it = claimed_paths.keyIterator();
-        while (it.next()) |k| allocator.free(k.*);
-        claimed_paths.deinit(allocator);
-    }
-
-    for (pack_paths.items) |pack_path| {
-        var manifest = loadPackJson(io, allocator, pack_path) catch |err| {
-            try appendWarning(&result.warnings, allocator, "Skipping pack '{s}': {s}", .{ pack_path, @errorName(err) });
-            continue;
+    /// Reads and parses a `.level.json` file from `path`.
+    /// Returns a typed error if the file is missing, unreadable, or malformed.
+    pub fn loadLevelJson(
+        self: Store,
+        path: []const u8,
+    ) LevelLoadError!zlevel.format.Level {
+        const allocator = self.allocator;
+        const bytes = self.backend.readAll(self.io, allocator, path, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.IoError,
         };
-        defer manifest.deinit(allocator);
+        defer allocator.free(bytes);
+        return try zlevel.format.json.parseLevel(allocator, bytes);
+    }
 
-        if (!std.mem.eql(u8, manifest.game, gravity_sniper.level_adapter.GAME_ID)) {
-            try appendWarning(&result.warnings, allocator, "Skipping pack '{s}': game '{s}' does not match '{s}'", .{
-                pack_path,
-                manifest.game,
-                gravity_sniper.level_adapter.GAME_ID,
-            });
-            continue;
+    /// Serializes `pack` as `.pack.json` / `pack.json` and writes it atomically to `path`.
+    pub fn savePackJson(
+        self: Store,
+        path: []const u8,
+        pack: *const zlevel.format.PackManifest,
+    ) !void {
+        const allocator = self.allocator;
+        const payload = try zlevel.format.json.serializePack(allocator, pack);
+        defer allocator.free(payload);
+        try self.backend.writeAtomic(self.io, allocator, path, payload);
+    }
+
+    /// Reads and parses a `.pack.json` / `pack.json` manifest from `path`.
+    /// Returns a typed error if the file is missing, unreadable, or malformed.
+    pub fn loadPackJson(
+        self: Store,
+        path: []const u8,
+    ) LevelLoadError!zlevel.format.PackManifest {
+        const allocator = self.allocator;
+        const bytes = self.backend.readAll(self.io, allocator, path, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.IoError,
+        };
+        defer allocator.free(bytes);
+        return try zlevel.format.json.parsePack(allocator, bytes);
+    }
+
+    /// Recursively scans the mount (up to depth 3) for `pack.json` / `*.pack.json` chapter
+    /// manifests and `*.level.json` files, optionally populating a playable `CourseCatalog`
+    /// (`opts.build_catalog`) alongside full file metadata for the Level Editor.
+    /// Missing directories or malformed files never crash discovery; issues are captured in
+    /// `result.warnings`.
+    pub fn discoverContent(
+        self: Store,
+        opts: DiscoverOptions,
+    ) std.mem.Allocator.Error!DiscoveryResult {
+        const allocator = self.allocator;
+        var result: DiscoveryResult = .empty;
+        errdefer result.deinit(allocator);
+
+        const entries = self.backend.list(self.io, allocator, "", .{ .recursive = true, .max_depth = 4 }) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            try appendWarning(&result.warnings, allocator, "Cannot list levels: {s}", .{@errorName(err)});
+            return result;
+        };
+        defer z.freeList(allocator, entries);
+
+        var claimed_paths: std.StringHashMapUnmanaged(void) = .empty;
+        defer {
+            var it = claimed_paths.keyIterator();
+            while (it.next()) |k| allocator.free(k.*);
+            claimed_paths.deinit(allocator);
         }
 
-        const dir_slice = std.fs.path.dirname(pack_path) orelse norm_root;
-        const pack_id_owned = try derivePackId(allocator, &manifest, pack_path, dir_slice);
-        defer allocator.free(pack_id_owned);
+        for (entries) |entry| {
+            const pack_path = entry.key;
+            if (!visibleFile(entry) or !isPackFilename(z.path.basename(pack_path))) continue;
+            var manifest = self.loadPackJson(pack_path) catch |err| {
+                try appendWarning(&result.warnings, allocator, "Skipping pack '{s}': {s}", .{ pack_path, @errorName(err) });
+                continue;
+            };
+            defer manifest.deinit(allocator);
 
-        const chapter = readPackChapter(&manifest);
-
-        var dp = try DiscoveredPack.init(
-            allocator,
-            pack_path,
-            dir_slice,
-            pack_id_owned,
-            manifest.name,
-            chapter,
-        );
-        errdefer dp.deinit(allocator);
-
-        var valid_holes: std.ArrayListUnmanaged(gravity_sniper.types.HoleSpec) = .empty;
-        defer valid_holes.deinit(allocator);
-        var valid_count: usize = 0;
-
-        for (manifest.levels.items) |raw_lvl_path| {
-            const resolved = try resolvePackLevelPath(io, allocator, dir_slice, raw_lvl_path);
-            defer allocator.free(resolved);
-
-            if (!claimed_paths.contains(resolved)) {
-                const key_copy = try allocator.dupe(u8, resolved);
-                errdefer allocator.free(key_copy);
-                try claimed_paths.put(allocator, key_copy, {});
+            if (!std.mem.eql(u8, manifest.game, gravity_sniper.level_adapter.GAME_ID)) {
+                try appendWarning(&result.warnings, allocator, "Skipping pack '{s}': game '{s}' does not match '{s}'", .{
+                    pack_path,
+                    manifest.game,
+                    gravity_sniper.level_adapter.GAME_ID,
+                });
+                continue;
             }
 
-            var inspected = try inspectLevelFile(io, allocator, resolved);
-            errdefer inspected.entry.deinit(allocator);
+            const dir_slice = z.path.dirname(pack_path) orelse "";
+            const pack_id_owned = try derivePackId(allocator, &manifest, pack_path, dir_slice);
+            defer allocator.free(pack_id_owned);
 
-            if (inspected.hole) |hole| {
-                if (valid_count < gravity_sniper.types.MAX_COURSE_HOLES) {
-                    valid_count += 1;
-                    if (opts.build_catalog) {
-                        try valid_holes.append(allocator, hole);
+            const chapter = readPackChapter(&manifest);
+
+            var dp = try DiscoveredPack.init(
+                allocator,
+                pack_path,
+                dir_slice,
+                pack_id_owned,
+                manifest.name,
+                chapter,
+            );
+            errdefer dp.deinit(allocator);
+
+            var valid_holes: std.ArrayListUnmanaged(gravity_sniper.types.HoleSpec) = .empty;
+            defer valid_holes.deinit(allocator);
+            var valid_count: usize = 0;
+
+            for (manifest.levels.items) |raw_lvl_path| {
+                const resolved = self.resolvePackLevelPath(dir_slice, raw_lvl_path) catch |err| {
+                    if (err == error.OutOfMemory) return error.OutOfMemory;
+                    try appendWarning(&result.warnings, allocator, "Pack '{s}' level '{s}': {s}", .{ pack_path, raw_lvl_path, @errorName(err) });
+                    continue;
+                };
+                defer allocator.free(resolved);
+
+                if (!claimed_paths.contains(resolved)) {
+                    const key_copy = try allocator.dupe(u8, resolved);
+                    errdefer allocator.free(key_copy);
+                    try claimed_paths.put(allocator, key_copy, {});
+                }
+
+                var inspected = try self.inspectLevelFile(resolved);
+                errdefer inspected.entry.deinit(allocator);
+
+                if (inspected.hole) |hole| {
+                    if (valid_count < gravity_sniper.types.MAX_COURSE_HOLES) {
+                        valid_count += 1;
+                        if (opts.build_catalog) {
+                            try valid_holes.append(allocator, hole);
+                        }
+                    } else {
+                        try appendWarning(&result.warnings, allocator, "Pack '{s}' exceeds MAX_COURSE_HOLES; ignoring '{s}'", .{
+                            pack_path,
+                            resolved,
+                        });
                     }
                 } else {
-                    try appendWarning(&result.warnings, allocator, "Pack '{s}' exceeds MAX_COURSE_HOLES; ignoring '{s}'", .{
+                    try appendWarning(&result.warnings, allocator, "Pack '{s}' level '{s}': {s}", .{
                         pack_path,
                         resolved,
+                        inspected.entry.error_msg,
                     });
                 }
+
+                try dp.levels.append(allocator, inspected.entry);
+            }
+
+            if (valid_count > 0) {
+                dp.playable = true;
+                if (opts.build_catalog) {
+                    var cpack = try CoursePack.init(
+                        allocator,
+                        dp.pack_id,
+                        dp.name,
+                        dp.chapter,
+                        valid_holes.items,
+                    );
+                    errdefer cpack.deinit(allocator);
+                    try result.catalog.addPack(allocator, cpack);
+                }
             } else {
-                try appendWarning(&result.warnings, allocator, "Pack '{s}' level '{s}': {s}", .{
-                    pack_path,
-                    resolved,
+                try appendWarning(&result.warnings, allocator, "Pack '{s}' has no valid playable levels", .{pack_path});
+            }
+
+            try result.packs.append(allocator, dp);
+        }
+
+        // Collect standalone/loose `.level.json` files not referenced by any pack.
+        for (entries) |entry| {
+            const lvl_path = entry.key;
+            if (!visibleFile(entry) or !std.mem.endsWith(u8, lvl_path, ".level.json")) continue;
+            if (claimed_paths.contains(lvl_path)) continue;
+            var inspected = try self.inspectLevelFile(lvl_path);
+            errdefer inspected.entry.deinit(allocator);
+            if (!inspected.entry.valid) {
+                try appendWarning(&result.warnings, allocator, "Loose level '{s}': {s}", .{
+                    lvl_path,
                     inspected.entry.error_msg,
                 });
             }
-
-            try dp.levels.append(allocator, inspected.entry);
+            try result.loose_levels.append(allocator, inspected.entry);
         }
 
-        if (valid_count > 0) {
-            dp.playable = true;
-            if (opts.build_catalog) {
-                var cpack = try CoursePack.init(
-                    allocator,
-                    dp.pack_id,
-                    dp.name,
-                    dp.chapter,
-                    valid_holes.items,
-                );
-                errdefer cpack.deinit(allocator);
-                try result.catalog.addPack(allocator, cpack);
-            }
-        } else {
-            try appendWarning(&result.warnings, allocator, "Pack '{s}' has no valid playable levels", .{pack_path});
+        if (opts.build_catalog) {
+            result.catalog.sortByChapter();
+        }
+        sortDiscoveredPacks(result.packs.items);
+
+        return result;
+    }
+
+    /// Single-source catalog loader for desktop runtime and headless `--debug-io` sessions.
+    /// Discovers playable packs in this mount, logs any discovery warnings via
+    /// `gravity_sniper.log`, transfers ownership of `catalog`, and cleans up all other
+    /// discovery allocations.
+    pub fn loadCatalog(
+        self: Store,
+    ) std.mem.Allocator.Error!CourseCatalog {
+        const allocator = self.allocator;
+        var disc = try self.discoverContent(.{ .build_catalog = true });
+        defer disc.deinit(allocator);
+        for (disc.warnings.items) |w| {
+            gravity_sniper.log.warn(.stage, "content_discovery: {s}", .{w});
+        }
+        const catalog = disc.catalog;
+        disc.catalog = .empty;
+        return catalog;
+    }
+
+    // ============================================================================
+    // Discovery, metadata & path helpers
+    // ============================================================================
+
+    const InspectedLevel = struct {
+        entry: DiscoveredLevel,
+        hole: ?gravity_sniper.types.HoleSpec,
+    };
+
+    fn inspectLevelFile(
+        self: Store,
+        path: []const u8,
+    ) std.mem.Allocator.Error!InspectedLevel {
+        const allocator = self.allocator;
+        var lvl = self.loadLevelJson(path) catch |err| {
+            const stem = levelStemFromPath(path);
+            return .{
+                .entry = try DiscoveredLevel.init(allocator, path, stem, stem, 3, false, @errorName(err)),
+                .hole = null,
+            };
+        };
+        defer lvl.deinit(allocator);
+
+        var conv = try gravity_sniper.level_adapter.levelToHoleSpec(allocator, &lvl);
+        defer conv.deinit(allocator);
+
+        const par: u32 = gravity_sniper.level_adapter.clampPar(lvl.getIntMeta("par", 3));
+
+        if (conv.hole) |hole| {
+            return .{
+                .entry = try DiscoveredLevel.init(allocator, path, lvl.id, lvl.name, par, true, ""),
+                .hole = hole,
+            };
         }
 
-        try result.packs.append(allocator, dp);
-    }
-
-    // Collect standalone/loose `.level.json` files not referenced by any pack.
-    for (level_paths.items) |lvl_path| {
-        if (claimed_paths.contains(lvl_path)) continue;
-        var inspected = try inspectLevelFile(io, allocator, lvl_path);
-        errdefer inspected.entry.deinit(allocator);
-        if (!inspected.entry.valid) {
-            try appendWarning(&result.warnings, allocator, "Loose level '{s}': {s}", .{
-                lvl_path,
-                inspected.entry.error_msg,
-            });
-        }
-        try result.loose_levels.append(allocator, inspected.entry);
-    }
-
-    if (opts.build_catalog) {
-        result.catalog.sortByChapter();
-    }
-    sortDiscoveredPacks(result.packs.items);
-
-    return result;
-}
-
-/// Single-source catalog loader for desktop runtime and headless `--debug-io` sessions.
-/// Discovers playable packs under `root_dir`, logs any discovery warnings via
-/// `gravity_sniper.log`, transfers ownership of `catalog`, and cleans up all other
-/// discovery allocations.
-pub fn loadCatalogFromDisk(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    root_dir: []const u8,
-) std.mem.Allocator.Error!CourseCatalog {
-    var disc = try discoverContent(io, allocator, root_dir, .{ .build_catalog = true });
-    defer disc.deinit(allocator);
-    for (disc.warnings.items) |w| {
-        gravity_sniper.log.warn(.stage, "content_discovery: {s}", .{w});
-    }
-    const catalog = disc.catalog;
-    disc.catalog = .empty;
-    return catalog;
-}
-
-// ============================================================================
-// Discovery, metadata & path helpers
-// ============================================================================
-
-const InspectedLevel = struct {
-    entry: DiscoveredLevel,
-    hole: ?gravity_sniper.types.HoleSpec,
-};
-
-fn inspectLevelFile(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    path: []const u8,
-) std.mem.Allocator.Error!InspectedLevel {
-    var lvl = loadLevelJson(io, allocator, path) catch |err| {
-        const stem = levelStemFromPath(path);
+        const first_err = if (conv.report.diagnostics.items.len > 0)
+            conv.report.diagnostics.items[0].message
+        else
+            "validation failed";
         return .{
-            .entry = try DiscoveredLevel.init(allocator, path, stem, stem, 3, false, @errorName(err)),
+            .entry = try DiscoveredLevel.init(allocator, path, lvl.id, lvl.name, par, false, first_err),
             .hole = null,
         };
-    };
-    defer lvl.deinit(allocator);
+    }
 
-    var conv = try gravity_sniper.level_adapter.levelToHoleSpec(allocator, &lvl);
-    defer conv.deinit(allocator);
+    fn visibleFile(entry: z.ListEntry) bool {
+        return entry.meta.kind == .file and entry.key[0] != '.' and std.mem.find(u8, entry.key, "/.") == null;
+    }
 
-    const par: u32 = gravity_sniper.level_adapter.clampPar(lvl.getIntMeta("par", 3));
+    fn isPackFilename(name: []const u8) bool {
+        return std.mem.eql(u8, name, "pack.json") or std.mem.endsWith(u8, name, ".pack.json");
+    }
 
-    if (conv.hole) |hole| {
-        return .{
-            .entry = try DiscoveredLevel.init(allocator, path, lvl.id, lvl.name, par, true, ""),
-            .hole = hole,
+    /// Prefer pack-relative paths, then try older levels-root references.
+    pub fn resolvePackLevelPath(self: Store, pack_dir: []const u8, raw: []const u8) ![]u8 {
+        const local = try z.path.joinKey(self.allocator, pack_dir, raw);
+        errdefer self.allocator.free(local);
+        if (try self.backend.exists(self.io, local)) return local;
+        const key = z.path.normalizeKey(self.allocator, raw) catch |err| switch (err) {
+            error.InvalidPath => return local, // A valid relative parent may require pack_dir.
+            else => return err,
         };
+        defer self.allocator.free(key);
+        const fallback = if (std.mem.startsWith(u8, key, DEFAULT_LEVELS_DIR ++ "/")) key[DEFAULT_LEVELS_DIR.len + 1 ..] else key;
+        if (!try self.backend.exists(self.io, fallback)) return local;
+        const result = try self.allocator.dupe(u8, fallback);
+        self.allocator.free(local);
+        return result;
     }
+};
 
-    const first_err = if (conv.report.diagnostics.items.len > 0)
-        conv.report.diagnostics.items[0].message
-    else
-        "validation failed";
-    return .{
-        .entry = try DiscoveredLevel.init(allocator, path, lvl.id, lvl.name, par, false, first_err),
-        .hole = null,
-    };
+pub fn discoverDirectory(io: std.Io, allocator: std.mem.Allocator, root_dir: []const u8, opts: DiscoverOptions) !DiscoveryResult {
+    var disk: z.FsBackend = .{ .root = root_dir };
+    const store: Store = .{ .io = io, .allocator = allocator, .backend = z.backend(&disk) };
+    return store.discoverContent(opts);
 }
 
-fn scanDirectoryRecursive(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    dir_path: []const u8,
-    depth: u32,
-    pack_paths: *std.ArrayListUnmanaged([]u8),
-    level_paths: *std.ArrayListUnmanaged([]u8),
-) std.mem.Allocator.Error!void {
-    if (depth > 3) return;
-
-    var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
-    defer dir.close(io);
-
-    var it = dir.iterate();
-    while (it.next(io) catch null) |entry| {
-        if (entry.name.len == 0 or entry.name[0] == '.') continue;
-        const joined = try fs_util.joinSlashPath(allocator, dir_path, entry.name);
-        defer allocator.free(joined);
-        const child_path = try fs_util.normalizeRelPath(allocator, joined);
-
-        switch (entry.kind) {
-            .directory => {
-                defer allocator.free(child_path);
-                try scanDirectoryRecursive(io, allocator, child_path, depth + 1, pack_paths, level_paths);
-            },
-            .file => {
-                if (isPackFilename(entry.name)) {
-                    errdefer allocator.free(child_path);
-                    try pack_paths.append(allocator, child_path);
-                } else if (std.mem.endsWith(u8, entry.name, ".level.json")) {
-                    errdefer allocator.free(child_path);
-                    try level_paths.append(allocator, child_path);
-                } else {
-                    allocator.free(child_path);
-                }
-            },
-            else => allocator.free(child_path),
-        }
-    }
-}
-
-fn isPackFilename(name: []const u8) bool {
-    return std.mem.eql(u8, name, "pack.json") or std.mem.endsWith(u8, name, ".pack.json");
-}
-
-/// Resolves a level path listed inside a pack manifest:
-/// 1. Checks pack-directory-relative (`joinSlashPath(pack_dir, raw_path)`) FIRST for relative paths.
-/// 2. Falls back to `raw_path` (if absolute or exists relative to cwd).
-/// Always returns a canonical normalized path via `fs_util.normalizeRelPath`.
-pub fn resolvePackLevelPath(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    pack_dir: []const u8,
-    raw_path: []const u8,
-) std.mem.Allocator.Error![]u8 {
-    if (!std.fs.path.isAbsolute(raw_path)) {
-        const joined = try fs_util.joinSlashPath(allocator, pack_dir, raw_path);
-        defer allocator.free(joined);
-        const norm_joined = try fs_util.normalizeRelPath(allocator, joined);
-        if (fs_util.fileExists(io, norm_joined)) {
-            return norm_joined;
-        }
-        allocator.free(norm_joined);
-    }
-
-    const norm_raw = try fs_util.normalizeRelPath(allocator, raw_path);
-    if (std.fs.path.isAbsolute(raw_path) or fs_util.fileExists(io, norm_raw)) {
-        return norm_raw;
-    }
-    allocator.free(norm_raw);
-
-    // Neither pack-relative nor cwd-relative exists; report canonical pack-relative path.
-    const joined = try fs_util.joinSlashPath(allocator, pack_dir, raw_path);
-    defer allocator.free(joined);
-    return fs_util.normalizeRelPath(allocator, joined);
+pub fn loadCatalogFromDisk(io: std.Io, allocator: std.mem.Allocator, root_dir: []const u8) !CourseCatalog {
+    var disk: z.FsBackend = .{ .root = root_dir };
+    const store: Store = .{ .io = io, .allocator = allocator, .backend = z.backend(&disk) };
+    return store.loadCatalog();
 }
 
 pub fn getPackStringMeta(manifest: *const zlevel.format.PackManifest, key: []const u8) ?[]const u8 {
@@ -512,9 +470,9 @@ fn derivePackId(
     if (getPackStringMeta(manifest, gravity_sniper.level_adapter.PACK_META_ID)) |meta_id| {
         raw_id = meta_id;
     } else {
-        const base = std.fs.path.basename(pack_path);
+        const base = z.path.basename(pack_path);
         if (std.mem.eql(u8, base, "pack.json")) {
-            const dir_base = std.fs.path.basename(dir_path);
+            const dir_base = z.path.basename(dir_path);
             if (dir_base.len > 0 and !std.mem.eql(u8, dir_base, ".")) {
                 raw_id = dir_base;
             }
@@ -537,7 +495,7 @@ fn readPackChapter(manifest: *const zlevel.format.PackManifest) u32 {
 }
 
 fn levelStemFromPath(path: []const u8) []const u8 {
-    const base = std.fs.path.basename(path);
+    const base = z.path.basename(path);
     if (std.mem.endsWith(u8, base, ".level.json")) {
         return base[0 .. base.len - ".level.json".len];
     }
@@ -553,15 +511,6 @@ fn appendWarning(
     const msg = try std.fmt.allocPrint(allocator, fmt_str, args);
     errdefer allocator.free(msg);
     try list.append(allocator, msg);
-}
-
-fn sortStringList(items: [][]u8) void {
-    const Less = struct {
-        fn lessThan(_: void, a: []u8, b: []u8) bool {
-            return std.mem.order(u8, a, b) == .lt;
-        }
-    };
-    std.mem.sort([]u8, items, {}, Less.lessThan);
 }
 
 fn sortDiscoveredPacks(items: []DiscoveredPack) void {
@@ -583,28 +532,29 @@ test "content_storage - level JSON atomic save, reload, missing and malformed fa
     const io = testing.io;
     const alloc = testing.allocator;
 
+    var mem = z.MemoryBackend.init(alloc);
+    defer mem.deinit();
+    const store: Store = .{ .backend = z.backend(&mem), .io = io, .allocator = alloc };
     try testing.expectError(
         error.IoError,
-        loadLevelJson(io, alloc, "/tmp/gravity_sniper_nonexistent_level.level.json"),
+        store.loadLevelJson("gravity_sniper_nonexistent_level.level.json"),
     );
 
     const hole = gravity_sniper.test_fixtures.holeByIndex(9);
     var lvl = try gravity_sniper.level_adapter.holeSpecToLevel(alloc, &hole);
     defer lvl.deinit(alloc);
 
-    const test_path = "/tmp/gravity_sniper_level_roundtrip_test.level.json";
-    defer std.Io.Dir.deleteFileAbsolute(io, test_path) catch {};
+    const test_path = "gravity_sniper_level_roundtrip_test.level.json";
 
-    try saveLevelJson(io, alloc, test_path, &lvl);
+    try store.saveLevelJson(test_path, &lvl);
 
-    var reloaded = try loadLevelJson(io, alloc, test_path);
+    var reloaded = try store.loadLevelJson(test_path);
     defer reloaded.deinit(alloc);
     try testing.expect(lvl.eql(&reloaded));
 
-    const bad_path = "/tmp/gravity_sniper_level_bad_test.level.json";
-    defer std.Io.Dir.deleteFileAbsolute(io, bad_path) catch {};
-    try fs_util.writeBytesDirect(io, bad_path, "{ not valid json !!!");
-    try testing.expectError(error.InvalidJson, loadLevelJson(io, alloc, bad_path));
+    const bad_path = "gravity_sniper_level_bad_test.level.json";
+    try store.backend.writeAtomic(io, alloc, bad_path, "{ not valid json !!!");
+    try testing.expectError(error.InvalidJson, store.loadLevelJson(bad_path));
 }
 
 test "content_storage - real levels/ and ./levels discovery normalize paths without duplicating packed levels" {
@@ -612,7 +562,7 @@ test "content_storage - real levels/ and ./levels discovery normalize paths with
     const alloc = testing.allocator;
 
     // 1. Canonical `levels/` discovery finds Chapter 1 cleanly.
-    var live = try discoverContent(io, alloc, DEFAULT_LEVELS_DIR, .{ .build_catalog = true });
+    var live = try discoverDirectory(io, alloc, DEFAULT_LEVELS_DIR, .{ .build_catalog = true });
     defer live.deinit(alloc);
 
     try testing.expect(live.catalog.len() >= 1);
@@ -637,7 +587,7 @@ test "content_storage - real levels/ and ./levels discovery normalize paths with
     }
 
     // 2. "./levels" normalized discovery matches identically and NEVER duplicates Chapter 1 levels into loose_levels.
-    var dotted = try discoverContent(io, alloc, "./levels", .{ .build_catalog = true });
+    var dotted = try discoverDirectory(io, alloc, "./levels", .{ .build_catalog = true });
     defer dotted.deinit(alloc);
 
     try testing.expectEqual(live.catalog.len(), dotted.catalog.len());
@@ -648,7 +598,7 @@ test "content_storage - real levels/ and ./levels discovery normalize paths with
     }
 
     // 3. `build_catalog = false` skips CourseCatalog construction while preserving pack/level metadata.
-    var meta_only = try discoverContent(io, alloc, DEFAULT_LEVELS_DIR, .{ .build_catalog = false });
+    var meta_only = try discoverDirectory(io, alloc, DEFAULT_LEVELS_DIR, .{ .build_catalog = false });
     defer meta_only.deinit(alloc);
     try testing.expectEqual(@as(usize, 0), meta_only.catalog.len());
     try testing.expectEqual(live.packs.items.len, meta_only.packs.items.len);
@@ -661,9 +611,33 @@ test "content_storage - real levels/ and ./levels discovery normalize paths with
     try testing.expect(catalog.findById("01_black_hole") != null);
 
     // 5. Missing directory degrades gracefully to empty result.
-    var missing = try discoverContent(io, alloc, "/tmp/gravity_sniper_missing_levels_dir_xyz", .{});
+    var missing = try discoverDirectory(io, alloc, "/tmp/gravity_sniper_missing_levels_dir_xyz", .{});
     defer missing.deinit(alloc);
     try testing.expectEqual(@as(usize, 0), missing.catalog.len());
     try testing.expectEqual(@as(usize, 0), missing.packs.items.len);
     try testing.expectEqual(@as(usize, 0), missing.loose_levels.items.len);
+}
+
+test "memory discovery normalizes manifest references, rejects escapes and excludes packed files" {
+    const a = testing.allocator;
+    var mem = z.MemoryBackend.init(a);
+    defer mem.deinit();
+    const store: Store = .{ .backend = z.backend(&mem), .io = testing.io, .allocator = a };
+    var lvl = try gravity_sniper.level_adapter.createStarterLevel(a);
+    defer lvl.deinit(a);
+    try store.saveLevelJson("chapter/sub/a.level.json", &lvl);
+    try store.saveLevelJson("loose.level.json", &lvl);
+    try store.saveLevelJson(".hidden/a.level.json", &lvl);
+    var pack = try zlevel.format.PackManifest.init(a, gravity_sniper.level_adapter.GAME_ID, "Memory");
+    defer pack.deinit(a);
+    try pack.addLevelPath(a, ".\\sub//a.level.json");
+    try pack.addLevelPath(a, "../../outside.level.json");
+    try store.savePackJson("chapter/pack.json", &pack);
+    var disc = try store.discoverContent(.{});
+    defer disc.deinit(a);
+    try testing.expectEqual(1, disc.catalog.len());
+    try testing.expectEqual(1, disc.catalog.get(0).?.holeCount());
+    try testing.expectEqual(1, disc.loose_levels.items.len);
+    try testing.expectEqualStrings("loose.level.json", disc.loose_levels.items[0].path);
+    try testing.expectEqual(1, disc.warnings.items.len);
 }

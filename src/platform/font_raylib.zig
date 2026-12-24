@@ -3,7 +3,7 @@
 //! Separated from `render_raylib.zig` so the core `zrend` Raylib backend stays
 //! completely free of game asset and UI theme imports.
 const std = @import("std");
-const assets = @import("assets");
+const AssetStore = @import("storage.zig").AssetStore;
 const zrend = @import("zrend");
 const rl = @import("c.zig").rl;
 const render_raylib = @import("render_raylib.zig");
@@ -108,16 +108,11 @@ pub fn loadFontAtlasFromTtf(
     return zrend.FontAtlas.init(allocator, tex_handle, base_size, base_size, metrics);
 }
 
-/// Rasterizes Gravity Sniper's embedded Open Sans Regular & Semibold fonts across
+/// Rasterizes Gravity Sniper's Open Sans Regular & Semibold fonts across
 /// every size in `theme.font_sizes` scaled by `raster_scale` into a pure-Zig `FontSet`.
 /// Must be called after `InitWindow`.
-pub fn loadFontSet(allocator: std.mem.Allocator, backend: *RaylibBackend, raster_scale: f32) !ui_fonts.FontSet {
+pub fn loadFontSet(allocator: std.mem.Allocator, backend: *RaylibBackend, assets: AssetStore, raster_scale: f32) !ui_fonts.FontSet {
     const safe_scale = if (std.math.isFinite(raster_scale) and raster_scale >= 0.5) raster_scale else 1.0;
-    const sources = [ui_theme.font_weight_count][]const u8{
-        assets.open_sans_regular,
-        assets.open_sans_semibold,
-    };
-
     var set: ui_fonts.FontSet = .{ .raster_scale = safe_scale, .initialized = false };
     var built: usize = 0;
     errdefer {
@@ -133,7 +128,9 @@ pub fn loadFontSet(allocator: std.mem.Allocator, backend: *RaylibBackend, raster
         }
     }
 
-    for (sources, 0..) |ttf_bytes, w| {
+    for (AssetStore.fonts, 0..) |key, w| {
+        const ttf_bytes = try assets.backend.readAll(assets.io, allocator, key, .{});
+        defer allocator.free(ttf_bytes);
         for (ui_theme.font_sizes, 0..) |size, s| {
             const phys_px = ui_display.scaledFontPixelSize(size, safe_scale);
             set.atlases[w][s] = try loadFontAtlasFromTtf(allocator, backend, ttf_bytes, phys_px);
@@ -150,11 +147,12 @@ pub fn loadFontSet(allocator: std.mem.Allocator, backend: *RaylibBackend, raster
 pub fn syncFontSetForScale(
     allocator: std.mem.Allocator,
     backend: *RaylibBackend,
+    assets: AssetStore,
     fonts: *ui_fonts.FontSet,
     scale: f32,
 ) !bool {
     if (@abs(scale - fonts.raster_scale) <= 1e-3) return false;
-    const new_fonts = try loadFontSet(allocator, backend, scale);
+    const new_fonts = try loadFontSet(allocator, backend, assets, scale);
     ui_fonts.setActiveFonts(null);
     fonts.deinit(allocator, backend);
     fonts.* = new_fonts;

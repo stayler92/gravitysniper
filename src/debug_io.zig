@@ -18,7 +18,8 @@ const debug_json = @import("debug_io/json.zig");
 const game_audio = @import("game_audio/root.zig");
 const game_render = @import("game_render/root.zig");
 const log_router = @import("log_router.zig");
-const content_storage = @import("platform/content_storage.zig");
+const storage = @import("platform/storage.zig");
+const zstorage = @import("zstorage");
 const display_raylib = @import("platform/display_raylib.zig");
 const font_raylib = @import("platform/font_raylib.zig");
 const log_raylib = @import("platform/log_raylib.zig");
@@ -32,6 +33,7 @@ const types = gravity_sniper.types;
 const sim_log = gravity_sniper.log;
 
 pub const InitOptions = struct {
+    storage_options: storage.Options = .{},
     width: u32 = 1280,
     height: u32 = 800,
     initial_seed: u64 = 2026_1211,
@@ -80,6 +82,7 @@ pub fn DebugSession(comptime Backend: type) type {
 
         allocator: std.mem.Allocator,
         io: std.Io,
+        files: *storage.GameStorage,
         backend: Backend,
         fonts: ui_fonts.FontSet,
         headless_font_tex: zrend.TextureHandle = .invalid,
@@ -103,6 +106,8 @@ pub fn DebugSession(comptime Backend: type) type {
         should_exit: bool = false,
 
         pub fn init(allocator: std.mem.Allocator, io: std.Io, opts: InitOptions) !Self {
+            const files = try storage.GameStorage.create(allocator, io, opts.storage_options);
+            errdefer files.destroy();
             const w = @max(opts.width, 1);
             const h = @max(opts.height, 1);
 
@@ -129,7 +134,7 @@ pub fn DebugSession(comptime Backend: type) type {
             var headless_font_tex: zrend.TextureHandle = .invalid;
             var fonts: ui_fonts.FontSet = undefined;
             if (comptime is_graphical) {
-                fonts = try font_raylib.loadFontSet(allocator, &backend, 1.0);
+                fonts = try font_raylib.loadFontSet(allocator, &backend, files.assets(), 1.0);
             } else {
                 headless_font_tex = try backend.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
                 errdefer backend.destroyTexture(headless_font_tex);
@@ -147,8 +152,10 @@ pub fn DebugSession(comptime Backend: type) type {
             var proc_atlas = try game_render.ProceduralAtlas.init(allocator);
             errdefer proc_atlas.deinit(allocator);
 
+            var shader_arena = std.heap.ArenaAllocator.init(allocator);
+            defer shader_arena.deinit();
             const shaders_init = if (comptime is_graphical)
-                game_render.shippedShaders()
+                try files.assets().shaders(shader_arena.allocator())
             else
                 game_render.headlessShaders();
 
@@ -173,7 +180,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 try app.catalog.addPack(allocator, try gravity_sniper.test_fixtures.createMiniPack(allocator, "mini_3", "Mini 3-Hole Pack", 2));
                 try app.selectPack(0, &game);
             } else {
-                const cat = try content_storage.loadCatalogFromDisk(io, allocator, content_storage.DEFAULT_LEVELS_DIR);
+                const cat = try files.content().loadCatalog();
                 try app.replaceCatalog(allocator, cat, &game);
             }
 
@@ -188,6 +195,7 @@ pub fn DebugSession(comptime Backend: type) type {
             return .{
                 .allocator = allocator,
                 .io = io,
+                .files = files,
                 .backend = backend,
                 .fonts = fonts,
                 .headless_font_tex = headless_font_tex,
@@ -232,6 +240,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 }
             }
             self.backend.deinit();
+            self.files.destroy();
             if (comptime is_graphical) {
                 display_raylib.closeWindow();
                 log_raylib.setTraceLogSink(null);
@@ -418,7 +427,7 @@ pub fn DebugSession(comptime Backend: type) type {
 
         fn syncFontsForScale(self: *Self, scale: f32) !void {
             if (comptime is_graphical) {
-                if (try font_raylib.syncFontSetForScale(self.allocator, &self.backend, &self.fonts, scale)) {
+                if (try font_raylib.syncFontSetForScale(self.allocator, &self.backend, self.files.assets(), &self.fonts, scale)) {
                     self.ui.invalidateTextCache();
                 }
             } else {
@@ -1109,7 +1118,6 @@ pub fn DebugSession(comptime Backend: type) type {
             const shader_id_str = (debug_json.optString(arena, root, "id", &ferr) catch return .{ .err = ferr }) orelse "black_hole";
             const shader_id = std.meta.stringToEnum(game_render.ShaderId, shader_id_str) orelse
                 return .{ .err = "unknown shader id (expected 'starfield'|'gravity_lens'|'black_hole'|'bloom_extract'|'bloom_blur'|'present')" };
-            const default_path = game_render.defaultShaderPath(shader_id);
 
             const maybe_source = debug_json.optString(arena, root, "source", &ferr) catch return .{ .err = ferr };
             const maybe_path = debug_json.optString(arena, root, "path", &ferr) catch return .{ .err = ferr };
@@ -1121,10 +1129,15 @@ pub fn DebugSession(comptime Backend: type) type {
             const src_z: [:0]const u8 = if (maybe_source) |inline_src|
                 debug_json.dupeZ(arena, inline_src) catch return .{ .err = "out of memory" }
             else blk: {
-                const file_path = maybe_path orelse default_path;
-                origin = file_path;
-                break :blk debug_json.readFileZ(self.io, arena, file_path) catch
-                    return .{ .err = "failed to read shader source file" };
+                if (maybe_path) |file_path| {
+                    // Explicit debug paths can point outside the shipped assets.
+                    origin = file_path;
+                    var disk: zstorage.FsBackend = .{ .root = std.fs.path.dirname(file_path) orelse "." };
+                    break :blk zstorage.backend(&disk).readAllZ(self.io, arena, std.fs.path.basename(file_path), .{}) catch
+                        return .{ .err = "failed to read shader source file" };
+                }
+                origin = std.fmt.allocPrint(arena, "assets/{s}", .{storage.AssetStore.shaderKey(shader_id)}) catch return .{ .err = "out of memory" };
+                break :blk self.files.assets().shader(arena, shader_id) catch return .{ .err = "failed to read shader source file" };
             };
 
             game_render.reloadShaderById(&self.pipeline, &self.backend, shader_id, src_z) catch {
@@ -1451,19 +1464,19 @@ test "DebugSession(NullBackend) - reload_shader success/failure and headless scr
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"reload_shader\"}");
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
-        try testing.expectEqualStrings(game_render.defaultShaderPath(.black_hole), p.value.object.get("source_origin").?.string);
+        try testing.expectEqualStrings("assets/shaders/black_hole.fs", p.value.object.get("source_origin").?.string);
     }
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"reload_shader\",\"id\":\"starfield\"}");
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
-        try testing.expectEqualStrings(game_render.defaultShaderPath(.starfield), p.value.object.get("source_origin").?.string);
+        try testing.expectEqualStrings("assets/shaders/starfield.fs", p.value.object.get("source_origin").?.string);
     }
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"reload_shader\",\"id\":\"gravity_lens\"}");
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
-        try testing.expectEqualStrings(game_render.defaultShaderPath(.gravity_lens), p.value.object.get("source_origin").?.string);
+        try testing.expectEqualStrings("assets/shaders/gravity_lens.fs", p.value.object.get("source_origin").?.string);
     }
 }
 

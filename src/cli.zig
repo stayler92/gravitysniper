@@ -12,6 +12,7 @@ pub const CliOptions = struct {
     headless: bool = false,
     visible: bool = false,
     editor: bool = false,
+    portable: bool = false,
 };
 
 const CliParser = struct {
@@ -36,6 +37,8 @@ const CliParser = struct {
             self.opts.headless = true;
         } else if (std.mem.eql(u8, arg, "--visible")) {
             self.opts.visible = true;
+        } else if (std.mem.eql(u8, arg, "--portable")) {
+            self.opts.portable = true;
         } else if (std.mem.eql(u8, arg, "--editor")) {
             self.opts.editor = true;
         } else if (std.mem.indexOfScalar(u8, arg, '=')) |eq_idx| {
@@ -142,4 +145,10 @@ test "CLI log flags configure sim and zecs runtime filters" {
     try std.testing.expect(opts.headless);
     try std.testing.expect(!opts.visible);
     try std.testing.expect(opts.editor);
+}
+
+test "portable is opt-in and independent of run mode" {
+    try std.testing.expect(!applyCliLogSlice(&.{}).portable);
+    const opts = applyCliLogSlice(&.{ "--debug-io", "--portable", "--headless", "--editor" });
+    try std.testing.expect(opts.portable and opts.headless and opts.debug_io and opts.editor);
 }

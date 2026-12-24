@@ -74,6 +74,12 @@ pub fn build(b: *std.Build) void {
     });
     const clay_mod = clay_dep.module("clay");
 
+    const zstorage_mod = b.addModule("zstorage", .{
+        .root_source_file = b.path("src/zstorage/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const zlevel_mod = b.addModule("zlevel_editor", .{
         .root_source_file = b.path("src/zlevel_editor/root.zig"),
         .target = target,
@@ -119,6 +125,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "gravity_sniper", .module = mod },
                 .{ .name = "zrend", .module = zrend_mod },
                 .{ .name = "zaudio", .module = zaudio_mod },
+                .{ .name = "zstorage", .module = zstorage_mod },
                 .{ .name = "ecs", .module = ecs_mod },
                 .{ .name = "raylib", .module = raylib_mod },
                 .{ .name = "rlgl", .module = rlgl_mod },
@@ -137,6 +144,10 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
+
+    const zstorage_tests = b.addTest(.{ .root_module = zstorage_mod });
+    const run_zstorage_tests = b.addRunArtifact(zstorage_tests);
+    b.step("zstorage_tests", "Run standalone storage tests").dependOn(&run_zstorage_tests.step);
 
     const zlevel_tests = b.addTest(.{
         .root_module = zlevel_mod,
@@ -164,6 +175,7 @@ pub fn build(b: *std.Build) void {
     const run_exe_tests = b.addRunArtifact(exe_tests);
 
     const test_step = b.step("test", "Run unit tests");
+    test_step.dependOn(&run_zstorage_tests.step);
     test_step.dependOn(&run_zlevel_tests.step);
     test_step.dependOn(&run_zrend_tests.step);
     test_step.dependOn(&run_zaudio_tests.step);

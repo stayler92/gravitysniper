@@ -200,7 +200,7 @@ pub const RaylibAudioBackend = struct {
                     .sampleRate = pcm.sample_rate,
                     .sampleSize = pcm.sample_format.bitsPerSample(),
                     .channels = pcm.channels,
-                    .data = @constCast(@ptrCast(pcm.bytes.ptr)),
+                    .data = @ptrCast(@constCast(pcm.bytes.ptr)),
                 };
                 const snd = rl.LoadSoundFromWave(wave);
                 if (!rl.IsSoundValid(snd)) return error.AudioLoadFailed;

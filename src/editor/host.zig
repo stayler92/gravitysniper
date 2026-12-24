@@ -16,6 +16,7 @@ const zrend = @import("zrend");
 const editor_overlay = @import("../game_render/editor_overlay.zig");
 const ui_input = @import("../ui/input.zig");
 const editor_contract = @import("../ui/editor_contract.zig");
+const zstorage = @import("zstorage");
 const content_storage = @import("../platform/content_storage.zig");
 const content_authoring = @import("content_authoring.zig");
 const inspector_events = @import("inspector_events.zig");
@@ -93,8 +94,7 @@ const GizmoCacheKey = if (!ENABLED) struct {} else struct {
 
 pub const EditorHost = if (!ENABLED) struct {} else struct {
     allocator: std.mem.Allocator,
-    io: std.Io,
-    levels_dir: []const u8 = content_storage.DEFAULT_LEVELS_DIR,
+    store: content_storage.Store,
     editor: zlevel.core.Editor,
     gizmos: zlevel.core.GizmoList = .{},
     preview_game: gravity_sniper.Game,
@@ -130,11 +130,8 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     status_len: usize = 0,
     status_is_error: bool = false,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io) !EditorHost {
-        return initWithLevelsDir(allocator, io, content_storage.DEFAULT_LEVELS_DIR);
-    }
-
-    pub fn initWithLevelsDir(allocator: std.mem.Allocator, io: std.Io, levels_dir: []const u8) !EditorHost {
+    pub fn init(store: content_storage.Store) !EditorHost {
+        const allocator = store.allocator;
         var host: EditorHost = blk: {
             var ed = try zlevel.core.Editor.init(allocator, &adapter.SCHEMA);
             errdefer ed.deinit();
@@ -148,12 +145,11 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
 
             break :blk .{
                 .allocator = allocator,
-                .io = io,
-                .levels_dir = levels_dir,
+                .store = store,
                 .editor = ed,
                 .gizmos = .{},
                 .preview_game = pgame,
-                .solver = solver_worker.AsyncSolver.init(allocator, io),
+                .solver = solver_worker.AsyncSolver.init(allocator, store.io),
             };
         };
         errdefer host.deinit();
@@ -175,12 +171,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     }
 
     pub fn refreshLibrary(self: *EditorHost) !void {
-        var disc = try content_storage.discoverContent(
-            self.io,
-            self.allocator,
-            self.levels_dir,
-            .{ .build_catalog = false },
-        );
+        var disc = try self.store.discoverContent(.{ .build_catalog = false });
         defer disc.deinit(self.allocator);
         try self.library.replaceFromDiscovery(self.allocator, &disc);
         if (self.selected_browser_pack > self.library.pack_views.len) {
@@ -190,11 +181,15 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
 
     pub fn saveCurrentLevel(self: *EditorHost) !void {
         if (self.active_file_path) |path| {
-            if (content_storage.saveLevelJson(self.io, self.allocator, path, &self.editor.level)) {
+            if (self.store.saveLevelJson(path, &self.editor.level)) {
                 self.editor.markSaved();
                 self.catalog_dirty = true;
                 if (self.active_pack_path) |pp| {
-                    content_authoring.syncPackCoursePar(self.io, self.allocator, pp) catch {};
+                    content_authoring.syncPackCoursePar(self.store, pp) catch |err| {
+                        self.setStatus(true, "Level saved, pack update failed: {s}", .{@errorName(err)});
+                        try self.refreshLibrary();
+                        return;
+                    };
                 }
                 self.setStatus(false, "Saved {s}", .{path});
                 try self.refreshLibrary();
@@ -202,14 +197,14 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
                 self.setStatus(true, "Save failed ({s}): {s}", .{ path, @errorName(err) });
             }
         } else {
-            var target = content_authoring.nextLooseLevelPath(self.io, self.allocator, self.levels_dir) catch |err| {
+            var target = content_authoring.nextLooseLevelPath(self.store) catch |err| {
                 self.setStatus(true, "Create level failed: {s}", .{@errorName(err)});
                 return;
             };
             defer target.deinit(self.allocator);
 
             try self.editor.level.setId(self.allocator, target.id);
-            if (content_storage.saveLevelJson(self.io, self.allocator, target.path, &self.editor.level)) {
+            if (self.store.saveLevelJson(target.path, &self.editor.level)) {
                 try self.setActivePaths(target.path, null);
                 self.editor.markSaved();
                 self.catalog_dirty = true;
@@ -226,7 +221,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         const pack = &self.library.packs_owned[pack_idx];
         if (level_idx >= pack.levels_owned.len) return;
         const target = &pack.levels_owned[level_idx];
-        if (content_storage.loadLevelJson(self.io, self.allocator, target.path)) |loaded_lvl| {
+        if (self.store.loadLevelJson(target.path)) |loaded_lvl| {
             var lvl = loaded_lvl;
             defer lvl.deinit(self.allocator);
             try self.applyLoadedLevel(&lvl, target.path, pack.pack_path);
@@ -242,7 +237,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     pub fn openLooseLevel(self: *EditorHost, idx: usize) !void {
         if (idx >= self.library.loose_owned.len) return;
         const target = &self.library.loose_owned[idx];
-        if (content_storage.loadLevelJson(self.io, self.allocator, target.path)) |loaded_lvl| {
+        if (self.store.loadLevelJson(target.path)) |loaded_lvl| {
             var lvl = loaded_lvl;
             defer lvl.deinit(self.allocator);
             try self.applyLoadedLevel(&lvl, target.path, null);
@@ -260,14 +255,12 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         const pack = self.library.pack_views[pack_idx];
         const pack_path_copy = try self.allocator.dupe(u8, pack.pack_path);
         defer self.allocator.free(pack_path_copy);
-        const dir_path_copy = try self.allocator.dupe(u8, pack.dir_path);
-        defer self.allocator.free(dir_path_copy);
 
-        if (content_authoring.createLevelInPack(self.io, self.allocator, pack_path_copy, dir_path_copy)) |new_path| {
+        if (content_authoring.createLevelInPack(self.store, pack_path_copy)) |new_path| {
             defer self.allocator.free(new_path);
             self.catalog_dirty = true;
             try self.refreshLibrary();
-            if (content_storage.loadLevelJson(self.io, self.allocator, new_path)) |loaded_lvl| {
+            if (self.store.loadLevelJson(new_path)) |loaded_lvl| {
                 var lvl = loaded_lvl;
                 defer lvl.deinit(self.allocator);
                 try self.applyLoadedLevel(&lvl, new_path, pack_path_copy);
@@ -281,11 +274,11 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     }
 
     pub fn createLooseLevel(self: *EditorHost) !void {
-        if (content_authoring.createLooseLevel(self.io, self.allocator, self.levels_dir)) |new_path| {
+        if (content_authoring.createLooseLevel(self.store)) |new_path| {
             defer self.allocator.free(new_path);
             self.catalog_dirty = true;
             try self.refreshLibrary();
-            if (content_storage.loadLevelJson(self.io, self.allocator, new_path)) |loaded_lvl| {
+            if (self.store.loadLevelJson(new_path)) |loaded_lvl| {
                 var lvl = loaded_lvl;
                 defer lvl.deinit(self.allocator);
                 try self.applyLoadedLevel(&lvl, new_path, null);
@@ -303,7 +296,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         const pack_path_copy = try self.allocator.dupe(u8, self.library.pack_views[pack_idx].pack_path);
         defer self.allocator.free(pack_path_copy);
 
-        if (content_authoring.reorderPackLevel(self.io, self.allocator, pack_path_copy, level_idx, delta)) |moved| {
+        if (content_authoring.reorderPackLevel(self.store, pack_path_copy, level_idx, delta)) |moved| {
             if (moved) {
                 self.catalog_dirty = true;
                 try self.refreshLibrary();
@@ -872,7 +865,9 @@ test "EditorHost Tier 1/2/3: Edit <-> Playtest preservation, live pinned traject
     _ = solver_worker;
 
     const alloc = testing.allocator;
-    var host = try EditorHost.init(alloc, testing.io);
+    var mem = zstorage.MemoryBackend.init(alloc);
+    defer mem.deinit();
+    var host = try EditorHost.init(.{ .allocator = alloc, .io = testing.io, .backend = zstorage.backend(&mem) });
     defer host.deinit();
 
     // Load fixture Hole 1 (single Black Hole + Target)
@@ -955,7 +950,9 @@ test "EditorHost.handleEvents coalesces inspector drag transactions and status b
     if (comptime !ENABLED) return;
 
     const alloc = testing.allocator;
-    var host = try EditorHost.init(alloc, testing.io);
+    var mem = zstorage.MemoryBackend.init(alloc);
+    defer mem.deinit();
+    var host = try EditorHost.init(.{ .allocator = alloc, .io = testing.io, .backend = zstorage.backend(&mem) });
     defer host.deinit();
 
     // 1. Coalesced inspector slider drag via typed EditorEvents -> single Undo step
@@ -1000,37 +997,30 @@ test "EditorHost direct storage lifecycle: init library refresh, Ctrl+S + concur
     const io = testing.io;
     const alloc = testing.allocator;
 
-    const tmp_root = "/tmp/gravity_sniper_editor_host_storage_test";
-    const tmp_pack_dir = "/tmp/gravity_sniper_editor_host_storage_test/01_test_pack";
-    const tmp_pack_path = "/tmp/gravity_sniper_editor_host_storage_test/01_test_pack/pack.json";
-    const tmp_l1_path = "/tmp/gravity_sniper_editor_host_storage_test/01_test_pack/h01.level.json";
-    const tmp_bad_path = "/tmp/gravity_sniper_editor_host_storage_test/broken.level.json";
-    defer std.Io.Dir.cwd().deleteTree(io, tmp_root) catch {};
-    std.Io.Dir.cwd().deleteTree(io, tmp_root) catch {};
-    try std.Io.Dir.cwd().createDirPath(io, tmp_pack_dir);
+    var mem = zstorage.MemoryBackend.init(alloc);
+    defer mem.deinit();
+    const store: content_storage.Store = .{ .allocator = alloc, .io = io, .backend = zstorage.backend(&mem) };
+    const tmp_pack_path = "01_test_pack/pack.json";
+    const tmp_l1_path = "01_test_pack/h01.level.json";
+    const tmp_bad_path = "broken.level.json";
 
     // Seed one pack with one valid level and one broken loose file.
     {
         var starter = try adapter.createStarterLevel(alloc);
         defer starter.deinit(alloc);
-        try content_storage.saveLevelJson(io, alloc, tmp_l1_path, &starter);
+        try store.saveLevelJson(tmp_l1_path, &starter);
 
         var manifest = try zlevel.format.PackManifest.init(alloc, adapter.GAME_ID, "Host Test Pack");
         defer manifest.deinit(alloc);
         try manifest.setMeta(alloc, adapter.PACK_META_CHAPTER, .{ .int = 1 });
         try manifest.addLevelPath(alloc, "h01.level.json");
-        try content_storage.savePackJson(io, alloc, tmp_pack_path, &manifest);
+        try store.savePackJson(tmp_pack_path, &manifest);
 
-        var bad_file = try std.Io.Dir.cwd().createFile(io, tmp_bad_path, .{});
-        defer bad_file.close(io);
-        var buf: [64]u8 = undefined;
-        var w = bad_file.writer(io, &buf);
-        try w.interface.writeAll("{ not valid json");
-        try w.interface.flush();
+        try store.backend.writeAtomic(io, alloc, tmp_bad_path, "{ not valid json");
     }
 
-    // 1. initWithLevelsDir populates library immediately without any polling!
-    var host = try EditorHost.initWithLevelsDir(alloc, io, tmp_root);
+    // Initialization populates the library immediately.
+    var host = try EditorHost.init(store);
     defer host.deinit();
     try testing.expectEqual(@as(usize, 1), host.library.pack_views.len);
     try testing.expectEqual(@as(usize, 1), host.library.pack_views[0].levels.len);
@@ -1057,11 +1047,11 @@ test "EditorHost direct storage lifecycle: init library refresh, Ctrl+S + concur
     try testing.expect(host.active_file_path != null);
     try testing.expectEqualStrings("custom_01", host.editor.level.id);
 
-    // Verify saved JSON on disk has matching id and updated par=5.
-    var saved_disk = try content_storage.loadLevelJson(io, alloc, host.active_file_path.?);
-    defer saved_disk.deinit(alloc);
-    try testing.expectEqualStrings("custom_01", saved_disk.id);
-    try testing.expectEqual(@as(i64, 5), saved_disk.getIntMeta("par", 0));
+    // Verify saved JSON has matching id and updated par=5.
+    var saved_level = try store.loadLevelJson(host.active_file_path.?);
+    defer saved_level.deinit(alloc);
+    try testing.expectEqualStrings("custom_01", saved_level.id);
+    try testing.expectEqual(@as(i64, 5), saved_level.getIntMeta("par", 0));
 
     // 4. Pack operations: createLevelInPack, movePackLevel, openPackLevel, and saveCurrentLevel with course_par sync.
     try host.handleEvents(&.{.{ .create_level_in_pack = 0 }});
@@ -1120,7 +1110,9 @@ test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle
     var vfx_state = game_render.VfxState.init();
     const kb = ui_shell.ActionKeyNames.defaults();
 
-    var host = try EditorHost.init(alloc, testing.io);
+    var mem = zstorage.MemoryBackend.init(alloc);
+    defer mem.deinit();
+    var host = try EditorHost.init(.{ .allocator = alloc, .io = testing.io, .backend = zstorage.backend(&mem) });
     defer host.deinit();
     host.editor.camera.grid_snap = false;
 
@@ -1213,17 +1205,16 @@ test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle
     try testing.expectEqual(SubMode.edit, host.submode);
 
     // 6. Save to `.level.json` and reload -> exact round-trip fidelity!
-    const tmp_path = "/tmp/gravity_sniper_e2e_editor_smoke.level.json";
-    defer std.Io.Dir.deleteFileAbsolute(testing.io, tmp_path) catch {};
+    const tmp_path = "editor_smoke.level.json";
 
     var expected_copy = try host.editor.level.clone(alloc);
     defer expected_copy.deinit(alloc);
 
-    try content_storage.saveLevelJson(testing.io, alloc, tmp_path, &host.editor.level);
+    try host.store.saveLevelJson(tmp_path, &host.editor.level);
     host.editor.markSaved();
     try testing.expect(!host.editor.isDirty());
 
-    var reloaded = try content_storage.loadLevelJson(testing.io, alloc, tmp_path);
+    var reloaded = try host.store.loadLevelJson(tmp_path);
     defer reloaded.deinit(alloc);
     try host.applyLoadedLevel(&reloaded, tmp_path, null);
     try testing.expect(host.editor.level.eql(&expected_copy));

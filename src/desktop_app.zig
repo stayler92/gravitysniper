@@ -11,7 +11,6 @@ const content_storage = @import("platform/content_storage.zig");
 const controls = @import("platform/controls.zig");
 const display_raylib = @import("platform/display_raylib.zig");
 const font_raylib = @import("platform/font_raylib.zig");
-const fs_util = @import("platform/fs_util.zig");
 const render_raylib = @import("platform/render_raylib.zig");
 const storage = @import("platform/storage.zig");
 const game_audio = @import("game_audio/root.zig");
@@ -27,6 +26,7 @@ const DesktopPipeline = game_render.GamePipeline(RaylibBackend);
 const DesktopAudio = game_audio.GameAudio(audio_raylib.RaylibAudioBackend);
 
 pub const InitOptions = struct {
+    storage_options: storage.Options = .{},
     start_in_editor: bool = false,
 };
 
@@ -41,8 +41,7 @@ const EditorSlot = if (!app_build_options.enable_editor) struct {
 
     pub fn step(
         _: *@This(),
-        _: std.mem.Allocator,
-        _: std.Io,
+        _: content_storage.Store,
         _: *const UiShell,
         _: *const display_raylib.FrameSurface,
         _: *const controls.KeyBindings,
@@ -86,15 +85,14 @@ const EditorSlot = if (!app_build_options.enable_editor) struct {
 
     pub fn step(
         self: *@This(),
-        gpa: std.mem.Allocator,
-        io: std.Io,
+        store: content_storage.Store,
         ui: *const UiShell,
         surface: *const display_raylib.FrameSurface,
         bindings: *const controls.KeyBindings,
         frame_dt: f32,
     ) !*const gravity_sniper.RenderSnapshot {
         if (self.host == null) {
-            self.host = try editor_host_mod.EditorHost.init(gpa, io);
+            self.host = try editor_host_mod.EditorHost.init(store);
         }
         const eh = &self.host.?;
         if (eh.submode == .edit) {
@@ -136,8 +134,8 @@ const EditorSlot = if (!app_build_options.enable_editor) struct {
 };
 
 pub const DesktopApp = struct {
+    files: *storage.GameStorage,
     gpa: std.mem.Allocator,
-    io: std.Io,
 
     display_mgr: display_raylib.DisplayManager,
     backend: RaylibBackend,
@@ -159,7 +157,9 @@ pub const DesktopApp = struct {
         const self = try gpa.create(DesktopApp);
         errdefer gpa.destroy(self);
 
-        const loaded_settings = storage.loadSettings(io, gpa, storage.DEFAULT_SETTINGS_FILENAME);
+        self.files = try storage.GameStorage.create(gpa, io, opts.storage_options);
+        errdefer self.files.destroy();
+        const loaded_settings = self.files.persistence.loadSettings();
         const init_res = loaded_settings.display.window_resolution.clamped();
 
         try display_raylib.openWindow(.{
@@ -171,7 +171,6 @@ pub const DesktopApp = struct {
         errdefer display_raylib.closeWindow();
 
         self.gpa = gpa;
-        self.io = io;
         self.display_mgr = display_raylib.DisplayManager.init(loaded_settings.display);
         if (loaded_settings.display.window_mode != .windowed) {
             self.display_mgr.applyConfig(loaded_settings.display);
@@ -190,7 +189,7 @@ pub const DesktopApp = struct {
         errdefer self.audio.deinit();
 
         const init_surface = display_raylib.queryFrameSurface(loaded_settings.display);
-        self.fonts = try font_raylib.loadFontSet(gpa, &self.backend, init_surface.metrics.effective_ui_scale);
+        self.fonts = try font_raylib.loadFontSet(gpa, &self.backend, self.files.assets(), init_surface.metrics.effective_ui_scale);
         errdefer self.fonts.deinit(gpa, &self.backend);
         ui_fonts.setActiveFonts(&self.fonts);
         errdefer ui_fonts.setActiveFonts(null);
@@ -199,6 +198,8 @@ pub const DesktopApp = struct {
         errdefer self.proc_atlas.deinit(gpa);
 
         const init_scene_res = loaded_settings.display.render_scale.resolve(init_surface.width, init_surface.height);
+        var shader_arena = std.heap.ArenaAllocator.init(gpa);
+        defer shader_arena.deinit();
         self.pipeline = try game_render.initGamePipeline(
             RaylibBackend,
             gpa,
@@ -206,7 +207,7 @@ pub const DesktopApp = struct {
             &self.proc_atlas,
             init_scene_res.width,
             init_scene_res.height,
-            game_render.shippedShaders(),
+            try self.files.assets().shaders(shader_arena.allocator()),
         );
         errdefer self.pipeline.deinit(&self.backend);
 
@@ -228,14 +229,14 @@ pub const DesktopApp = struct {
             .display_draft = loaded_settings.display,
         };
         errdefer self.app.deinit(gpa);
-        self.app.leaderboard = storage.loadLeaderboard(io, gpa, storage.DEFAULT_LEADERBOARD_FILENAME);
+        self.app.leaderboard = self.files.persistence.loadLeaderboard();
 
         self.game = try Game.init(gpa, .{});
         errdefer self.game.deinit();
 
         try self.app.replaceCatalog(
             gpa,
-            try content_storage.loadCatalogFromDisk(io, gpa, content_storage.DEFAULT_LEVELS_DIR),
+            try self.files.content().loadCatalog(),
             &self.game,
         );
 
@@ -247,6 +248,7 @@ pub const DesktopApp = struct {
     pub fn destroy(self: *DesktopApp) void {
         const gpa = self.gpa;
         self.editor.deinit();
+        self.files.destroy();
         self.game.deinit();
         self.app.deinit(gpa);
         self.ui.deinit();
@@ -333,7 +335,7 @@ pub const DesktopApp = struct {
             }
             if (comptime app_build_options.enable_debug_io) {
                 if (shortcuts.reload_shaders) {
-                    self.reloadShadersFromDisk();
+                    self.reloadShaders();
                 }
             }
         }
@@ -346,11 +348,11 @@ pub const DesktopApp = struct {
         }
     }
 
-    fn reloadShadersFromDisk(self: *DesktopApp) void {
+    fn reloadShaders(self: *DesktopApp) void {
         const app_log = std.log.scoped(.app);
         for (std.meta.tags(game_render.ShaderId)) |id| {
-            const path = game_render.defaultShaderPath(id);
-            if (fs_util.readFileZ(self.io, self.gpa, path)) |src_z| {
+            const path = storage.AssetStore.shaderKey(id);
+            if (self.files.assets().shader(self.gpa, id)) |src_z| {
                 defer self.gpa.free(src_z);
                 if (game_render.reloadShaderById(&self.pipeline, &self.backend, id, src_z)) {
                     app_log.info("shader_reloaded id={s} path={s}", .{ @tagName(id), path });
@@ -374,7 +376,7 @@ pub const DesktopApp = struct {
 
         const surface = display_raylib.queryFrameSurface(self.app.display);
         // Re-rasterize crisp native-pixel font atlases only when effective UI scale changes.
-        if (font_raylib.syncFontSetForScale(self.gpa, &self.backend, &self.fonts, surface.metrics.effective_ui_scale) catch false) {
+        if (font_raylib.syncFontSetForScale(self.gpa, &self.backend, self.files.assets(), &self.fonts, surface.metrics.effective_ui_scale) catch false) {
             self.ui.invalidateTextCache();
         }
         return surface;
@@ -392,7 +394,7 @@ pub const DesktopApp = struct {
         frame_dt: f32,
     ) !SimStepResult {
         if (self.editor.isActive(&self.app)) {
-            const snap = try self.editor.step(self.gpa, self.io, &self.ui, surface, &self.app.bindings, frame_dt);
+            const snap = try self.editor.step(self.files.content(), &self.ui, surface, &self.app.bindings, frame_dt);
             return .{ .snapshot = snap, .in_editor = true };
         }
         const frame_report = try self.game.stepFrame(frame_dt);
@@ -462,7 +464,7 @@ pub const DesktopApp = struct {
                 if (reload_catalog) {
                     try self.app.replaceCatalog(
                         self.gpa,
-                        try content_storage.loadCatalogFromDisk(self.io, self.gpa, content_storage.DEFAULT_LEVELS_DIR),
+                        try self.files.content().loadCatalog(),
                         &self.game,
                     );
                 }
@@ -493,12 +495,15 @@ pub const DesktopApp = struct {
     }
 
     fn flushPersistence(self: *DesktopApp) void {
+        const app_log = std.log.scoped(.app);
         if (self.app.leaderboard_dirty) {
-            storage.saveLeaderboard(self.io, self.gpa, storage.DEFAULT_LEADERBOARD_FILENAME, &self.app.leaderboard) catch {};
+            self.files.persistence.saveLeaderboard(&self.app.leaderboard) catch |err|
+                app_log.err("save_failed target=save/leaderboard.txt err={s}", .{@errorName(err)});
             self.app.leaderboard_dirty = false;
         }
         if (self.app.settings_dirty) {
-            storage.saveSettings(self.io, self.gpa, storage.DEFAULT_SETTINGS_FILENAME, self.app.display, self.app.audio, &self.app.bindings) catch {};
+            self.files.persistence.saveSettings(self.app.display, self.app.audio, &self.app.bindings) catch |err|
+                app_log.err("save_failed target=config/settings.txt err={s}", .{@errorName(err)});
             self.app.settings_dirty = false;
         }
     }

@@ -31,7 +31,7 @@ Aim from a fixed tee, dial in launch power, and bend shots around attractive Bla
 
 ### Default Controls
 
-All gameplay controls are rebindable in **Settings → Controls** (with conflict-swapping) and saved to `gravity_sniper_settings.txt`.
+All gameplay controls are rebindable in **Settings → Controls** (with conflict-swapping).
 
 | Action | Default Key | Notes |
 | :--- | :--- | :--- |
@@ -43,7 +43,15 @@ All gameplay controls are rebindable in **Settings → Controls** (with conflict
 | Confirm | `Enter` | Menu activation / score confirmation |
 | Toggle Fullscreen | `F11` or `Alt+Enter` | Instant windowed/fullscreen shortcut |
 | Performance Overlay | `F3` | Toggles draggable frame-time breakdown window |
-| Live Shader Reload *(debug builds)* | `F5` | Hot-reloads `assets/shaders/black_hole.fs` |
+| Live Shader Reload *(debug builds)* | `F5` | Reloads shaders from `assets/shaders/` with embedded fallback |
+
+### Settings and scores
+
+Gravity Sniper saves `settings.txt` and `leaderboard.txt` in the `gravity_sniper` subfolder of your system’s configuration and data directories, respectively. On Linux these default to `~/.config` and `~/.local/share`. On macOS both use `~/Library/Application Support`. On Windows they use `%APPDATA%` and `%LOCALAPPDATA%`.
+
+If either file is missing, the game looks for its older `gravity_sniper_settings.txt` or `gravity_sniper_leaderboard.txt` counterpart in the working directory. The next save uses the new location and leaves the original intact.
+
+Run `zig build run -- --portable` to read and write both new files in the working directory and skip the legacy lookup.
 
 ---
 

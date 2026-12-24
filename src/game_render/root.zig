@@ -2,7 +2,6 @@
 //! and `GamePipeline(Backend)` composing `WorldPass`, `VfxPass`, GPU Tron bloom passes
 //! (`BloomExtractPass`, `BloomBlurHPass`, `BloomBlurVPass`), `PresentPass`, and `ClayUiPass`.
 const std = @import("std");
-const assets = @import("assets");
 const clay = @import("clay");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
@@ -116,18 +115,6 @@ pub const DEFAULT_ORDERED_BATCH: zrend.OrderedBatch.InitOptions = .{
     .initial_runs = 512,
 };
 
-/// Embedded GLSL fragment shaders shipped with Gravity Sniper for graphical backends.
-pub fn shippedShaders() GameRenderSchema.ShadersInit {
-    return .{
-        .starfield = .{ .fragment_src = assets.starfield_fs },
-        .gravity_lens = .{ .fragment_src = assets.gravity_lens_fs },
-        .black_hole = .{ .fragment_src = assets.black_hole_fs },
-        .bloom_extract = .{ .fragment_src = assets.bloom_extract_fs },
-        .bloom_blur = .{ .fragment_src = assets.bloom_blur_fs },
-        .present = .{ .fragment_src = assets.present_fs },
-    };
-}
-
 /// Empty placeholder shader sources for headless `zrend.NullBackend` pipelines and tests.
 pub fn headlessShaders() GameRenderSchema.ShadersInit {
     return .{
@@ -137,19 +124,6 @@ pub fn headlessShaders() GameRenderSchema.ShadersInit {
         .bloom_extract = .{},
         .bloom_blur = .{},
         .present = .{},
-    };
-}
-
-/// Canonical on-disk path for each shader in `GameRenderSchema` (single source of truth
-/// shared by interactive `F5` hot-reload and `--debug-io` `reload_shader`).
-pub fn defaultShaderPath(id: ShaderId) []const u8 {
-    return switch (id) {
-        .starfield => "assets/shaders/starfield.fs",
-        .gravity_lens => "assets/shaders/gravity_lens.fs",
-        .black_hole => "assets/shaders/black_hole.fs",
-        .bloom_extract => "assets/shaders/bloom_extract.fs",
-        .bloom_blur => "assets/shaders/bloom_blur.fs",
-        .present => "assets/shaders/present.fs",
     };
 }
 

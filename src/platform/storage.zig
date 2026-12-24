@@ -1,13 +1,16 @@
 //! Local persistent leaderboard and user settings I/O at the platform boundary.
 //!
 //! Bridges `gravity_sniper.LeaderboardStore`, `ui/display.DisplayConfig`,
-//! `ui/audio.AudioConfig`, and `KeyBindings` to atomic local disk storage via `fs_util`
+//! `ui/audio.AudioConfig`, and `KeyBindings` to atomic local disk storage via `zstorage`
 //! with graceful fallback when files are missing or malformed.
 //! Level and pack content discovery/authoring lives in `content_storage.zig`.
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const controls = @import("controls.zig");
-const fs_util = @import("fs_util.zig");
+const z = @import("zstorage");
+const shipped = @import("assets");
+const render = @import("../game_render/root.zig");
+const content_storage = @import("content_storage.zig");
 const ui_audio = @import("../ui/audio.zig");
 const ui_display = @import("../ui/display.zig");
 
@@ -15,54 +18,167 @@ pub const LeaderboardStore = gravity_sniper.LeaderboardStore;
 pub const DisplayConfig = ui_display.DisplayConfig;
 pub const AudioConfig = ui_audio.AudioConfig;
 pub const KeyBindings = controls.KeyBindings;
-pub const DEFAULT_LEADERBOARD_FILENAME = "gravity_sniper_leaderboard.txt";
-pub const DEFAULT_SETTINGS_FILENAME = "gravity_sniper_settings.txt";
-
 pub const LoadedSettings = struct {
     display: DisplayConfig = .{},
     audio: AudioConfig = .{},
     bindings: KeyBindings = KeyBindings.defaults(),
 };
 
-/// Loads a per-pack `LeaderboardStore` from `path` (relative to cwd or absolute).
-/// Returns an empty `LeaderboardStore` safely if the file does not exist or cannot be read.
-pub fn loadLeaderboard(io: std.Io, allocator: std.mem.Allocator, path: []const u8) LeaderboardStore {
-    const bytes = fs_util.readBytes(io, allocator, path) catch return LeaderboardStore.init();
-    defer allocator.free(bytes);
-    return LeaderboardStore.deserialize(allocator, bytes) catch LeaderboardStore.init();
-}
+pub const GameStorageSchema = z.Schema(.{
+    .config = .read_write,
+    .save = .read_write,
+    .levels = .read_write,
+    .assets = .read_only,
+});
 
-/// Persists `store` to `path` (writing to a sibling `.tmp` file first and renaming into place
-/// when possible so partial writes never corrupt existing scores).
-pub fn saveLeaderboard(io: std.Io, allocator: std.mem.Allocator, path: []const u8, store: *const LeaderboardStore) !void {
-    var alloc_writer: std.Io.Writer.Allocating = .init(allocator);
-    defer alloc_writer.deinit();
-    try store.serialize(&alloc_writer.writer);
-    try fs_util.saveBytesAtomic(io, path, alloc_writer.written());
-}
+pub const Options = struct {
+    env: ?*const std.process.Environ.Map = null,
+    portable: bool = false,
+};
 
-/// Loads display settings and keybindings from `path`, falling back cleanly to defaults
-/// when the file does not exist or contains corrupt/unrecognized lines.
-pub fn loadSettings(io: std.Io, allocator: std.mem.Allocator, path: []const u8) LoadedSettings {
-    const bytes = fs_util.readBytes(io, allocator, path) catch return .{};
-    defer allocator.free(bytes);
-    return deserializeSettings(bytes);
-}
+pub const AssetStore = struct {
+    io: std.Io,
+    backend: z.Backend,
 
-/// Persists display settings, audio settings, and keybindings atomically to `path`.
-pub fn saveSettings(
+    pub const fonts = [_][]const u8{ "fonts/OpenSans-Regular.ttf", "fonts/OpenSans-Semibold.ttf" };
+
+    pub fn shaderKey(id: render.ShaderId) []const u8 {
+        return switch (id) {
+            inline else => |tag| "shaders/" ++ @tagName(tag) ++ ".fs",
+        };
+    }
+
+    pub fn shader(self: AssetStore, a: std.mem.Allocator, id: render.ShaderId) ![:0]u8 {
+        return self.backend.readAllZ(self.io, a, shaderKey(id), .{});
+    }
+
+    /// Sources are only needed until the backend compiles them at pipeline init.
+    pub fn shaders(self: AssetStore, arena: std.mem.Allocator) !render.GameRenderSchema.ShadersInit {
+        var sources = render.headlessShaders();
+        inline for (comptime std.meta.tags(render.ShaderId)) |id| {
+            @field(sources, @tagName(id)).fragment_src = try self.shader(arena, id);
+        }
+        return sources;
+    }
+};
+
+/// All borrowed mount targets live at stable addresses until destroy.
+pub const GameStorage = struct {
+    allocator: std.mem.Allocator,
+    paths: z.AppPaths,
+    vfs: z.Vfs,
+    config: z.FsBackend,
+    save: z.FsBackend,
+    levels: z.FsBackend = .{ .root = content_storage.DEFAULT_LEVELS_DIR },
+    dev: z.FsBackend = .{ .root = "assets" },
+    cwd: z.FsBackend = .{},
+    embedded: z.EmbedBackend = embeddedAssets(),
+    persistence: Persistence,
+
+    fn embeddedAssets() z.EmbedBackend {
+        @setEvalBranchQuota(100000);
+        return comptime blk: {
+            const ids = std.meta.tags(render.ShaderId);
+            const fonts = AssetStore.fonts;
+            var files: [fonts.len + ids.len]z.EmbedBackend.File = undefined;
+            for (fonts, 0..) |key, i| files[i] = .{ .key = key, .bytes = shipped.bytes(key) };
+            for (ids, fonts.len..) |id, i| {
+                const key = AssetStore.shaderKey(id);
+                files[i] = .{ .key = key, .bytes = shipped.bytes(key) };
+            }
+            const table = files;
+            break :blk z.EmbedBackend.init(&table);
+        };
+    }
+
+    pub fn assets(self: *GameStorage) AssetStore {
+        return .{ .io = self.persistence.io, .backend = self.mount(.assets) };
+    }
+
+    pub fn create(a: std.mem.Allocator, io: std.Io, opts: Options) !*GameStorage {
+        const self = try a.create(GameStorage);
+        errdefer a.destroy(self);
+        const paths = try z.AppPaths.resolve(a, .{ .app_id = "gravity_sniper", .env = opts.env, .portable_root = if (opts.portable) "." else null });
+        self.* = .{
+            .allocator = a,
+            .paths = paths,
+            .vfs = z.Vfs.init(a),
+            .config = .{ .root = paths.config_dir },
+            .save = .{ .root = paths.data_dir },
+            .persistence = .{
+                .io = io,
+                .allocator = a,
+                .mounts = .{ .vfs = &self.vfs },
+                .legacy = if (opts.portable) null else z.backend(&self.cwd),
+            },
+        };
+        errdefer paths.deinit(a);
+        errdefer self.vfs.deinit();
+        const mounts = self.persistence.mounts;
+        try mounts.mount(.config, z.backend(&self.config), .read_write);
+        try mounts.mount(.save, z.backend(&self.save), .read_write);
+        try mounts.mount(.levels, z.backend(&self.levels), .read_write);
+        try mounts.mount(.assets, z.backend(&self.embedded), .read_only);
+        if (@import("app_build_options").enable_debug_io) try mounts.mount(.assets, z.backend(&self.dev), .read_only);
+        return self;
+    }
+
+    pub fn destroy(self: *GameStorage) void {
+        self.vfs.deinit();
+        self.paths.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+
+    pub fn content(self: *GameStorage) content_storage.Store {
+        return .{ .io = self.persistence.io, .allocator = self.allocator, .backend = self.mount(.levels) };
+    }
+
+    pub fn mount(self: *GameStorage, comptime tag: GameStorageSchema.Mount) z.Backend {
+        return self.persistence.mounts.mountBackend(tag) catch unreachable;
+    }
+};
+
+pub const Persistence = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
-    path: []const u8,
-    display_cfg: DisplayConfig,
-    audio_cfg: AudioConfig,
-    bindings: *const KeyBindings,
-) !void {
-    var alloc_writer: std.Io.Writer.Allocating = .init(allocator);
-    defer alloc_writer.deinit();
-    try serializeSettings(display_cfg, audio_cfg, bindings, &alloc_writer.writer);
-    try fs_util.saveBytesAtomic(io, path, alloc_writer.written());
-}
+    mounts: GameStorageSchema,
+    legacy: ?z.Backend = null,
+
+    // Only a missing modern file permits migration. Keep the original untouched.
+    fn load(self: Persistence, comptime tag: GameStorageSchema.Mount, comptime key: []const u8) ?[]u8 {
+        return self.mounts.readAll(self.io, self.allocator, tag, key, .{}) catch |err| {
+            if (err != error.FileNotFound) return null;
+            const legacy = self.legacy orelse return null;
+            return legacy.readAll(self.io, self.allocator, "gravity_sniper_" ++ key, .{}) catch null;
+        };
+    }
+
+    pub fn loadLeaderboard(self: Persistence) LeaderboardStore {
+        const bytes = self.load(.save, "leaderboard.txt") orelse return LeaderboardStore.init();
+        defer self.allocator.free(bytes);
+        return LeaderboardStore.deserialize(self.allocator, bytes) catch LeaderboardStore.init();
+    }
+
+    pub fn saveLeaderboard(self: Persistence, store: *const LeaderboardStore) !void {
+        var out: std.Io.Writer.Allocating = .init(self.allocator);
+        defer out.deinit();
+        try store.serialize(&out.writer);
+        try self.mounts.writeAtomic(self.io, self.allocator, .save, "leaderboard.txt", out.written());
+    }
+
+    pub fn loadSettings(self: Persistence) LoadedSettings {
+        const bytes = self.load(.config, "settings.txt") orelse return .{};
+        defer self.allocator.free(bytes);
+        return deserializeSettings(bytes);
+    }
+
+    pub fn saveSettings(self: Persistence, display: DisplayConfig, audio: AudioConfig, bindings: *const KeyBindings) !void {
+        var out: std.Io.Writer.Allocating = .init(self.allocator);
+        defer out.deinit();
+        try serializeSettings(display, audio, bindings, &out.writer);
+        try self.mounts.writeAtomic(self.io, self.allocator, .config, "settings.txt", out.written());
+    }
+};
 
 pub fn serializeSettings(
     display_cfg: DisplayConfig,
@@ -109,17 +225,18 @@ pub fn deserializeSettings(bytes: []const u8) LoadedSettings {
 
 const testing = std.testing;
 
-test "storage - referenced fs_util and content_storage test suites" {
-    _ = fs_util;
-    _ = @import("content_storage.zig");
-}
-
 test "storage - per-pack leaderboard save and load round-trip cleanly and missing file falls back empty" {
     const io = testing.io;
     const alloc = testing.allocator;
     const fixtures = gravity_sniper.test_fixtures;
 
-    var missing = loadLeaderboard(io, alloc, "/tmp/gravity_sniper_nonexistent_lb_test.txt");
+    var mem = z.MemoryBackend.init(testing.allocator);
+    defer mem.deinit();
+    var vfs = z.Vfs.init(testing.allocator);
+    defer vfs.deinit();
+    const db: Persistence = .{ .io = io, .allocator = testing.allocator, .mounts = .{ .vfs = &vfs }, .legacy = z.backend(&mem) };
+    try db.mounts.mount(.save, z.backend(&mem), .read_write);
+    var missing = db.loadLeaderboard();
     defer missing.deinit(alloc);
     try testing.expectEqual(@as(usize, 0), missing.packs.items.len);
 
@@ -134,11 +251,16 @@ test "storage - per-pack leaderboard save and load round-trip cleanly and missin
     _ = try store.recordCourseRun(alloc, &pack10, .course, "ACE", &.{ 1, 2, 2, 3, 3, 3, 2, 3, 3, 4 });
     _ = try store.recordCourseRun(alloc, &pack3, .course, "SOLO", &.{ 2, 2, 2 });
 
-    const test_path = "/tmp/gravity_sniper_lb_roundtrip_test.txt";
-    defer std.Io.Dir.deleteFileAbsolute(io, test_path) catch {};
-
-    try saveLeaderboard(io, alloc, test_path, &store);
-    var loaded = loadLeaderboard(io, alloc, test_path);
+    var legacy: std.Io.Writer.Allocating = .init(alloc);
+    defer legacy.deinit();
+    try store.serialize(&legacy.writer);
+    try z.backend(&mem).writeAtomic(io, alloc, "gravity_sniper_leaderboard.txt", legacy.written());
+    var migrated = db.loadLeaderboard();
+    defer migrated.deinit(alloc);
+    try testing.expectEqual(2, migrated.packs.items.len);
+    try db.saveLeaderboard(&migrated);
+    try z.backend(&mem).delete(io, "gravity_sniper_leaderboard.txt");
+    var loaded = db.loadLeaderboard();
     defer loaded.deinit(alloc);
 
     const b10 = loaded.findPack(pack10.idSlice()).?;
@@ -154,7 +276,13 @@ test "storage - per-pack leaderboard save and load round-trip cleanly and missin
 
 test "storage - settings save and load round-trip display, audio, and keybindings, and fall back safely" {
     const io = testing.io;
-    const missing = loadSettings(io, testing.allocator, "/tmp/gravity_sniper_nonexistent_settings_test.txt");
+    var mem = z.MemoryBackend.init(testing.allocator);
+    defer mem.deinit();
+    var vfs = z.Vfs.init(testing.allocator);
+    defer vfs.deinit();
+    const db: Persistence = .{ .io = io, .allocator = testing.allocator, .mounts = .{ .vfs = &vfs }, .legacy = z.backend(&mem) };
+    try db.mounts.mount(.config, z.backend(&mem), .read_write);
+    const missing = db.loadSettings();
     try testing.expect(missing.display.eql(.{}));
     try testing.expect(missing.audio.eql(.{}));
     try testing.expectEqual(controls.defaultKey(.fire), missing.bindings.get(.fire));
@@ -178,12 +306,10 @@ test "storage - settings save and load round-trip display, audio, and keybinding
         .sfx_muted = false,
     };
 
-    const test_path = "/tmp/gravity_sniper_settings_roundtrip_test.txt";
-    defer std.Io.Dir.deleteFileAbsolute(io, test_path) catch {};
-
-    try saveSettings(io, testing.allocator, test_path, cfg, audio_cfg, &kb);
-    const loaded = loadSettings(io, testing.allocator, test_path);
-
+    try z.backend(&mem).writeAtomic(io, testing.allocator, "gravity_sniper_settings.txt", "ui_scale=125\n");
+    try testing.expectEqual(ui_display.UiScalePreset.p125, db.loadSettings().display.ui_scale);
+    try db.saveSettings(cfg, audio_cfg, &kb);
+    const loaded = db.loadSettings();
     try testing.expect(loaded.display.eql(cfg));
     try testing.expect(loaded.audio.eql(audio_cfg));
     try testing.expectEqual(@as(c_int, @import("c.zig").rl.KEY_F), loaded.bindings.get(.fire));
@@ -193,15 +319,70 @@ test "storage - settings save and load round-trip display, audio, and keybinding
     try testing.expect(legacy.audio.eql(.{}));
     try testing.expectEqual(ui_display.UiScalePreset.p125, legacy.display.ui_scale);
 
-    const corrupt_path = "/tmp/gravity_sniper_settings_corrupt_test.txt";
-    defer std.Io.Dir.deleteFileAbsolute(io, corrupt_path) catch {};
-    try fs_util.writeBytesDirect(
+    try z.backend(&mem).writeAtomic(
         io,
-        corrupt_path,
+        testing.allocator,
+        "settings.txt",
         "not valid\nwindow_mode=bogus\naudio.master_volume=999\naudio.music_muted=wat\nbind.fire=xyz\n",
     );
-    const corrupt = loadSettings(io, testing.allocator, corrupt_path);
+    const corrupt = db.loadSettings();
     try testing.expect(corrupt.display.eql(.{}));
     try testing.expect(corrupt.audio.eql(.{}));
     try testing.expectEqual(controls.defaultKey(.fire), corrupt.bindings.get(.fire));
+}
+
+test "portable mounts use cwd and dev assets fall back to the embedded table" {
+    const a = testing.allocator;
+    const game = try GameStorage.create(a, testing.io, .{ .portable = true });
+    defer game.destroy();
+    try testing.expectEqualStrings(".", game.paths.config_dir);
+    try testing.expectEqualStrings(".", game.paths.data_dir);
+    try testing.expect(game.persistence.legacy == null);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    game.dev.dir = tmp.dir;
+    const key = "shaders/bloom_extract.fs";
+    try z.backend(&game.dev).writeAtomic(testing.io, a, key, "edited");
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const init_sources = try game.assets().shaders(arena.allocator());
+    for (AssetStore.fonts) |font| try testing.expect(try game.mount(.assets).exists(testing.io, font));
+    const b = game.mount(.assets);
+    const bytes = try b.readAll(testing.io, a, key, .{});
+    defer a.free(bytes);
+    try testing.expectEqualStrings(bytes, init_sources.bloom_extract.fragment_src.?);
+    try testing.expectEqualStrings(if (@import("app_build_options").enable_debug_io) "edited" else shipped.bytes(key), bytes);
+    try z.backend(&game.dev).delete(testing.io, key);
+    const fallback = try b.readAllZ(testing.io, a, key, .{});
+    defer a.free(fallback);
+    try testing.expectEqualStrings(shipped.bytes(key), fallback);
+    try testing.expectError(error.ReadOnly, b.delete(testing.io, key));
+}
+
+test "Linux user roots persist to separate config and data directories" {
+    if (@import("builtin").os.tag != .linux) return;
+    const a = testing.allocator;
+    const io = testing.io;
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    const root = try temp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    try env.put("HOME", root);
+    const game = try GameStorage.create(a, io, .{ .env = &env });
+    defer game.destroy();
+    game.cwd.dir = temp.dir;
+    try z.backend(&game.cwd).writeAtomic(io, a, "gravity_sniper_settings.txt", "ui_scale=125\n");
+    const config = game.persistence.loadSettings();
+    try testing.expectEqual(ui_display.UiScalePreset.p125, config.display.ui_scale);
+    try game.persistence.saveSettings(config.display, config.audio, &config.bindings);
+    var scores = game.persistence.loadLeaderboard();
+    defer scores.deinit(a);
+    try game.persistence.saveLeaderboard(&scores);
+    const cwd = z.backend(&game.cwd);
+    try testing.expect(try cwd.exists(io, ".config/gravity_sniper/settings.txt"));
+    try testing.expect(try cwd.exists(io, ".local/share/gravity_sniper/leaderboard.txt"));
+    try testing.expect(!try cwd.exists(io, "settings.txt"));
+    try testing.expect(try cwd.exists(io, "gravity_sniper_settings.txt"));
 }

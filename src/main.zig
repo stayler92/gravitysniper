@@ -32,7 +32,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (cli_opts.debug_io) {
-        try runDebugIo(gpa, init.io, cli_opts);
+        try runDebugIo(init, cli_opts);
         return;
     }
 
@@ -43,12 +43,15 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try desktop_app.DesktopApp.create(gpa, init.io, .{
         .start_in_editor = cli_opts.editor,
+        .storage_options = .{ .env = init.environ_map, .portable = cli_opts.portable },
     });
     defer app.destroy();
     try app.run();
 }
 
-fn runDebugIo(gpa: std.mem.Allocator, io: std.Io, cli_opts: cli.CliOptions) !void {
+fn runDebugIo(init: std.process.Init, cli_opts: cli.CliOptions) !void {
+    const io = init.io;
+    const gpa = init.gpa;
     if (comptime !app_build_options.enable_debug_io) {
         cli.exitWithError(
             io,
@@ -72,6 +75,7 @@ fn runDebugIo(gpa: std.mem.Allocator, io: std.Io, cli_opts: cli.CliOptions) !voi
 
     debug_io.runStdio(gpa, io, mode, .{
         .visible = cli_opts.visible,
+        .storage_options = .{ .env = init.environ_map, .portable = cli_opts.portable },
     }) catch |err| switch (err) {
         error.WindowInitFailed => cli.exitWithError(
             io,
@@ -101,7 +105,6 @@ test "executable modules test discovery" {
     _ = @import("platform/controls.zig");
     _ = @import("platform/display_raylib.zig");
     _ = @import("platform/font_raylib.zig");
-    _ = @import("platform/fs_util.zig");
     _ = @import("platform/log_raylib.zig");
     _ = @import("platform/render_raylib.zig");
     _ = @import("platform/storage.zig");

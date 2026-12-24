@@ -4,7 +4,6 @@ const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 
 const log_router = @import("../log_router.zig");
-const fs_util = @import("../platform/fs_util.zig");
 const ui_audio = @import("../ui/audio.zig");
 const ui_contract = @import("../ui/contract.zig");
 const ui_display = @import("../ui/display.zig");
@@ -82,9 +81,6 @@ pub fn dupeZ(allocator: std.mem.Allocator, s: []const u8) ![:0]u8 {
     @memcpy(out, s);
     return out;
 }
-
-/// Reads a file from `cwd` (or absolute path) into a null-terminated slice allocated on `allocator`.
-pub const readFileZ = fs_util.readFileZ;
 
 fn formatAllowedList(arena: std.mem.Allocator, allowed: []const []const u8) []const u8 {
     var out: std.Io.Writer.Allocating = .init(arena);
