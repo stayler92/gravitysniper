@@ -51,23 +51,22 @@ fn buildTopBar(ui: *UiShell, view: UiView) void {
             .layout_direction = .left_to_right,
             .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(TOP_BAR_HEIGHT) },
             .padding = clay.Padding.axes(space.md, space.sm),
-            .child_gap = space.sm,
+            .child_gap = 16,
             .child_alignment = .{ .x = .left, .y = .center },
         },
         .background_color = colors.bar_bg,
         .border = .{
-            .color = colors.border_accent,
+            .color = colors.border_subtle,
             .width = .{ .bottom = 1 },
         },
     });
     defer clay.close();
 
-    const mode_col = if (snap.play_mode == .course) colors.accent_cyan else colors.accent_gold;
     const total_holes = @max(snap.hole_count, 1);
-    widgets.statBadge("MODE", snap.play_mode.label(), mode_col);
-    widgets.statBadge("HOLE", ui.fmt("{d}/{d}", .{ snap.hole_index, total_holes }), colors.accent_cyan);
-    widgets.statBadge("PAR", ui.fmt("{d}", .{snap.hole_par}), colors.accent_green);
-    widgets.statBadge("STROKES", ui.fmt("{d}", .{snap.strokes_this_hole}), colors.text_primary);
+    clay.text(snap.play_mode.label(), theme.strongText(theme.font.body, colors.accent_cyan));
+    widgets.hudMetric("Hole", ui.fmt("{d}/{d}", .{ snap.hole_index, total_holes }), colors.text_primary);
+    widgets.hudMetric("Par", ui.fmt("{d}", .{snap.hole_par}), colors.text_primary);
+    widgets.hudMetric("Strokes", ui.fmt("{d}", .{snap.strokes_this_hole}), colors.text_primary);
 
     if (snap.play_mode == .course and snap.holes_completed > 0) {
         var par_buf: [16]u8 = undefined;
@@ -75,11 +74,11 @@ fn buildTopBar(ui: *UiShell, view: UiView) void {
         const delta = types.parDelta(completed_strokes, snap.course_par_completed);
         const delta_txt = types.formatParDelta(&par_buf, delta);
         const delta_col = if (delta < 0) colors.accent_green else if (delta == 0) colors.accent_cyan else colors.accent_gold;
-        widgets.statBadge("COURSE", ui.fmt("{s}", .{delta_txt}), delta_col);
+        widgets.hudMetric("Course", ui.fmt("{s}", .{delta_txt}), delta_col);
     }
 
     const deg: i32 = @intFromFloat(@round(std.math.radiansToDegrees(snap.sniper.aim_angle)));
-    widgets.statBadge("ANG", ui.fmt("{d} deg", .{deg}), colors.text_primary);
+    widgets.hudMetric("Angle", ui.fmt("{d} deg", .{deg}), colors.text_primary);
     powerBar(ui, snap.sniper.power);
 
     widgets.spacer();
@@ -115,7 +114,7 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
         },
         .background_color = colors.bar_bg,
         .border = .{
-            .color = colors.border_accent,
+            .color = colors.border_subtle,
             .width = .{ .top = 1 },
         },
         .floating = .{
@@ -183,46 +182,27 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
 fn powerBar(ui: *UiShell, ratio: f32) void {
     const clamped = std.math.clamp(ratio, 0.0, 1.0);
     const pct: u32 = @intFromFloat(@round(clamped * 100.0));
-    const track_w: f32 = 110.0;
-    const fill_w: f32 = @max(@as(f32, 2.0), track_w * clamped);
-
+    const track_w: f32 = 80;
     clay.openAuto(.{
         .layout = .{
             .sizing = .{ .width = clay.SizingAxis.fit(.{}), .height = clay.SizingAxis.fit(.{}) },
-            .padding = clay.Padding.axes(10, 5),
             .child_gap = 8,
             .child_alignment = .{ .x = .left, .y = .center },
         },
-        .background_color = colors.surface,
-        .corner_radius = clay.CornerRadius.all(theme.radius.sm),
-        .border = .{
-            .color = colors.border_subtle,
-            .width = clay.BorderWidth.outside(1),
-        },
     });
     defer clay.close();
-
-    clay.textStatic("PWR", theme.strongText(theme.font.small, colors.text_muted));
-
+    clay.textStatic("Power", theme.coloredText(theme.font.body, colors.text_muted));
     {
         clay.openAuto(.{
-            .layout = .{
-                .sizing = clay.Sizing.fixed(track_w, 12),
-                .child_alignment = .{ .x = .left, .y = .center },
-            },
-            .background_color = colors.perf_graph_bg,
-            .corner_radius = clay.CornerRadius.all(theme.radius.sm),
-            .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
+            .layout = .{ .sizing = clay.Sizing.fixed(track_w, 4) },
+            .background_color = colors.border_subtle,
         });
         defer clay.close();
-
         clay.openAuto(.{
-            .layout = .{ .sizing = clay.Sizing.fixed(fill_w, 10) },
+            .layout = .{ .sizing = clay.Sizing.fixed(track_w * clamped, 4) },
             .background_color = colors.accent_gold,
-            .corner_radius = clay.CornerRadius.all(theme.radius.sm),
         });
         defer clay.close();
     }
-
-    clay.text(ui.fmt("{d}%", .{pct}), theme.strongText(theme.font.small, colors.accent_gold));
+    clay.text(ui.fmt("{d}%", .{pct}), theme.strongText(theme.font.body, colors.accent_gold));
 }

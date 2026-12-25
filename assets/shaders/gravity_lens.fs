@@ -65,7 +65,7 @@ void main() {
 
         if (signedMass > 0.0) {
             // Black Hole (converging gravitational lens): pulls sample inward toward the
-            // singularity so background stars, grid, and grazing projectiles bend outward
+            // singularity so background stars and grid lines bend outward
             // into curved Einstein arcs around the photon sphere.
             float softN = clamp((u_softening_uv / rCore) * 0.14, 0.04, 0.65);
             float rawDeflect = (3.6 * mScale) / (pow(max(rn, 0.55), 2.15) + softN) * env;
@@ -81,7 +81,7 @@ void main() {
             totalChrom += deflectN * env;
         } else {
             // White Hole (diverging anti-gravity lens): pushes sample radially outward,
-            // refracting starlight and passing projectiles away from the crystalline dome.
+            // refracting the background around the pale core.
             float softN = clamp((u_softening_uv / rCore) * 0.16, 0.06, 0.65);
             float rawPush = (1.75 * mScale) / (pow(max(rn, 0.85), 2.2) + softN) * env;
             float pushN = min(rawPush, 0.65);
@@ -121,7 +121,7 @@ void main() {
     }
 
     // Multiplicative Einstein-ring caustic brightening: empty void stays obsidian black while
-    // lensed star arcs and grazing projectile trails shimmer brighter around the photon sphere.
+    // lensed stars brighten around the photon sphere.
     col *= (1.0 + maxCaustic * u_einstein_glow * arenaTaper);
     col = clamp(col, 0.0, 1.0);
 

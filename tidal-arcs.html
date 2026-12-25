@@ -1,0 +1,914 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tidal Arcs · Gravity Sniper visual language</title>
+<style>
+@font-face{font-family:Open;src:url(assets/fonts/OpenSans-Regular.ttf)}
+@font-face{font-family:Open;src:url(assets/fonts/OpenSans-Semibold.ttf);font-weight:600 800}
+:root {
+  color-scheme:dark;
+  --ink:#f2f5fa; --muted:#a2afc1; --base:#060a11; --sheet:#0b111c; --rule:#202b3a;
+  --pull:#ff884b; --push:#86dbff; --player:#52ddf5; --shot:#ffcc69; --target:#61e5af;
+  --gate:#c79aff; --boost:#54d7bc; --drag:#f5a564; --wall:#90a6c0;
+  --gutter:clamp(20px,5.8vw,110px);
+  font:16px/1.55 Open,Arial,sans-serif; color:var(--ink); background:var(--base);
+  scroll-padding-top:78px; scroll-behavior:smooth;
+}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,figure{margin:0}
+button,a{font:inherit;color:inherit;background:none;border:0;text-decoration:none;cursor:pointer}
+button{padding:0}
+button,a,.row,.brand,nav,header .wrap,.section-head,.tabs,.tools,.hud,.controls,.label,.caption{display:flex;align-items:center}
+button,a{gap:9px;justify-content:center;font-size:14px;font-weight:600;transition:background .16s,color .16s,border-color .16s}
+button:hover,a:hover{color:white}
+:focus-visible{outline:2px solid #e6fcff;outline-offset:4px}
+button svg,a svg{width:17px;height:17px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.wrap{width:min(1320px,100% - var(--gutter)*2);margin:auto}
+[hidden]{display:none!important}
+header{position:sticky;top:0;background:#060a11f5;z-index:3;border-bottom:1px solid var(--rule)}
+header .wrap{justify-content:space-between;height:76px}
+.brand{gap:12px;font:700 14px Arial,sans-serif;letter-spacing:.16em}
+.brand svg{width:38px;height:38px;color:var(--pull);stroke-width:2}
+nav,.tools{gap:30px;color:var(--muted)}
+nav a{font-weight:400}
+.tools{gap:8px}
+.btn,.icon{height:40px;padding:0 15px;border:1px solid #2b3748;border-radius:9px;background:#0e1520;color:#e4ebf6}
+.icon{width:40px;padding:0}
+.btn:hover,.icon:hover{background:#182435;border-color:#455871}
+[aria-pressed=true].icon,[aria-pressed=true].btn{border-color:var(--pull);color:var(--pull)}
+.hero{position:relative;overflow:hidden;border-bottom:1px solid var(--rule);background:#080e18}
+.hero .wrap{display:grid;grid-template-columns:39% 61%;align-items:center;min-height:clamp(388px,32vw,510px)}
+.intro{position:relative;z-index:1;padding:52px 0;pointer-events:none}
+.label,.eyebrow,.tag,.key,.meta,small,.hex{font:500 12px/1.5 "SFMono-Regular",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase}
+.label{color:var(--pull);gap:12px}
+.label:before{content:"";height:2px;width:28px;background:currentColor}
+h1,h2,h3{font-weight:600;line-height:1.16;letter-spacing:-.035em}
+h1{font-size:clamp(58px,5.5vw,86px);font-weight:400;letter-spacing:-.06em;margin:11px 0 16px}
+p{color:var(--muted)}
+.intro p{max-width:390px;font-size:clamp(16px,1.27vw,19px);text-wrap:pretty}
+.intro .row{gap:24px;margin-top:28px;pointer-events:auto}
+.primary{height:44px;padding:0 19px;background:#ff985d;color:#1e0d03;border:none;border-radius:9px}
+.primary:hover{color:#120b06;background:#ffb384}
+.primary svg{fill:currentColor;stroke:none;width:14px;height:14px}
+.intro a{color:#c0ccdb;font-weight:400}
+.intro a:hover{color:white}
+#duo{position:relative;height:100%}
+#sky{position:absolute;top:0;left:0;width:100%;height:100%}
+#duo canvas,.tile canvas,.stage canvas,.detail canvas{width:100%;height:100%;display:block}
+#duo canvas{position:absolute}
+.tag{position:absolute;transform:translateX(-50%);white-space:nowrap;display:flex;gap:10px;align-items:center;letter-spacing:.16em;color:#cad3de}
+.tag i{height:6px;width:6px;border-radius:50%;background:var(--pull)}
+.tag:last-child i{background:var(--push)}
+section.wrap{padding:54px 0 64px}
+section.wrap+section{border-top:1px solid var(--rule)}
+.section-head{justify-content:space-between;margin-bottom:26px;gap:24px;flex-wrap:wrap}
+h2{font-size:clamp(27px,2.25vw,36px);font-weight:500}
+.tabs{gap:4px;flex-wrap:wrap}
+.tabs button{font-weight:400;font-size:14px;color:var(--muted);padding:8px 15px;border-radius:8px;border:1px solid transparent}
+.tabs button:hover{color:white;background:#111a26}
+.tabs [aria-pressed=true]{color:#ff9b62;background:#ff884b12;border-color:#ff884b45}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.tile{display:block;text-align:left;border:1px solid var(--rule);border-radius:14px;background:var(--sheet);overflow:hidden;position:relative;font-weight:400;min-width:0;align-self:stretch}
+.tile:hover{border-color:#51657d;background:#0f1724}
+.tile .art{display:block;position:relative;aspect-ratio:1.68;width:100%;background:radial-gradient(ellipse at 50% 58%,#142138,transparent 76%)}
+.tile canvas{position:absolute;inset:0}
+.tile .name{display:block;font-weight:600;letter-spacing:-.02em;font-size:18px;line-height:1.3;margin:2px 20px 6px}
+.tile .sub{display:block;font-size:14px;color:var(--muted);margin:0 20px 20px;text-wrap:pretty}
+.tile .expand{position:absolute;top:15px;right:15px;color:#78889e}
+.tile:hover .expand{color:white}
+.tile .key{position:absolute;top:14px;left:17px;color:#8191a8}
+.hud,.controls{gap:24px;padding:16px 22px;background:var(--sheet)}
+.hud{border-bottom:1px solid var(--rule)}
+.hud strong{font-size:15px;font-weight:600;margin-right:auto}
+.hud span,.controls span{color:var(--muted);font-size:13px}
+.hud b{color:var(--ink);font-weight:600;margin-left:6px;font-variant-numeric:tabular-nums}
+.hud .mode{color:var(--player)}
+.hud .power{display:inline-block;background:var(--rule);width:80px;height:4px;vertical-align:middle;margin:0 3px 0 10px}
+.power i{display:block;background:var(--shot);height:100%}
+.frame{overflow:hidden;border:1px solid #293649;border-radius:14px}
+.stage{position:relative;aspect-ratio:1200/480;overflow:hidden;background:#080f1c}
+.stage canvas{position:absolute}
+.controls{border-top:1px solid var(--rule);gap:16px}
+.controls .primary{min-width:141px}
+#status{color:#c5d1e0}
+#ghost{margin-left:auto}
+.caption{margin-top:18px;gap:12px;color:var(--muted);font-size:15px}
+
+#rules{display:grid;grid-template-columns:1fr 1fr 1fr;gap:32px;margin:32px 0}
+h3{font-size:19px;letter-spacing:-.015em;margin-bottom:10px}
+#rules p,.spec p{font-size:15px}
+.palette{display:grid;grid-template-columns:repeat(8,1fr);margin:38px 0 44px}
+.swatch{display:grid;gap:5px;font-size:14px}
+.swatch i{height:38px;background:var(--token);margin-bottom:8px}
+.swatch:first-child i{border-radius:8px 0 0 8px}
+.swatch:last-child i{border-radius:0 8px 8px 0}
+.hex,.meta,small{letter-spacing:.06em;color:var(--muted)}
+.spec{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.spec article{border:1px solid var(--rule);border-radius:14px;padding:26px}
+.spec .demo{min-height:140px;display:flex;flex-direction:column;justify-content:center;gap:8px;margin-bottom:22px;background:var(--sheet);border-radius:8px;padding:22px}
+.demo strong{font-size:30px;font-weight:600;line-height:1.3}
+.demo small{font:13px Open,Arial,sans-serif;text-transform:none;letter-spacing:0}
+.demo .row{gap:12px;flex-wrap:wrap}
+.demo .row b{font-size:14px;color:var(--ink);font-weight:600}
+.demo .row b:first-child{border:1px solid var(--player);padding:8px 14px;border-radius:8px;color:var(--player)}
+.demo .row b:nth-child(3){color:#69798b}
+.demo .row b:last-child{color:#ff9977}
+footer.wrap{padding:24px 0 38px;border-top:1px solid var(--rule);justify-content:space-between}
+footer a{color:var(--muted);font-weight:400}
+dialog{width:min(650px,94vw);padding:0;background:var(--sheet);border:1px solid #324157;border-radius:16px;color:var(--ink);overflow:auto}
+dialog::backdrop{background:#02060dd9;backdrop-filter:blur(6px)}
+dialog .bar{justify-content:space-between;padding:14px 20px}
+dialog .detail{position:relative;height:clamp(160px,37vh,340px);background:radial-gradient(ellipse,#142238,#080e19)}
+dialog .copy{padding:20px 24px}
+.variants{display:flex;gap:14px;flex-wrap:wrap;margin-top:18px}
+.variants label{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:14px}
+select{font:inherit;color:var(--ink);border:1px solid #304156;border-radius:7px;background:#121c29;padding:7px 9px}
+dialog h2{margin:0 0 10px}
+dialog p{line-height:1.6}
+dialog .foot{display:flex;align-items:center;gap:8px;padding:0 24px 24px}
+#previous{margin-left:auto}
+body:has(dialog[open]){overflow:hidden}
+body.mono canvas,body.mono .swatch,body.mono .tag,body.mono .stage{filter:grayscale(1)}
+@media(max-width:1080px){
+  :root{--gutter:4vw}
+  .grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .hero .wrap{grid-template-columns:43% 57%}
+  .intro .row{gap:16px}
+  .hud{gap:16px}
+  nav{gap:18px}
+  .tabs button{padding:7px 10px}
+  .palette{grid-template-columns:repeat(4,1fr);row-gap:16px}
+}
+@media(max-width:845px){
+  :root{--gutter:5vw}
+  nav{display:none}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .hero .wrap{display:block}
+  .intro{padding:42px 0 0}
+  .intro p{max-width:480px}
+  .intro .row{margin-top:22px}
+  #duo{height:clamp(250px,48vw,350px)}
+  .section-head{gap:16px;margin-bottom:20px;flex-direction:column;align-items:start}
+  .tabs{margin-left:-2px}
+  #rules,.spec{grid-template-columns:1fr;gap:20px}
+  section.wrap{padding:38px 0}
+  .hud .mode,.hud .power{display:none}
+  .hud,.controls{padding:12px;gap:12px}
+  .controls .primary{min-width:0}
+  .caption{font-size:14px;align-items:start}
+  .hud strong{font-size:14px}
+}
+@media(max-width:540px){
+  header .wrap{height:62px}
+  .brand{font-size:11px;gap:7px}
+  .brand svg{width:32px}
+  .tools button span{display:none}
+  .tools .btn{width:40px;padding:0}
+  .intro{padding-top:30px}
+  .intro .row{gap:18px}
+  .intro h1{font-size:49px}
+  .intro p{font-size:15px;max-width:360px}
+  .tag{font-size:10px}
+  #duo{height:62vw}
+  .tile .name{margin:2px 12px 5px;font-size:15px}
+  .tile .sub{margin:0 12px 14px;font-size:12px;min-height:3.1em}
+  .tile .key{font-size:9px;left:10px;top:9px}
+  .tile .expand{width:13px;height:13px;right:9px;top:9px}
+  .tile .art{aspect-ratio:1.24}
+  .tabs{gap:2px}
+  .tabs button{font-size:13px;padding:6px 8px}
+  .hud{flex-wrap:wrap;gap:8px 16px}
+  .hud strong{width:100%}
+  .hud span{font-size:12px}
+  .controls{flex-wrap:wrap}
+  #status{order:3;width:100%;text-align:center}
+  .controls button{font-size:13px;padding:0 10px}
+  .controls .icon{width:34px}
+  .spec article{padding:15px}
+  .spec .demo{padding:14px}
+  .swatch{font-size:12px}
+  .hex{font-size:10px}
+  footer.wrap{align-items:start;gap:10px}
+  footer a{font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){:root{scroll-behavior:auto}*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="#top">
+      <svg viewBox="0 0 40 40" aria-hidden="true" style="stroke-width:1.8">
+        <circle cx="20" cy="20" r="10.5"/><path d="M4 24C1 12 12 1 24 4M36 16C39 28 28 39 16 36"/>
+      </svg>GRAVITY SNIPER
+    </a>
+    <nav aria-label="Sections"><a href="#elements">Elements</a><a href="#scenes">Scenes</a><a href="#foundations">Foundations</a></nav>
+    <div class="tools">
+      <button class="icon" id="mono" aria-pressed="false" aria-label="Grayscale" title="Check in grayscale"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 0 0 18Z"/></svg></button>
+      <button class="btn" id="motion"><svg viewBox="0 0 24 24"><path d="M8 5v14m8 0V5" stroke-width="3"/></svg><span>Pause motion</span></button>
+    </div>
+  </div>
+</header>
+<main id="top">
+  <div class="hero">
+    <canvas id="sky" aria-hidden="true"></canvas>
+    <div class="wrap">
+      <div class="intro">
+        <div class="label">Visual language</div>
+        <h1>Tidal Arcs</h1>
+        <p>A fixed edge marks contact. One quiet motion shows how a shot will change.</p>
+        <div class="row">
+          <button class="primary" id="compare"><svg viewBox="0 0 16 16"><path d="M3 1l12 7-12 7z"/></svg>Compare shots</button>
+          <a href="#scenes">View scenes <svg viewBox="0 0 20 20"><path d="M10 3v14m-6-6 6 6 6-6"/></svg></a>
+        </div>
+      </div>
+      <figure id="duo" aria-label="Black hole with inward arcs, white hole with outward arcs. Compare shots launches identical passes.">
+        <canvas aria-hidden="true"></canvas>
+        <span class="tag"><i></i>Pull</span><span class="tag"><i></i>Push</span>
+      </figure>
+    </div>
+  </div>
+
+  <section id="elements" class="wrap">
+    <div class="section-head">
+      <h2>Elements</h2>
+      <div class="tabs" id="categories" role="group" aria-label="Filter elements"></div>
+    </div>
+    <div class="grid"></div>
+  </section>
+
+  <section id="scenes" class="wrap">
+    <div class="section-head">
+      <h2>Example scenes</h2>
+      <div class="tabs" id="scenarios" role="group" aria-label="Select scene"></div>
+    </div>
+    <div class="frame">
+      <div class="hud">
+        <span class="meta mode">Shot study</span>
+        <strong id="sceneName"></strong>
+        <span>Par<b id="par"></b></span>
+        <span>Strokes<b id="strokes">0</b></span>
+        <span>Aim<b id="angle"></b></span>
+        <span>Power<span class="power"><i></i></span><b id="power"></b></span>
+      </div>
+      <div class="stage">
+        <canvas id="field" aria-hidden="true"></canvas>
+        <canvas id="flight" aria-label="Illustrative shot playback"></canvas>
+      </div>
+      <div class="controls">
+        <button class="primary" id="fire"></button>
+        <button class="icon" id="restart" title="Reset scene" aria-label="Reset scene"><svg viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8 8 0 1 1 1 7"/></svg></button>
+        <span role="status" id="status"></span>
+        <button class="btn" id="ghost" aria-pressed="false" title="Show the previous shot after firing">Ghost trail</button>
+      </div>
+    </div>
+    <p class="caption"></p>
+  </section>
+
+  <section class="wrap" id="foundations">
+    <h2>Foundations</h2>
+    <div id="rules">
+      <article><h3>Keep the edge honest</h3><p>Place the bright stroke on the collision boundary. Keep the glow soft and the outline steady. A dark core pulls, a pale core pushes, and either core ends a shot.</p></article>
+      <article><h3>Give motion one job</h3><p>Only gravity loops on a stationary object. Two opposing arcs take 4.2 seconds to travel between the rim and 1.86 radii. Patrols and orbits move the whole shape without extra pulses. Pause to check the silhouettes.</p></article>
+      <article><h3>Follow the shot</h3><p>Give the projectile the brightest small point and a short fading trail. Keep stars still and grid lines dim. Cut the trail at a portal so the player can see the jump.</p></article>
+    </div>
+    <div class="palette" aria-label="Color roles"></div>
+    <div class="spec">
+      <article>
+        <div class="demo"><span class="label">Practice</span><strong>First Pull</strong><span>Par 2 &nbsp; · &nbsp; Stroke 1</span><small>A / D &nbsp; Aim &nbsp; &nbsp; Q / E &nbsp; Power &nbsp; &nbsp; Space &nbsp; Fire</small></div>
+        <h3>Type and hierarchy</h3>
+        <p>Use Open Sans at 30, 22, 16 and 13 px for titles, headings, actions and hints. Keep telemetry outside the arena. Align changing numbers on a fixed baseline.</p>
+      </article>
+      <article>
+        <div class="demo"><span class="label">Paused</span><strong>Practice</strong><div class="row"><b>Resume</b><b>Settings</b><b>Next</b><b>Quit</b></div></div>
+        <h3>Menus and focus</h3>
+        <p>Use one dark surface with a 1 px border. A cyan outline marks focus. Dim unavailable actions and reserve coral for destructive ones. Keep controls on a 4 px spacing scale.</p>
+      </article>
+    </div>
+  </section>
+</main>
+<footer class="wrap row"><small>Gravity Sniper &nbsp; / &nbsp; Tidal Arcs</small><a href="#top">Back to top ↑</a></footer>
+<dialog aria-labelledby="detailName">
+  <div class="bar row"><span id="detailGroup" class="meta"></span><button class="icon" id="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+  <div class="detail"><canvas aria-hidden="true"></canvas></div>
+  <div class="copy">
+    <h2 id="detailName"></h2><p id="detailText"></p>
+    <div class="variants">
+      <label>Movement<select id="movement"><option>Still</option><option>Patrol</option><option>Orbit</option></select></label>
+      <label>Hits left<select id="hp"><option>1</option><option>2</option><option>3</option></select></label>
+      <label>Pair<select id="pair"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+    </div>
+  </div>
+  <div class="foot">
+    <button class="btn" id="scale" aria-pressed="false">Game size</button>
+    <button class="icon" id="detailMotion" aria-label="Pause motion"></button>
+    <button class="icon" id="previous" aria-label="Previous element"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+    <button class="icon" id="next" aria-label="Next element"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+const all = selector => [...document.querySelectorAll(selector)];
+const TAU = Math.PI * 2;
+const ink = getComputedStyle(document.documentElement);
+const color = Object.fromEntries(["pull","push","player","shot","target","gate","boost","drag","wall"]
+  .map(key => [key, ink.getPropertyValue("--"+key).trim()]));
+const clock = { t:0, paused:matchMedia("(prefers-reduced-motion: reduce)").matches };
+const clamp = x => Math.max(0,Math.min(1,x));
+
+function fit(canvas) {
+  const {width:w,height:h} = canvas.getBoundingClientRect();
+  const d = Math.min(devicePixelRatio, 2);
+  canvas.width = Math.round(w*d);
+  canvas.height = Math.round(h*d);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(d,0,0,d,0,0);
+  return {ctx,w,h};
+}
+
+function at(c,x,y,draw,angle=0) {
+  c.save();
+  c.translate(x,y);
+  c.rotate(angle);
+  draw();
+  c.restore();
+}
+function line(c,points,stroke,width=1) {
+  c.beginPath();
+  for (const [x,y] of points) c.lineTo(x,y);
+  c.lineWidth=width;
+  c.strokeStyle=stroke;
+  c.stroke();
+}
+function disc(c,r,fill,stroke,width=1) {
+  c.beginPath();
+  c.arc(0,0,r,0,TAU);
+  if (fill) { c.fillStyle=fill; c.fill() }
+  if (stroke) { c.strokeStyle=stroke; c.lineWidth=width; c.stroke() }
+}
+function gradient(g,stops) {
+  for (const [offset,tint] of stops) g.addColorStop(offset,tint);
+  return g;
+}
+function halo(c,r,stops) {
+  disc(c,r,gradient(c.createRadialGradient(0,0,0,0,0,r),stops));
+}
+function shine(c,tint,r) {
+  c.shadowColor=tint;
+  c.shadowBlur=r*c.getTransform().a;
+}
+function diamond(c,x,y,r,fill) {
+  at(c,x,y,()=>{c.fillStyle=fill;c.fillRect(-r*.71,-r*.71,r*1.42,r*1.42)},Math.PI/4);
+}
+
+// Stars and grid are drawn once per layout. Only wells deform the field.
+function grid(c,w,h,wells,step=40) {
+  let seed=91;
+  const random=()=> (seed=seed*16807%2147483647)/2147483647;
+  c.fillStyle=gradient(c.createRadialGradient(w*.5,h*.5,0,w*.5,h*.5,w*.68),
+    [[0,"#13233a"],[.62,"#0b1626"],[1,"#070c14"]]);
+  c.fillRect(0,0,w,h);
+  for(let i=0;i<w*h/2350;i++) {
+    const r=.45+random()**3;
+    c.fillStyle=random()<.2?"#dbeeffad":"#b0d4ff55";
+    c.fillRect(random()*w,random()*h,r,r);
+  }
+  c.strokeStyle="#70a8db24";
+  c.lineWidth=1;
+  c.beginPath();
+  for(let axis=0;axis<2;axis++){
+    for(let a=step*.5;a<(axis?h:w);a+=step) {
+      for(let b=-step;b<(axis?w:h)+step;b+=step/8) {
+        const x=axis?b:a,y=axis?a:b;
+        let u=x,v=y;
+        for(const well of wells) {
+          const dx=x-well.x, dy=y-well.y;
+          const k=(well.push ? .54 : -.79)/(1+(dx*dx+dy*dy)/(5.8*well.r*well.r));
+          u+=dx*k; v+=dy*k;
+        }
+        if (b===-step) c.moveTo(u,v);
+        else c.lineTo(u,v);
+      }
+    }
+  }
+  c.stroke();
+}
+
+// Study 03. Reversing the same radial motion changes the force cue.
+function well(c,r,t,push=false) {
+  const hue=push?color.push:color.pull;
+  const lineWidth=Math.max(1.1,.018*r);
+  const glow=push?"#2aaaff":"#ff5200";
+  halo(c,2.45*r,[[0,glow],[.408,glow+"9c"],[.45,glow+"43"],[.56,glow+"19"],[1,glow+"00"]]);
+  halo(c,1.18*r,[[0,glow],[.846,glow+"fa"],[.87,glow+"69"],[.92,glow+"1a"],[1,glow+"00"]]);
+  const face=push
+    ? gradient(c.createRadialGradient(-r*.28,-r*.34,0,0,0,r),[[0,"#f4fdff"],[.55,"#c7ebff"],[.92,"#69bdf2"],[1,"#aeecff"]])
+    : gradient(c.createRadialGradient(0,0,0,0,0,r),[[0,"#010103"],[.8,"#010103"],[.97,"#150603"],[1,"#431604"]]);
+  disc(c,r,face,glow+"ac",lineWidth*2.3);
+  const rim=gradient(c.createLinearGradient(-r,-r,r,r),[[0,hue],[.18,push?"#ffffff":"#fff2c2"],[.5,hue],[.84,push?"#edfcff":"#ffcb80"],[1,hue]]);
+  disc(c,r,null,rim,lineWidth);
+  const phase=(t/4.2+.47)%1;
+  const u=push?1-phase:phase;
+  const inner=r*(1+.46*(1-u)), outer=inner+.4*r*(1-u*u);
+  const fade=gradient(c.createLinearGradient(inner,0,outer*Math.cos(2),-outer*Math.sin(2)),
+    [[0,hue+"00"],[.31,push?"#a7ebff":"#ffae65"],[1,hue+"00"]]);
+  c.globalAlpha*=.9*Math.sin(Math.PI*u)**.7;
+  c.rotate(u*1.65-.94);
+  for(let side=0;side<2;side++){
+    c.rotate(Math.PI);
+    c.beginPath();
+    for(let j=0;j<=64;j++){
+      const f=j/64, d=inner+(outer-inner)*f;
+      c.lineTo(d*Math.cos(-2*f),d*Math.sin(-2*f));
+    }
+    c.lineWidth=Math.max(1,.016*r);
+    c.strokeStyle=fade;
+    c.stroke();
+  }
+}
+
+function launcher(c,angle,aim) {
+  c.rotate(angle);
+  halo(c,31,[[0,"#37cfff52"],[1,"#37cfff00"]]);
+  disc(c,14.5,"#081724",color.player,1.7);
+  line(c,[[7,0],[28,0]],color.player,6);
+  line(c,[[8,0],[28,0]],"#effcff",1.7);
+  disc(c,5.2,color.player);
+  disc(c,2.5,"#ecffff");
+  if(aim) {
+    c.setLineDash([aim/15,aim/22]);
+    line(c,[[31,0],[31+aim,0]],gradient(c.createLinearGradient(31,0,31+aim,0),[[0,"#ffdd8e"],[1,"#ffbf516b"]]),1.6);
+    diamond(c,31+aim,0,3.2,color.shot);
+  }
+}
+function target(c,r,hp=1) {
+  halo(c,1.85*r,[[0,"#30df9855"],[.55,"#30df9833"],[1,"#30df9800"]]);
+  disc(c,r,"#07221f",color.target,1.7);
+  for(const side of [-1,1]) {
+    c.beginPath();
+    const a=side*Math.PI/2;
+    c.arc(0,0,.65*r,a-.77,a+.77);
+    c.lineWidth=1.7;c.strokeStyle=color.target;c.stroke();
+  }
+  shine(c,color.target,6);
+  for(let i=0;i<hp;i++) diamond(c,(i-(hp-1)/2)*10,0,hp>1?3.6:r*.19,"#dafff1");
+}
+function portal(c,r,marks=1) {
+  halo(c,1.75*r,[[0,"#b171ff44"],[.57,"#b171ff33"],[1,"#b171ff00"]]);
+  disc(c,r,"#18112dbf",color.gate,1.45);
+  for(let i=0;i<marks;i++) {
+    at(c,(i-(marks-1)/2)*r*.31,0,()=>{
+      c.beginPath();
+      c.moveTo(-2.3,-r*.39); c.quadraticCurveTo(3.6,0,-2.3,r*.39);
+      c.lineWidth=2.2;c.strokeStyle="#e6d0ff";c.stroke();
+    });
+  }
+}
+function mirror(c,length,angle) {
+  c.rotate(angle);
+  c.lineCap="round";
+  const a=length/2;
+  const face=[[-a,0],[a,0]];
+  line(c,face,"#132535",9);
+  line(c,face,"#62c9ec",4);
+  line(c,face,"#e9fcff",1.5);
+  for(const x of [-a,a]) at(c,x,0,()=>disc(c,4.4,"#112331","#96e8ff",1.5));
+}
+function wall(c,w,h,hp=0) {
+  const border=hp?"#b3cae4":color.wall;
+  c.fillStyle=gradient(c.createLinearGradient(-w/2,0,w/2,0),[[0,"#203044"],[1,"#101b2b"]]);
+  c.fillRect(-w/2,-h/2,w,h);
+  c.lineWidth=1.3;c.strokeStyle=border;c.strokeRect(-w/2,-h/2,w,h);
+  if(hp) {
+    for(let i=0;i<hp;i++)diamond(c,0,12*(i-(hp-1)/2),3.6,"#dfedff");
+  }else{
+    c.save();
+    c.beginPath();c.rect(-w/2,-h/2,w,h);c.clip();
+    for(let y=-h/2;y<h/2+w;y+=12)line(c,[[-w/2,y],[w/2,y-w]],"#94bbdf29");
+    c.restore();
+  }
+}
+function zone(c,w,h,boost) {
+  const tint=boost?color.boost:color.drag;
+  c.fillStyle=tint+"12";c.fillRect(-w/2,-h/2,w,h);
+  c.strokeStyle=tint+"b8";c.lineWidth=1.25;c.strokeRect(-w/2,-h/2,w,h);
+  // Symmetric curved marks signal a speed change in either direction.
+  for(let i=0;i<2;i++){
+    c.scale(-1,1);
+    c.beginPath();
+    c.moveTo(9,-12);
+    c.quadraticCurveTo(boost?23:0,0,9,12);
+    c.lineWidth=2.25;c.strokeStyle=tint;c.stroke();
+  }
+  line(c,[[-3,0],[3,0]],tint,1.8);
+  if(boost)line(c,[[0,-3],[0,3]],tint,1.8);
+}
+function path(c,points,ghost=false) {
+  if (!points.length) return;
+  const [x,y]=points.at(-1);
+  const [a,b]=points[0];
+  c.lineJoin="round";
+  c.lineCap="round";
+  if(ghost){
+    c.setLineDash([3,6]);
+    line(c,points,"#a3c9ef87",1.35);
+    return;
+  }
+  if(points.length>1) {
+    const tail=gradient(c.createLinearGradient(a,b,x,y),[[0,"#ffb63800"],[.65,"#ffc96994"],[1,"#fff4bb"]]);
+    line(c,points,tail,2.1);
+  }
+  at(c,x,y,()=>{
+    halo(c,15,[[0,"#ffb636cf"],[1,"#ffb63600"]]);
+    disc(c,3.9,"#fff7df",color.shot,1);
+  });
+}
+
+const items=[
+  {name:"Launcher",group:"Flight",note:"The dashed line shows aim.",spec:"The cyan barrel sets the heading. Power lengthens the straight gold guide. Hide the guide on launch so it never looks like a predicted orbit.",width:135,
+    draw:c=>at(c,-43,10,()=>launcher(c,-.23,65))},
+  {name:"Target",group:"Objects",note:"Any hit inside the ring counts.",spec:"Any contact with the green circle counts. The two inner arcs frame the center. Each diamond stands for one remaining hit. Remove a diamond on impact and clear the ring on the last hit.",width:120,
+    hits:1,draw:(c,t,v)=>target(c,29,v.hp)},
+  {name:"Wormhole",group:"Fields",note:"Matching marks link exits.",spec:"Either mouth accepts a shot. Give both ends the same violet rim and the same number of curved marks. Break the trail on entry and resume beyond the other rim with the same velocity.",width:168,
+    pairs:true,draw:(c,t,v)=>{for(const side of [-1,1])at(c,side*39,-side*10,()=>portal(c,22,v.pair))}},
+  {name:"Reflector",group:"Objects",note:"The silver face banks a shot.",spec:"A silver face spans two fixed end caps. A short glint marks the contact point. Keep the face still so the player can judge the angle of reflection.",width:145,
+    draw:c=>mirror(c,91,-.46)},
+  {name:"Black hole",group:"Fields",note:"Inward arcs signal attraction.",spec:"The dark disc absorbs a shot at its orange rim. Two arcs draw inward over 4.2 seconds. The thin edge stays fixed while the grid pinches toward the center.",width:150,
+    animated:true,draw:(c,t)=>well(c,24,t)},
+  {name:"White hole",group:"Fields",note:"Outward arcs signal repulsion.",spec:"Reverse the same pair of arcs and lift the core to icy white. The field pushes outward, but a direct hit still ends the shot. Keep the boundary as sharp as the black hole’s.",width:150,
+    animated:true,draw:(c,t)=>well(c,24,t,true)},
+  {name:"Accelerator",group:"Fields",note:"Gain speed inside the field.",spec:"An open pair of curves surrounds a plus. The shot keeps its heading and travels farther in each frame. Keep the field translucent so the entire trail stays visible.",width:155,
+    draw:c=>zone(c,84,59,true)},
+  {name:"Decelerator",group:"Fields",note:"Lose speed inside the field.",spec:"The curves close around a minus. The effect lasts only while the shot is inside. Opposing marks work from either side without implying a preferred direction.",width:155,
+    draw:c=>zone(c,84,59,false)},
+  {name:"Projectile",group:"Flight",note:"A bright point leads the trail.",spec:"Use a warm white head at the current position and fade the last 0.18 seconds of travel behind it. A faster shot produces a longer streak. Keep the leading point visible through contact.",width:166,
+    draw:c=>path(c,Array.from({length:61},(_,i)=>[i*1.8-59,16-40*(i/60)**2]))},
+  {name:"Ghost trail",group:"Flight",note:"Dots trace the previous shot.",spec:"Use low-contrast blue-gray dots behind the active shot. Show only completed travel, keep teleport gaps empty and omit a bright head. Hide the trail when the player turns it off.",width:160,
+    draw:c=>path(c,Array.from({length:61},(_,i)=>[i*2-60,-19+60*(i/60)-31*(i/60)**3]),true)},
+  {name:"Solid wall",group:"Objects",note:"Hatching marks a solid stop.",spec:"A cool rectangular face with quiet diagonal hatching stops the shot. Align the four edges to the collider. Keep that outline after contact.",width:140,
+    draw:c=>wall(c,29,70)},
+  {name:"Breakable block",group:"Objects",note:"One diamond per hit left.",spec:"Count the remaining hits in the same way as a reinforced target. Each impact ends that shot and removes one diamond. Once the last disappears the next shot can pass.",width:140,
+    hits:3,draw:(c,t,v)=>wall(c,29,70,v.hp)}
+];
+
+// Fixed-step samples for the two gravity demonstrations. Other scenes use
+// authored paths to demonstrate contacts without running the game engine.
+function pass(x,y,vx,wells,endX) {
+  let vy=0;
+  const points=[[x,y]];
+  while(x<endX && points.length<2400) {
+    for(const obj of wells) {
+      const dx=obj.x-x,dy=obj.y-y;
+      const d=Math.hypot(dx,dy);
+      const a=Math.min(5800,3200*obj.mass/(d*d+400))*(obj.push?-1:1);
+      vx+=dx/d*a/240;
+      vy+=dy/d*a/240;
+    }
+    x+=vx/240;y+=vy/240;
+    points.push([x,y]);
+  }
+  return points;
+}
+
+const comparePaths=[false,true].map(push=>pass(-62,-34,780,[{x:0,y:0,mass:2400,push}],62));
+let duo, startCompare=null;
+function layoutHero(){
+  const sky=fit($("#sky")), c=sky.ctx;
+  const area=$("#duo").getBoundingClientRect(), bounds=$("#sky").getBoundingClientRect();
+  const dx=area.left-bounds.left, dy=area.top-bounds.top;
+  const {ctx,w,h}=fit($("#duo canvas"));
+  const r=Math.min(w*.105,h*.18),y=h*.445;
+  const wells=[{x:w*.25,y,r},{x:w*.75,y,r,push:true}];
+  duo={ctx,w,h,wells};
+  grid(c,sky.w,sky.h,wells.map(obj=>({...obj,x:obj.x+dx,y:y+dy})),r*.71);
+  const mask=dy>1?c.createLinearGradient(0,dy-80,0,dy+100):c.createLinearGradient(dx-100,0,dx+w*.39,0);
+  c.fillStyle=gradient(mask,[[0,"#080e18"],[1,"#080e1800"]]);c.fillRect(0,0,sky.w,sky.h);
+  c.fillStyle=gradient(c.createLinearGradient(0,sky.h*.7,0,sky.h),[[0,"#080e1800"],[1,"#080e18ee"]]);
+  c.fillRect(0,0,sky.w,sky.h);
+  all(".tag").forEach((tag,i)=>{
+    tag.style.left=wells[i].x+"px";
+    tag.style.top=(y+r*1.88)+"px";
+  });
+}
+function drawHero(){
+  const {ctx:c,w,h,wells}=duo;
+  c.clearRect(0,0,w,h);
+  wells.forEach(({x,y,r,push},i)=>{
+    at(c,x,y,()=>well(c,r,clock.t,push));
+    if(startCompare===null)return;
+    const progress=(clock.t-startCompare)/2.6;
+    const points=comparePaths[i];
+    const point=progress*Math.max(...comparePaths.map(p=>p.length));
+    at(c,x,y,()=>{
+      c.beginPath();c.rect(-w/4,-y,w/2,h);c.clip();
+      c.scale(r/24,r/24);
+      const trail=progressPoints(points,point/(points.length-1),12/(points.length-1));
+      const [px,py]=trail.at(-1);
+      const margin=Math.min(w/4-Math.abs(px)*r/24,y+py*r/24);
+      c.globalAlpha=clamp((points.length-point)/7)*clamp(point/6)*clamp(margin/(.4*r));
+      path(c,trail);
+    });
+  });
+  if(startCompare!==null && clock.t-startCompare>=2.6)startCompare=null;
+}
+
+function tabs(id,labels,change) {
+  const box=$(id);
+  labels.forEach((label,index)=>{
+    const button=document.createElement("button");
+    button.textContent=label;
+    button.setAttribute("aria-pressed",index===0);
+    button.onclick=()=>{
+      for(const b of box.children)b.setAttribute("aria-pressed",b===button);
+      change(index);
+    };
+    box.append(button);
+  });
+}
+
+const dialog=$("dialog");
+let current, detail, actualSize=false;
+function renderItem(item,surface,variant={}){
+  const {actual=false,movement="Still"}=variant;
+  const {ctx:c,w,h}=surface;
+  const orbit=movement==="Orbit";
+  const span=movement==="Still"?0:orbit?Math.min(w*.16,h*.22):w*.23;
+  const scale=actual?1:Math.min((w-2*span)/item.width,(h-(orbit?2*span:0))/(item.width*.78));
+  const angle=clock.t*TAU/6;
+  c.clearRect(0,0,w,h);
+  at(c,w/2+Math.sin(angle)*span,h/2+(orbit?Math.cos(angle)*span:0),()=>{
+    c.scale(scale,scale);
+    item.draw(c,clock.t,variant);
+  });
+}
+function drawDetail(){
+  renderItem(current,detail,{
+    actual:actualSize, movement:$("#movement").value,
+    hp:Number($("#hp").value), pair:Number($("#pair").value)
+  });
+}
+$(".variants").onchange=drawDetail;
+function openItem(item) {
+  current=item;
+  $(".variants").hidden=item.group==="Flight";
+  $("#movement").selectedIndex=0;
+  $("#hp").parentElement.hidden=!item.hits;
+  $("#hp").value=String(item.hits||1);
+  $("#pair").parentElement.hidden=!item.pairs;
+  $("#pair").selectedIndex=0;
+  $("#detailName").textContent=item.name;
+  $("#detailGroup").textContent=item.group+"  /  "+String(items.indexOf(item)+1).padStart(2,"0");
+  $("#detailText").textContent=item.spec;
+  if(!dialog.open)dialog.showModal();
+  detail=fit($(".detail canvas"));
+  drawDetail();
+}
+function stepItem(step) {
+  const list=items.filter(item=>!item.button.hidden);
+  openItem(list[(list.indexOf(current)+step+list.length)%list.length]);
+}
+$("#previous").onclick=()=>stepItem(-1);
+$("#next").onclick=()=>stepItem(1);
+$("#close").onclick=()=>dialog.close();
+dialog.onkeydown=e=>{
+  if(e.target.tagName==="SELECT")return;
+  if(e.key==="ArrowLeft")stepItem(-1);
+  if(e.key==="ArrowRight")stepItem(1);
+};
+dialog.onclick=e=>{
+  const b=dialog.getBoundingClientRect();
+  if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)dialog.close();
+};
+$("#scale").onclick=()=>{
+  actualSize=!actualSize;
+  $("#scale").setAttribute("aria-pressed",actualSize);
+  drawDetail();
+};
+function layoutItems(){
+  for(const item of items) {
+    if(item.button.hidden)continue;
+    item.surface=fit(item.button.querySelector("canvas"));
+    renderItem(item,item.surface);
+  }
+}
+items.forEach((item,i)=>{
+  const button=document.createElement("button");
+  button.className="tile";
+  button.innerHTML='<span class="art"><canvas aria-hidden="true"></canvas></span>'+
+    '<span class="key">'+String(i+1).padStart(2,"0")+'</span>'+
+    '<svg class="expand" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M6 5h9v9"/></svg>'+
+    '<span class="name">'+item.name+'</span><span class="sub">'+item.note+'</span>';
+  button.onclick=()=>openItem(item);
+  item.button=button;
+  $(".grid").append(button);
+});
+const groups=["All","Fields","Objects","Flight"];
+tabs("#categories",groups,i=>{
+  items.forEach(item=>item.button.hidden=i!==0&&item.group!==groups[i]);
+  layoutItems();
+});
+
+const palette={pull:"Pull",push:"Push",player:"Player",shot:"Shot",target:"Goal",gate:"Portal",boost:"Boost",drag:"Drag"};
+for(const [key,label] of Object.entries(palette)){
+  const swatch=document.createElement("div");
+  swatch.className="swatch";
+  swatch.style.setProperty("--token",color[key]);
+  swatch.innerHTML='<i></i><span>'+label+'</span><span class="hex">'+color[key]+'</span>';
+  $(".palette").append(swatch);
+}
+
+// Scene coordinates are a 1200-unit wide crop. A run consists of continuous
+// path sections. Separate sections prevent any trail crossing a portal.
+const gravity=[{x:430,y:300,r:28,mass:2400},{x:795,y:350,r:28,mass:2600,push:true}];
+const bend=pass(100,190,640,gravity,1060);
+const [endX,endY]=bend.at(-1);
+const [beforeX,beforeY]=bend.at(-2);
+const exitAngle=Math.atan2(endY-beforeY,endX-beforeX);
+const scenes=[
+  {name:"Push & pull",par:1,power:63,y:190,angle:0,wells:gravity,
+    description:"Watch the same shot bend toward the dark core and away from the pale one. The grid stays still through both turns.",
+    objects(c){
+      at(c,590,95,()=>wall(c,29,190));
+      at(c,590,419,()=>wall(c,29,122));
+      at(c,942,384,()=>wall(c,32,192));
+    },
+    goal:[endX+32*Math.cos(exitAngle),endY+32*Math.sin(exitAngle)],runs:[[{points:bend,duration:3.2}]]},
+  {name:"Bank & transfer",par:1,power:55,y:344,angle:-Math.atan2(188,374),
+    description:"The mirror changes direction. A portal keeps the new heading and breaks the trail. The two violet mouths carry the same mark.",
+    objects(c){
+      at(c,446,156,()=>mirror(c,138,0));
+      at(c,746,240,()=>wall(c,35,480));
+      at(c,656,262,()=>portal(c,26));
+      at(c,858,157,()=>portal(c,26));
+    },
+    goal:[1091.6,274.35],runs:[[
+      {points:Array.from({length:101},(_,i)=>{
+        const x=97+536*i/100;
+        return [x,156+Math.abs(x-446)*188/374];
+      }),duration:1.94},
+      {points:[[883,170],[1063,260]],duration:.69}
+    ]],
+    hits:[[1.265,446,156,color.player],[1.94,656,262,color.gate],[1.94,858,157,color.gate]]},
+  {name:"Speed & impact",par:2,power:47,y:240,angle:0,
+    description:"Follow the length of the gold trail through the two speed fields. The first shot breaks the block. Fire again to reach the target.",
+    objects(c,cleared){
+      at(c,326,240,()=>zone(c,149,182,true));
+      at(c,689,240,()=>zone(c,149,182,false));
+      if(!cleared)at(c,916,240,()=>wall(c,32,158,1));
+    },
+    goal:[1090,240],runs:[speedRun(900),speedRun(1060)]}
+];
+function speedRun(end) {
+  const points=[];
+  let x=100,v=542;
+  while(x<end){
+    points.push([x,240]);
+    const rate=x>=251.5&&x<=400.5?1.6:x>=614.5&&x<=763.5?-1.6:0;
+    v*=Math.exp(rate/240);x+=v/240;
+  }
+  points.push([end,240]);
+  return [{points,duration:points.length/100}];
+}
+
+let field, flight, scene, runs=0, started=null, showGhost=false, previousRun;
+function fieldLayout(){
+  field=fit($("#field"));
+  flight=fit($("#flight"));
+  for(const layer of [field,flight])layer.ctx.scale(layer.w/1200,layer.h/480);
+  grid(field.ctx,1200,480,scene.wells||[]);
+}
+function progressPoints(points,fraction,span) {
+  const index=clamp(fraction)*(points.length-1);
+  const j=Math.floor(index);
+  const [x,y]=points[j], [xx,yy]=points[Math.min(j+1,points.length-1)];
+  const tail=Math.max(0,index-span*(points.length-1)),k=Math.floor(tail);
+  const [a,b]=points[k], [aa,bb]=points[Math.min(k+1,points.length-1)];
+  return [[a+(aa-a)*(tail-k),b+(bb-b)*(tail-k)],...points.slice(k+1,j+1),[x+(xx-x)*(index-j),y+(yy-y)*(index-j)]];
+}
+function impact(c,x,y,tint,age){
+  if(age<0||age>.36)return;
+  at(c,x,y,()=>{
+    c.globalAlpha=1-age/.36;
+    disc(c,7+age*94,null,tint,2);
+  });
+}
+function paintScene(){
+  const c=flight.ctx;
+  const done=runs===scene.runs.length;
+  c.clearRect(0,0,1200,480);
+  const inFlight=started!==null;
+  const elapsed=inFlight?clock.t-started:0;
+  const run=scene.runs[Math.min(runs,scene.runs.length-1)];
+  const duration=run.reduce((d,p)=>d+p.duration,0);
+  const contact=inFlight&&elapsed>=duration;
+  scene.objects(c,runs>0||contact);
+  for(const obj of scene.wells||[])at(c,obj.x,obj.y,()=>well(c,obj.r,clock.t,obj.push));
+  if(!done&&!(contact&&runs===scene.runs.length-1))at(c,...scene.goal,()=>target(c,32));
+  if(showGhost&&previousRun)for(const section of previousRun)at(c,0,0,()=>path(c,section.points,true));
+  at(c,72,scene.y,()=>launcher(c,scene.angle,done||inFlight?0:64+236*scene.power/100));
+  if(!inFlight)return;
+  let local=elapsed;
+  for(const section of run){
+    if(local<section.duration) {
+      at(c,0,0,()=>path(c,progressPoints(section.points,local/section.duration,.18/section.duration)));
+      break;
+    }
+    local-=section.duration;
+  }
+  for(const [when,x,y,tint] of scene.hits||[])impact(c,x,y,tint,elapsed-when);
+  if(contact) {
+    const last=runs===scene.runs.length-1;
+    impact(c,...run.at(-1).points.at(-1),last?color.target:color.wall,elapsed-duration);
+    if(elapsed>=duration+.36){
+      started=null;
+      previousRun=run;
+      runs++;
+      syncHUD();
+      paintScene();
+    }
+  }
+}
+const triangle='<svg viewBox="0 0 16 16"><path d="M3 1l12 7-12 7z"/></svg>';
+function syncHUD(){
+  const finished=runs===scene.runs.length,active=started!==null;
+  $("#strokes").textContent=runs+Number(active);
+  $("#status").textContent=active?(clock.paused?"Paused":"In flight"):finished?"Target cleared":runs?"Block cleared":showGhost&&!previousRun?"Ghost appears after the first shot":"Ready";
+  $("#fire").innerHTML=active&&!clock.paused?"Pause shot":triangle+(active?"Resume shot":finished?"Replay":runs?"Next shot":"Fire shot");
+}
+function chooseScene(index){
+  scene=scenes[index];
+  started=null;
+  runs=0;
+  previousRun=null;
+  $("#sceneName").textContent=String(index+1).padStart(2,"0")+"　"+scene.name;
+  $("#angle").textContent=Math.round(scene.angle*360/TAU)+"°";
+  $("#power").textContent=scene.power+"%";
+  $(".power i").style.width=scene.power+"%";
+  $("#par").textContent=scene.par;
+  $(".caption").textContent=scene.description;
+  fieldLayout();syncHUD();paintScene();
+}
+tabs("#scenarios",scenes.map(s=>s.name),chooseScene);
+$("#restart").onclick=()=>chooseScene(scenes.indexOf(scene));
+$("#fire").onclick=()=>{
+  if(started!==null){pause(!clock.paused);return}
+  if(runs===scene.runs.length)runs=0;
+  started=clock.t;
+  pause(false);
+  syncHUD();
+};
+$("#ghost").onclick=()=>{
+  showGhost=!showGhost;
+  $("#ghost").setAttribute("aria-pressed",showGhost);
+  syncHUD();
+  paintScene();
+};
+$("#mono").onclick=()=>{
+  $("#mono").setAttribute("aria-pressed",document.body.classList.toggle("mono"));
+};
+$("#compare").onclick=()=>{
+  startCompare=clock.t;
+  pause(false);
+};
+
+function layout(){
+  layoutHero();drawHero();layoutItems();fieldLayout();paintScene();
+  if(dialog.open){detail=fit($(".detail canvas"));drawDetail()}
+}
+let last,frame;
+function animate(now){
+  clock.t+=Math.min(.06,(now-last)/1000);last=now;
+  drawHero();
+  for(const item of items){
+    if(!item.button.hidden&&item.animated)renderItem(item,item.surface);
+  }
+  if(dialog.open&&(current.animated||$("#movement").value!=="Still"))drawDetail();
+  if(started!==null||scene.wells)paintScene();
+  frame=requestAnimationFrame(animate);
+}
+function pause(value){
+  clock.paused=value;
+  cancelAnimationFrame(frame);
+  const text=value?"Play motion":"Pause motion";
+  $("#motion").innerHTML=(value?triangle:'<svg viewBox="0 0 24 24"><path d="M8 5v14m8 0V5" stroke-width="3"/></svg>')+'<span>'+text+'</span>';
+  $("#motion").setAttribute("aria-label",text);
+  $("#detailMotion").innerHTML=$("#motion svg").outerHTML;
+  $("#detailMotion").setAttribute("aria-label",text);
+  $("#detailMotion").title=text;
+  syncHUD();
+  if(!value){last=performance.now();frame=requestAnimationFrame(animate)}
+}
+$("#motion").onclick=$("#detailMotion").onclick=()=>pause(!clock.paused);
+chooseScene(0);
+layout();
+pause(clock.paused);
+new ResizeObserver(layout).observe($("#duo"));
+window.addEventListener("resize",layout);
+document.fonts.ready.then(layout);
+</script>
+</body>
+</html>

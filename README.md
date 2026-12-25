@@ -12,8 +12,8 @@ Aim from a fixed tee, dial in launch power, and bend shots around attractive Bla
   - **Course Mode (Ranked):** Play all 10 handcrafted holes sequentially (Course Par: **30**) with universal gravity physics, no mid-hole freebies, and local leaderboard submission.
   - **Practice Mode (Unranked):** Jump directly to any hole (`1–10`) with instant hole replay.
 - **Six Interactive Space Hazards & Mechanics**
-  - **Black Holes** (`mass > 0`): Attractive inverse-square gravity wells rendered with a procedural GLSL singularity shader and inward spacetime grid funnels.
-  - **White Holes** (`mass < 0`): Repulsive gravity wells that push trajectories outward and elevate the warped grid into crystalline domes.
+  - **Black Holes** (`mass > 0`): Two orange arcs spiral toward a dark core that pulls shots inward.
+  - **White Holes** (`mass < 0`): Pale blue arcs spiral away from a core that pushes shots outward. Contact with either kind of core ends the shot.
   - **Reflectors:** Flat angled mirrors that elastically bounce projectiles.
   - **Speed Zones:** Accelerator boost fields and decelerator drag nebulae.
   - **Wormholes:** Bidirectional paired portals with seamless trail discontinuity tracking.
@@ -161,8 +161,8 @@ Each tick runs the six stages of [`SimSchedule`](src/sim/schedules.zig) in order
 
 ```mermaid
 flowchart TB
-    Raw["1 · WorldPass<br/>2 · VfxPass"]
-    Scene["3 · GravityLensPass<br/>4 · WellOverlayPass"]
+    Raw["1 · BackdropPass"]
+    Scene["2 · GravityLensPass<br/>3 · WorldPass<br/>4 · VfxPass"]
     Bloom["5 · BloomExtractPass<br/>6 · Horizontal blur<br/>7 · Vertical blur"]
     Present["8 · PresentPass"]
     UI["9 · ClayUiPass"]
@@ -174,13 +174,15 @@ flowchart TB
     Present -->|.swapchain| UI
 ```
 
+The [Tidal Arcs guide](tidal-arcs.html) illustrates the visual cues. Lensing bends only the sky and grid. The renderer then draws the shot, obstacles and contact effects at their world positions.
+
 The bloom passes extract highlights into `.bloom_a`, blur horizontally into `.bloom_b`, then blur vertically back into `.bloom_a`. The same pipeline runs on `RaylibBackend` for graphical output or `zrend.NullBackend` for headless tests.
 
 **Pipeline Highlights:**
 
 - **Compile-Time Validation:** `zrend.Pipeline` inspects every pass's `run(...)` signature at compile time to verify target ordering (no reading unwritten targets or feedback loops), shader uniform struct types (`UseShader`), atlas bindings (`UseAtlas`), and backend capabilities.
 - **Dynamic Scaling:** `RenderScale` resizes `.scene_raw` and `.scene` together. The bloom targets stay at half the scene resolution, while `ClayUiPass` draws at native resolution using scale-aware `FontSet` atlases.
-- **Batching Modes:** `WorldPass`, `VfxPass`, and `WellOverlayPass` submit to `zrend.SortedBatch` (explicit back-to-front `u16` layer keys), while post-processing and `ClayUiPass` submit to `zrend.OrderedBatch` (strict painter's order with scissor stacks).
+- **Batching Modes:** `BackdropPass`, `WorldPass`, and `VfxPass` submit to `zrend.SortedBatch` (explicit back-to-front `u16` layer keys), while post-processing and `ClayUiPass` submit to `zrend.OrderedBatch` (strict painter's order with scissor stacks).
 
 ---
 

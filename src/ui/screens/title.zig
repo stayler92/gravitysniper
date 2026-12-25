@@ -1,7 +1,7 @@
 //! Cosmic Golf title screen overlay: Pack selection, Course Mode, Practice, Leaderboard, Settings, and Quit.
 const app_build_options = @import("app_build_options");
 const clay = @import("clay");
-const zrend = @import("zrend");
+const palette = @import("../../palette.zig");
 const theme = @import("../theme.zig");
 const widgets = @import("../widgets.zig");
 const shell = @import("../shell.zig");
@@ -49,7 +49,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
                             .sprite = .{
                                 .id = .title_emblem,
                                 .anim_time = view.ui_time,
-                                .tint = zrend.Color.rgb(0, 232, 255),
+                                .tint = palette.pull,
                             },
                         }),
                     },
@@ -57,10 +57,9 @@ pub fn build(ui: *UiShell, view: UiView) void {
                 defer clay.close();
             }
 
-            clay.textStatic("GRAVITY SNIPER", theme.strongText(theme.font.title, colors.accent_cyan));
+            clay.textStatic("GRAVITY SNIPER", theme.strongText(theme.font.title, colors.text_primary));
         }
-        clay.textStatic("COSMIC GOLF  |  CHAPTER PACKS  |  NO HANDICAPS", theme.coloredText(theme.font.small, colors.accent_gold));
-        clay.textStatic("Read the spacetime warp, dial in angle & power, and sink every hole under par.", theme.mutedText());
+        clay.textStatic("Aim around the wells and hit every target in as few shots as possible.", theme.mutedText());
     }
 
     widgets.divider();

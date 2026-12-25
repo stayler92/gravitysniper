@@ -1,6 +1,4 @@
-//! Pure-Zig warped spacetime grid projection and Tron thermal/energy depth shading math.
-//! Supports both attractive Black Holes (`mass > 0`: inward pinch & CLU orange-red funnel sink)
-//! and repulsive White Holes (`mass < 0`: outward push & crystalline ice-cyan/white dome).
+//! Signed gravity bends the quiet grid toward or away from each well.
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
@@ -12,17 +10,15 @@ const WellView = gravity_sniper.snapshot.WellView;
 pub const Color = zrend.Color;
 pub const WorldPos = zrend.WorldPos;
 
-/// Overhead pseudo-3D warped grid geometry and shading parameters (world space).
+/// Warped grid geometry and shading parameters (world space).
 pub const GRID_LINE_STEP: f32 = 40.0;
-pub const GRID_SAMPLE_STEP: f32 = 20.0;
+pub const GRID_SAMPLE_STEP: f32 = 12.0;
 pub const GRID_EDGE_MARGIN: f32 = 72.0;
-pub const GRID_SOFTENING_SQ: f32 = 3600.0; // 60^2 smooths funnel throats near well cores
 pub const GRID_MAX_SINK_DEPTH: f32 = 340.0;
 pub const GRID_DEPTH_KNEE: f32 = 0.72;
-pub const GRID_CAMERA_HEIGHT: f32 = 1350.0;
 pub const GRID_COLOR_REF_DEPTH: f32 = 210.0;
-pub const GRID_MAX_PINCH_FRAC: f32 = 0.42;
-pub const GRID_PINCH_KNEE: f32 = 0.86;
+pub const GRID_MAX_PINCH_FRAC: f32 = 0.95;
+pub const GRID_PINCH_KNEE: f32 = 0.39;
 
 pub const GridSample = struct {
     pos: WorldPos,
@@ -43,7 +39,7 @@ pub fn edgeTaper(p: WorldPos) f32 {
     return tx * ty;
 }
 
-/// Computes a grid vertex's signed spacetime warp depth and overhead 3D perspective
+/// Computes a grid vertex's signed spacetime warp depth and radial
 /// projection onto the `1200 x 720` playfield plane using runtime `params`.
 pub fn projectGridVertex(p: WorldPos, wells: []const WellView, params: types.GravityParams) GridSample {
     const taper = edgeTaper(p);
@@ -68,7 +64,8 @@ pub fn projectGridVertex(p: WorldPos, wells: []const WellView, params: types.Gra
         signed_intensity += sign * mag;
 
         // Positive mass pinches inward toward the well; negative mass pushes gently outward.
-        const pull_frac = GRID_MAX_PINCH_FRAC * (mag / (mag + GRID_PINCH_KNEE)) * taper * sign;
+        const range = 1.0 - smoothstep(100.0, 320.0, @sqrt(r2));
+        const pull_frac = GRID_MAX_PINCH_FRAC * (mag / (mag + GRID_PINCH_KNEE)) * taper * range * sign;
         pinch_x += dx * pull_frac;
         pinch_y += dy * pull_frac;
     }
@@ -80,23 +77,13 @@ pub fn projectGridVertex(p: WorldPos, wells: []const WellView, params: types.Gra
     const pulled_x = std.math.clamp(p.x + pinch_x, 0.0, types.WORLD_WIDTH);
     const pulled_y = std.math.clamp(p.y + pinch_y, 0.0, types.WORLD_HEIGHT);
 
-    const cx = types.WORLD_WIDTH * 0.5;
-    const cy = types.WORLD_HEIGHT * 0.5;
-    const persp = GRID_CAMERA_HEIGHT / (GRID_CAMERA_HEIGHT + depth);
-
     return .{
-        .pos = .{
-            .x = cx + (pulled_x - cx) * persp,
-            .y = cy + (pulled_y - cy) * persp,
-        },
+        .pos = .{ .x = pulled_x, .y = pulled_y },
         .depth = depth,
     };
 }
 
-/// Signed Tron thermal/energy depth color ramp parameterized by `GridStyle` and major/minor tier:
-/// - Flat space (`depth == 0`): calm dim electric blue (brighter on major sector lines)
-/// - Black Hole funnels (`depth > 0`): electric blue -> deep crimson -> blazing CLU orange-red
-/// - White Hole domes (`depth < 0`): electric blue -> bright neon cyan -> crisp icy white
+/// Slight warm or cool tint near a well. Keep the field behind the shot.
 pub fn gridDepthColorStyled(depth: f32, is_major: bool, gs: *const style.GridStyle) Color {
     const flat_col = if (is_major) gs.flat_major else gs.flat_minor;
     const alpha_scale: f32 = if (is_major) 1.0 else 0.78;
@@ -122,17 +109,9 @@ pub fn gridDepthColorStyled(depth: f32, is_major: bool, gs: *const style.GridSty
     return if (is_major) col else col.mulAlpha(alpha_scale + 0.22 * t);
 }
 
-/// Default Tron major-line depth color helper.
+/// Default major-line depth color helper.
 pub fn gridDepthColor(depth: f32) Color {
-    return gridDepthColorStyled(depth, true, &style.tron.grid);
-}
-
-/// Luminous intersection node color at major Tron grid crossings.
-pub fn gridNodeColor(depth: f32, gs: *const style.GridStyle) Color {
-    const abs_t = std.math.clamp(@abs(depth) / GRID_COLOR_REF_DEPTH, 0.0, 1.0);
-    if (abs_t <= 0.02) return gs.flat_node;
-    const base = gridDepthColorStyled(depth, true, gs);
-    return Color.lerp(gs.flat_node, base, std.math.clamp(abs_t * 1.15, 0.0, 1.0));
+    return gridDepthColorStyled(depth, true, &style.tidal_arcs.grid);
 }
 
 fn worldDist(a: WorldPos, b: WorldPos) f32 {
@@ -175,8 +154,8 @@ test "projectGridVertex - black holes sink inward while white holes dome outward
     try testing.expect(classic_bh.depth < bh_sample.depth);
 }
 
-test "gridDepthColorStyled distinguishes major/minor hierarchy and BH orange-red vs WH icy-white polarity" {
-    const gs = &style.tron.grid;
+test "gridDepthColorStyled distinguishes major/minor hierarchy and warm vs cool polarity" {
+    const gs = &style.tidal_arcs.grid;
     const flat_minor = gridDepthColorStyled(0.0, false, gs);
     const flat_major = gridDepthColorStyled(0.0, true, gs);
     try testing.expect(flat_major.b > flat_minor.b);
@@ -184,7 +163,6 @@ test "gridDepthColorStyled distinguishes major/minor hierarchy and BH orange-red
 
     const bh_deep = gridDepthColorStyled(220.0, true, gs);
     const wh_peak = gridDepthColorStyled(-220.0, true, gs);
-    // Black hole funnel runs hot CLU orange-red (R dominant); white hole dome runs icy cyan-white (B/G high).
     try testing.expect(bh_deep.r > bh_deep.b);
-    try testing.expect(wh_peak.b > 240 and wh_peak.g > 240);
+    try testing.expect(wh_peak.b > wh_peak.r and wh_peak.g > wh_peak.r);
 }

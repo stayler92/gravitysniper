@@ -69,17 +69,19 @@ fn resolveButtonStyle(
         .danger => if (lit) colors.danger_hover else colors.danger,
         .ghost => if (lit) colors.surface else colors.transparent,
     };
-    const text_cfg = if (muted_when_inactive and !active)
+    var text_cfg = if (muted_when_inactive and !active)
         theme.coloredText(theme.font.body, colors.text_muted)
     else
         theme.labelText();
 
+    if (eff_variant == .danger) text_cfg.text_color = colors.accent_coral;
     if (it.focused) {
-        return .{ .bg = bg, .border = colors.focus_ring, .border_w = 2, .text = text_cfg };
+        if (eff_variant != .danger) text_cfg.text_color = colors.focus_ring;
+        return .{ .bg = bg, .border = colors.focus_ring, .border_w = 1, .text = text_cfg };
     }
     const border = switch (eff_variant) {
         .primary => colors.border_accent,
-        .danger => colors.accent_coral,
+        .danger => if (lit) colors.accent_coral else colors.border_subtle,
         else => if (lit) colors.border_accent else colors.border_subtle,
     };
     return .{ .bg = bg, .border = border, .border_w = 1, .text = text_cfg };
@@ -441,22 +443,18 @@ pub fn cyclePicker(
     return delta;
 }
 
-/// Compact HUD metric pill with muted caption and colored value.
-pub fn statBadge(label: []const u8, value: []const u8, value_color: clay.Color) void {
+/// Inline label and value share a baseline without a separate panel per metric.
+pub fn hudMetric(label: []const u8, value: []const u8, value_color: clay.Color) void {
     clay.openAuto(.{
         .layout = .{
             .sizing = .{ .width = clay.SizingAxis.fit(.{}), .height = clay.SizingAxis.fit(.{}) },
-            .padding = clay.Padding.axes(10, 5),
             .child_gap = 6,
             .child_alignment = .{ .x = .left, .y = .center },
         },
-        .background_color = colors.surface,
-        .corner_radius = clay.CornerRadius.all(radius.sm),
-        .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
     });
     defer clay.close();
 
-    clay.text(label, theme.strongText(theme.font.small, colors.text_muted));
+    clay.text(label, theme.coloredText(theme.font.body, colors.text_muted));
     clay.text(value, theme.strongText(theme.font.body, value_color));
 }
 
@@ -867,7 +865,7 @@ pub fn openCard(comptime id_label: []const u8, width: f32) void {
         },
         .background_color = colors.card_bg,
         .corner_radius = clay.CornerRadius.all(radius.lg),
-        .border = .{ .color = colors.border_accent, .width = clay.BorderWidth.outside(2) },
+        .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
     });
 }
 

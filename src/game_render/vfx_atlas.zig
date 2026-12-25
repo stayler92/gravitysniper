@@ -15,7 +15,7 @@ pub const TILE_SIZE: u32 = 32;
 pub const ATLAS_WIDTH: u32 = @as(u32, ATLAS_COLS) * TILE_SIZE;
 pub const ATLAS_HEIGHT: u32 = @as(u32, ATLAS_ROWS) * TILE_SIZE;
 
-/// 4-frame directional geometric Tron muzzle flare (row 0, cells 0..3).
+/// 4-frame directional geometric muzzle flare (row 0, cells 0..3).
 pub const muzzle_flash_clip: ClipDesc = .{
     .layout = .{ .grid = .{ .cols = ATLAS_COLS, .rows = ATLAS_ROWS, .start_frame = 0, .frame_count = 4 } },
     .fps = 24.0,
@@ -29,9 +29,9 @@ pub const impact_burst_clip: ClipDesc = .{
     .loop = .once,
 };
 
-/// 4-frame looping Tron Identity Disc / Grid reticle emblem (row 3, cells 12..15).
+/// Stationary Tidal Arcs emblem (row 3, cell 12).
 pub const ui_badge_clip: ClipDesc = .{
-    .layout = .{ .grid = .{ .cols = ATLAS_COLS, .rows = ATLAS_ROWS, .start_frame = 12, .frame_count = 4 } },
+    .layout = .{ .grid = .{ .cols = ATLAS_COLS, .rows = ATLAS_ROWS, .start_frame = 12, .frame_count = 1 } },
     .fps = 6.0,
     .loop = .repeat,
 };
@@ -44,7 +44,7 @@ pub const ProceduralAtlas = struct {
         const pixels = try allocator.alloc(u8, ATLAS_WIDTH * ATLAS_HEIGHT * 4);
         @memset(pixels, 0);
 
-        // Row 0 (cells 0..3): Directional geometric Tron muzzle flare frames
+        // Row 0 (cells 0..3): Directional geometric muzzle flare frames
         for (0..4) |f| {
             const t = @as(f32, @floatFromInt(f)) / 3.0;
             paintMuzzleFrame(pixels, @intCast(f), 0, t);
@@ -57,11 +57,7 @@ pub const ProceduralAtlas = struct {
             paintImpactFrame(pixels, @intCast(cell % ATLAS_COLS), @intCast(cell / ATLAS_COLS), t);
         }
 
-        // Row 3 (cells 12..15): Animated Tron reticle / Identity Disc UI emblem
-        for (0..4) |f| {
-            const phase = @as(f32, @floatFromInt(f)) * (std.math.pi * 0.5);
-            paintUiBadgeFrame(pixels, @intCast(f), 3, phase);
-        }
+        paintUiBadge(pixels, 0, 3);
 
         return .{ .pixels = pixels };
     }
@@ -177,54 +173,22 @@ fn paintImpactFrame(pixels: []u8, col: u32, row: u32, t: f32) void {
     }
 }
 
-fn paintUiBadgeFrame(pixels: []u8, col: u32, row: u32, phase: f32) void {
-    const ox = col * TILE_SIZE;
-    const oy = row * TILE_SIZE;
-    const cos_p = @cos(phase * 0.5);
-    const sin_p = @sin(phase * 0.5);
-
+fn paintUiBadge(pixels: []u8, col: u32, row: u32) void {
     for (0..TILE_SIZE) |py| {
         for (0..TILE_SIZE) |px| {
-            const nx = (@as(f32, @floatFromInt(px)) + 0.5) / @as(f32, @floatFromInt(TILE_SIZE)) - 0.5;
-            const ny = (@as(f32, @floatFromInt(py)) + 0.5) / @as(f32, @floatFromInt(TILE_SIZE)) - 0.5;
-            const r = @sqrt(nx * nx + ny * ny);
-            const ang = std.math.atan2(ny, nx);
-
-            const outer_ring = std.math.clamp(1.0 - @abs(r - 0.41) / 0.055, 0.0, 1.0);
-
-            const seg_wave = @cos(4.0 * (ang - phase * 0.5));
-            const inner_ring = if (seg_wave > -0.15)
-                std.math.clamp(1.0 - @abs(r - 0.27) / 0.045, 0.0, 1.0) * 0.92
-            else
-                0.0;
-
-            const rx = nx * cos_p - ny * sin_p;
-            const ry = nx * sin_p + ny * cos_p;
-            const diamond = std.math.clamp(1.0 - (@abs(rx) + @abs(ry)) / 0.14, 0.0, 1.0);
-
-            const tick = if ((@abs(nx) < 0.036 or @abs(ny) < 0.036) and r > 0.30 and r < 0.48)
-                @as(f32, 0.95)
-            else
-                0.0;
-
-            const a = std.math.clamp(@max(@max(outer_ring, inner_ring), @max(diamond, tick)), 0.0, 1.0);
-            if (a > 0.01) {
-                const hot = std.math.clamp(diamond * 1.1 + outer_ring * 0.35, 0.0, 1.0);
-                putPixel(
-                    pixels,
-                    ox + @as(u32, @intCast(px)),
-                    oy + @as(u32, @intCast(py)),
-                    f32ToU8(0.18 + 0.82 * hot),
-                    f32ToU8(0.92 + 0.08 * hot),
-                    255,
-                    f32ToU8(a),
-                );
-            }
+            const x = (@as(f32, @floatFromInt(px)) + 0.5) / TILE_SIZE - 0.5;
+            const y = (@as(f32, @floatFromInt(py)) + 0.5) / TILE_SIZE - 0.5;
+            const r = @sqrt(x * x + y * y);
+            const f = @mod(0.45 - std.math.atan2(y, x), std.math.pi) * 0.5;
+            const rim = 1 - @abs(r - 0.27) / 0.056;
+            const arc = (1 - @abs(r - (0.35 + 0.1 * f)) / 0.047) * std.math.clamp(5 * @min(f, 1 - f), 0, 1);
+            const alpha = @max(0, rim, arc);
+            putPixel(pixels, col * TILE_SIZE + @as(u32, @intCast(px)), row * TILE_SIZE + @as(u32, @intCast(py)), 255, 255, 255, f32ToU8(alpha));
         }
     }
 }
 
-test "ProceduralAtlas builds valid 128x128 RGBA8 texture buffer with non-empty Tron sprite frames" {
+test "ProceduralAtlas builds valid 128x128 RGBA8 texture buffer with non-empty sprite frames" {
     const testing = std.testing;
     var atlas = try ProceduralAtlas.init(testing.allocator);
     defer atlas.deinit(testing.allocator);

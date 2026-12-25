@@ -1,5 +1,5 @@
 //! Gravity Sniper's `zrend` rendering integration: `GameRenderSchema`, `FrameCtx`,
-//! and `GamePipeline(Backend)` composing `WorldPass`, `VfxPass`, GPU Tron bloom passes
+//! and `GamePipeline(Backend)` composing `WorldPass`, `VfxPass`, GPU bloom passes
 //! (`BloomExtractPass`, `BloomBlurHPass`, `BloomBlurVPass`), `PresentPass`, and `ClayUiPass`.
 const std = @import("std");
 const clay = @import("clay");
@@ -35,8 +35,8 @@ pub const FrameCtx = struct {
     clay_commands: []const clay.RenderCommand,
     fonts: *const ui_fonts.FontSet,
     vfx: *const VfxState,
-    /// Visual style / color palette preset (defaults to Tron: Legacy "The Grid").
-    style: *const RenderStyle = &style.tron,
+    /// Visual style / color palette preset (defaults to Tidal Arcs).
+    style: *const RenderStyle = &style.tidal_arcs,
     /// Optional Level Editor camera transform, gizmo primitives, and live pinned trajectory.
     editor_overlay: ?*const EditorRenderOverlay = null,
 };
@@ -91,7 +91,7 @@ pub const GameRenderSchema = zrend.Schema(.{
     .shaders = .{
         .starfield = .{ .Uniforms = background.StarfieldUniforms },
         .gravity_lens = .{ .Uniforms = background.GravityLensUniforms },
-        .black_hole = .{ .Uniforms = world_pass.BlackHoleUniforms },
+        .black_hole = .{ .Uniforms = world_pass.WellUniforms },
         .bloom_extract = .{ .Uniforms = BloomExtractUniforms },
         .bloom_blur = .{ .Uniforms = BloomBlurUniforms },
         .present = .{ .Uniforms = PresentUniforms },
@@ -182,9 +182,7 @@ pub fn resizeSceneTargets(pipeline: anytype, backend: anytype, width: u32, heigh
     try pipeline.resizeTarget(backend, .bloom_b, bw, bh);
 }
 
-/// Pass 3: Optical gravitational lensing pass reading `.scene_raw` (parallax starfield,
-/// warped grid, obstacles, active projectile + trail, and additive VFX) and refracting light
-/// around every active Black Hole and White Hole into `.scene`.
+/// Refract only the sky and grid. Gameplay and contact effects follow this pass.
 pub fn GravityLensPass(comptime FrameCtxType: type, comptime SchemaType: type) type {
     return struct {
         pub fn run(
@@ -295,7 +293,7 @@ pub fn PresentPass(comptime FrameCtxType: type, comptime SchemaType: type) type 
             ctx: *const FrameCtxType,
             scene_in: zrend.ReadTarget(.scene),
             bloom_in: zrend.ReadTarget(.bloom_a),
-            _: zrend.WriteTarget(.swapchain, .{ .load = .clear, .clear_color = style.tron.clear_color }),
+            _: zrend.WriteTarget(.swapchain, .{ .load = .clear, .clear_color = style.tidal_arcs.clear_color }),
             present_shader: zrend.UseShader(SchemaType, .present),
             batch: *zrend.OrderedBatch,
         ) !void {
@@ -341,10 +339,10 @@ pub fn GamePipeline(comptime Backend: type) type {
         Backend,
         FrameCtx,
         .{
+            world_pass.BackdropPass(FrameCtx, GameRenderSchema),
+            GravityLensPass(FrameCtx, GameRenderSchema),
             world_pass.WorldPass(FrameCtx, GameRenderSchema),
             vfx.VfxPass(FrameCtx),
-            GravityLensPass(FrameCtx, GameRenderSchema),
-            world_pass.WellOverlayPass(FrameCtx, GameRenderSchema),
             BloomExtractPass(FrameCtx, GameRenderSchema),
             BloomBlurPass(GameRenderSchema, .bloom_a, .bloom_b, .horizontal),
             BloomBlurPass(GameRenderSchema, .bloom_b, .bloom_a, .vertical),
@@ -395,7 +393,7 @@ pub const RenderSubmission = struct {
     clay_commands: []const clay.RenderCommand,
     fonts: *const ui_fonts.FontSet,
     vfx: *const VfxState,
-    style: *const RenderStyle = &style.tron,
+    style: *const RenderStyle = &style.tidal_arcs,
     editor_overlay: ?*const EditorRenderOverlay = null,
 };
 
@@ -468,7 +466,6 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     var vfx_state = VfxState.init();
     const kb = ui_shell.ActionKeyNames.defaults();
 
-    // Fixed shader uploads: starfield (7) + gravity_lens (16) + bloom_extract (4) + blur_h (1) + blur_v (1) + present (5) = 34.
     const fixed_uniform_uploads: u32 = @intCast(
         zrend.backend.uniformFieldCount(background.StarfieldUniforms) +
             zrend.backend.uniformFieldCount(background.GravityLensUniforms) +
@@ -494,18 +491,12 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
         .fonts = &font_set,
         .vfx = &vfx_state,
     };
-    const title_bh_wells: u32 = blk: {
-        var c: u32 = 0;
-        for (game.renderSnapshot().wellSlice()) |w| {
-            if (!w.isWhiteHole()) c += 1;
-        }
-        break :blk c;
-    };
+    const title_wells: u32 = @intCast(game.renderSnapshot().well_count);
     try pipe.renderFrame(&nb, 1280, 800, &title_ctx);
     try testing.expectEqual(PIPELINE_PASS_COUNT, nb.stats.pass_count);
     try testing.expect(nb.stats.triangle_count > 4000);
-    const bh_uniform_count: u32 = @intCast(zrend.backend.uniformFieldCount(world_pass.BlackHoleUniforms));
-    try testing.expectEqual(@as(u32, bh_uniform_count * title_bh_wells + fixed_uniform_uploads), nb.stats.uniform_uploads);
+    const well_uniform_count: u32 = @intCast(zrend.backend.uniformFieldCount(world_pass.WellUniforms));
+    try testing.expectEqual(@as(u32, well_uniform_count * title_wells + fixed_uniform_uploads), nb.stats.uniform_uploads);
     try testing.expect(nb.stats.batch_count > 0 and nb.stats.batch_count < 64);
     try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);
     try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
@@ -557,7 +548,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
         if (game.runState().phase == .hole_clear) break;
     }
     try testing.expectEqual(types.RunPhase.hole_clear, game.runState().phase);
-    try testing.expect(vfx_state.activeEffectCount() > 10);
+    try testing.expect(vfx_state.activeEffectCount() > 0 and vfx_state.activeEffectCount() <= 6);
 
     ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
         .snapshot = game.renderSnapshot(),
@@ -658,9 +649,8 @@ test "GamePipeline renders across varied swapchain sizes, decoupled .scene + blo
             @intFromFloat(@max(1.0, @round(slot.height))),
         );
         // Verify custom StarfieldStyle, GravityLensStyle, and PostStyle overrides flow cleanly.
-        var custom_style = style.tron;
+        var custom_style = style.tidal_arcs;
         custom_style.starfield.star_brightness = 0.5;
-        custom_style.starfield.nebula_strength = 0.0;
         custom_style.lens.strength = if (c.render_scale == .p50) 0.0 else 1.4;
         custom_style.lens.chromatic_strength = 0.16;
         custom_style.post.bloom_strength = 0.45;

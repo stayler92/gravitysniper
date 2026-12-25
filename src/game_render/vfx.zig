@@ -1,8 +1,4 @@
-//! Renderer-owned Tron digital derezzing VFX (`VfxState`, `VfxPass`).
-//!
-//! Consumes `seq`-stamped `RenderSnapshot` events idempotently via `last_seen_seq` and steps
-//! sprite-sheet `ClipPlayer`s, tumbling diamond/square derezzing shards, directional light-arc
-//! sparks, dual-ring vector shockwaves, and screen shake using real display `frame_dt`.
+//! Brief contact effects driven by sequence-stamped snapshot events.
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
@@ -122,9 +118,9 @@ pub const VfxState = struct {
     }
 
     /// Consumes unseen `RenderSnapshot` events (`ev.seq > last_seen_seq`) using the default
-    /// `style.tron` palette and advances all cosmetic effects by real display `frame_dt`.
+    /// `style.tidal_arcs` palette and advances all cosmetic effects by real display `frame_dt`.
     pub fn update(self: *VfxState, snap: *const RenderSnapshot, frame_dt: f32) void {
-        self.updateStyled(snap, frame_dt, &style_mod.tron);
+        self.updateStyled(snap, frame_dt, &style_mod.tidal_arcs);
     }
 
     /// Consumes unseen `RenderSnapshot` events using `st` and advances all cosmetic effects.
@@ -135,7 +131,7 @@ pub const VfxState = struct {
         for (snap.eventSlice()) |ev| {
             if (ev.seq <= self.last_seen_seq) continue;
             self.last_seen_seq = ev.seq;
-            self.handleEvent(ev.payload, st);
+            self.handleEvent(ev.payload, snap, st);
         }
 
         // Advance active sprite-sheet animations
@@ -176,88 +172,60 @@ pub const VfxState = struct {
         }
     }
 
-    fn handleEvent(self: *VfxState, payload: gravity_sniper.snapshot.RenderEventPayload, st: *const RenderStyle) void {
+    fn handleEvent(self: *VfxState, payload: gravity_sniper.snapshot.RenderEventPayload, snap: *const RenderSnapshot, st: *const RenderStyle) void {
         switch (payload) {
             .stage_loaded => {
                 self.clearTransient();
             },
             .shot_fired => |sf| {
                 const pos: WorldPos = .{ .x = sf.pos.x, .y = sf.pos.y };
-                self.spawnSprite(pos, 38.0 + sf.power * 20.0, sf.aim_angle, st.vfx_muzzle, muzzle_flash_clip);
-                self.spawnRing(pos, 4.0, 26.0 + sf.power * 10.0, 2.0, 0.22, 8, sf.aim_angle, st.vfx_muzzle_sparks);
-                self.spawnBurstParticles(pos, 6, 120.0 + sf.power * 90.0, sf.aim_angle, 0.55, .spark_arc, st.vfx_muzzle, 0.24);
-                self.spawnBurstParticles(pos, 4, 95.0 + sf.power * 60.0, sf.aim_angle, 0.72, .diamond, st.vfx_muzzle_sparks, 0.28);
-                self.shake_trauma = @min(1.0, self.shake_trauma + 0.28);
+                self.spawnSprite(pos, 20 + sf.power * 10, sf.aim_angle, st.kinetic_primary, muzzle_flash_clip);
             },
             .reflected => |rf| {
                 const pos: WorldPos = .{ .x = rf.pos.x, .y = rf.pos.y };
-                const n_ang = std.math.atan2(rf.normal.y, rf.normal.x);
-                self.spawnRing(pos, 4.0, 36.0, 2.4, 0.28, 8, n_ang, st.vfx_reflect_ring);
-                self.spawnRing(pos, 2.0, 22.0, 1.5, 0.20, 4, n_ang + 0.4, st.vfx_reflect_sparks);
-                self.spawnBurstParticles(pos, 8, 175.0, n_ang, 1.35, .spark_arc, st.vfx_reflect_sparks, 0.28);
-                self.spawnBurstParticles(pos, 4, 110.0, n_ang, 1.50, .diamond, st.vfx_reflect_ring, 0.30);
-                self.shake_trauma = @min(1.0, self.shake_trauma + 0.14);
+                const normal = std.math.atan2(rf.normal.y, rf.normal.x);
+                self.spawnBurstParticles(pos, 3, 120, normal, 1.8, .spark_arc, st.reflector_cap, 0.18);
             },
             .warped => |wp| {
-                const p_from: WorldPos = .{ .x = wp.from_pos.x, .y = wp.from_pos.y };
-                const p_to: WorldPos = .{ .x = wp.to_pos.x, .y = wp.to_pos.y };
-                const pair_col = st.wormholeColor(wp.pair_id);
-                // Imploding entry ring + dual expanding exit derez rings
-                self.spawnRing(p_from, 28.0, 3.0, 2.6, 0.30, 8, 0.0, pair_col);
-                self.spawnRing(p_to, 5.0, 46.0, 2.8, 0.36, 8, 0.39, pair_col);
-                self.spawnRing(p_to, 3.0, 30.0, 1.8, 0.26, 24, 0.0, st.vfx_warp_exit);
-                self.spawnBurstParticles(p_to, 8, 150.0, 0.0, std.math.pi * 2.0, .diamond, pair_col, 0.34);
-                self.spawnBurstParticles(p_to, 6, 130.0, 0.25, std.math.pi * 2.0, .spark_arc, st.vfx_warp_exit, 0.28);
-                self.shake_trauma = @min(1.0, self.shake_trauma + 0.18);
+                const entry: WorldPos = .{ .x = wp.from_pos.x, .y = wp.from_pos.y };
+                const exit: WorldPos = .{ .x = wp.to_pos.x, .y = wp.to_pos.y };
+                self.spawnRing(entry, 16, 2, 1.6, 0.2, 32, 0, st.gate);
+                self.spawnRing(exit, 2, 20, 1.6, 0.24, 32, 0, st.gate);
             },
             .impact => |imp| {
                 const pos: WorldPos = .{ .x = imp.pos.x, .y = imp.pos.y };
+                const tau = std.math.pi * 2.0;
                 switch (imp.outcome) {
                     .hit_target => {
-                        self.spawnSprite(pos, 102.0, 0.0, st.vfx_goal_primary, impact_burst_clip);
-                        self.spawnRing(pos, 10.0, 96.0, 4.0, 0.56, 32, 0.0, st.vfx_goal_primary);
-                        self.spawnRing(pos, 6.0, 62.0, 2.6, 0.38, 8, 0.39, st.vfx_goal_secondary);
-                        self.spawnBurstParticles(pos, 14, 210.0, 0.0, std.math.pi * 2.0, .diamond, st.vfx_goal_primary, 0.65);
-                        self.spawnBurstParticles(pos, 10, 185.0, 0.2, std.math.pi * 2.0, .spark_arc, st.vfx_goal_secondary, 0.50);
-                        self.shake_trauma = @min(1.0, self.shake_trauma + 0.55);
-                    },
-                    .block_destroyed => {
-                        self.spawnSprite(pos, 86.0, 0.0, st.vfx_shatter_primary, impact_burst_clip);
-                        self.spawnRing(pos, 8.0, 78.0, 3.4, 0.48, 8, 0.0, st.vfx_shatter_primary);
-                        self.spawnRing(pos, 5.0, 48.0, 2.0, 0.32, 4, 0.785, st.vfx_shatter_hot);
-                        // Digital derezzing cube/square voxels + glowing sparks!
-                        self.spawnBurstParticles(pos, 14, 175.0, 0.0, std.math.pi * 2.0, .square_shard, st.vfx_shatter_primary, 0.58);
-                        self.spawnBurstParticles(pos, 8, 195.0, 0.35, std.math.pi * 2.0, .spark_arc, st.vfx_shatter_hot, 0.42);
-                        self.shake_trauma = @min(1.0, self.shake_trauma + 0.42);
-                    },
-                    .hit_block => {
-                        self.spawnSprite(pos, 54.0, 0.0, st.vfx_hit_block, impact_burst_clip);
-                        self.spawnRing(pos, 5.0, 40.0, 2.2, 0.30, 8, 0.0, st.vfx_hit_block);
-                        self.spawnBurstParticles(pos, 6, 130.0, 0.0, std.math.pi * 2.0, .square_shard, st.vfx_hit_block, 0.34);
-                        self.spawnBurstParticles(pos, 5, 145.0, 0.3, std.math.pi * 2.0, .spark_arc, st.vfx_shatter_hot, 0.28);
-                        self.shake_trauma = @min(1.0, self.shake_trauma + 0.20);
-                    },
-                    .hit_well => {
-                        self.spawnSprite(pos, 76.0, 0.0, st.vfx_hit_well_ring, impact_burst_clip);
-                        self.spawnRing(pos, 8.0, 58.0, 3.2, 0.42, 8, 0.0, st.vfx_hit_well_ring);
-                        self.spawnRing(pos, 5.0, 36.0, 2.0, 0.30, 4, 0.785, st.vfx_hit_well_sparks);
-                        self.spawnBurstParticles(pos, 10, 155.0, 0.0, std.math.pi * 2.0, .diamond, st.vfx_hit_well_ring, 0.45);
-                        self.spawnBurstParticles(pos, 6, 170.0, 0.25, std.math.pi * 2.0, .spark_arc, st.vfx_hit_well_sparks, 0.36);
-                        self.shake_trauma = @min(1.0, self.shake_trauma + 0.40);
-                    },
-                    .hit_solid => {
-                        self.spawnSprite(pos, 56.0, 0.0, st.vfx_hit_solid, impact_burst_clip);
-                        self.spawnRing(pos, 5.0, 42.0, 2.4, 0.32, 8, 0.0, st.vfx_hit_solid);
-                        self.spawnBurstParticles(pos, 8, 150.0, 0.0, std.math.pi * 2.0, .spark_arc, st.vfx_hit_solid, 0.34);
-                        self.spawnBurstParticles(pos, 4, 110.0, 0.4, std.math.pi * 2.0, .square_shard, st.vfx_reflect_sparks, 0.36);
+                        self.spawnRing(pos, 6, 46, 2, 0.36, 40, 0, st.goal_primary);
+                        self.spawnBurstParticles(pos, 5, 115, 0, tau, .diamond, st.goal_primary, 0.35);
                         self.shake_trauma = @min(1.0, self.shake_trauma + 0.24);
                     },
-                    else => {
-                        self.spawnSprite(pos, 48.0, 0.0, st.vfx_fallback, impact_burst_clip);
-                        self.spawnRing(pos, 4.0, 34.0, 2.0, 0.30, 8, 0.0, st.vfx_fallback);
-                        self.spawnBurstParticles(pos, 8, 100.0, 0.0, std.math.pi * 2.0, .diamond, st.vfx_fallback, 0.32);
-                        self.shake_trauma = @min(1.0, self.shake_trauma + 0.16);
+                    .block_destroyed => {
+                        self.spawnSprite(pos, 32, 0, st.block_pip, impact_burst_clip);
+                        self.spawnBurstParticles(pos, 5, 100, 0, tau, .square_shard, st.block_breakable_border, 0.28);
+                        self.shake_trauma = @min(1.0, self.shake_trauma + 0.21);
                     },
+                    .hit_block, .hit_solid => {
+                        const col = if (imp.outcome == .hit_solid) st.block_solid_border else st.block_pip;
+                        self.spawnRing(pos, 3, 18, 1.6, 0.2, 24, 0, col);
+                        self.shake_trauma = @min(1.0, self.shake_trauma + 0.10);
+                    },
+                    .hit_well => {
+                        // Impact events carry a point. Use the closest rim for its polarity.
+                        var color = st.pull;
+                        var nearest = std.math.inf(f32);
+                        for (snap.wellSlice()) |well| {
+                            const distance = @abs(well.pos.dist(imp.pos) - well.core_radius);
+                            if (distance < nearest) {
+                                nearest = distance;
+                                color = if (well.isWhiteHole()) st.push else st.pull;
+                            }
+                        }
+                        self.spawnRing(pos, 16, 2, 1.8, 0.22, 28, 0, color);
+                        self.shake_trauma = @min(1.0, self.shake_trauma + 0.17);
+                    },
+                    else => self.spawnRing(pos, 3, 14, 1.4, 0.18, 20, 0, st.kinetic_primary),
                 }
             },
         }
@@ -353,7 +321,7 @@ pub const VfxState = struct {
         }
     }
 
-    /// Emits all live cosmetic Tron derezzing VFX (vector shockwaves, geometric shards/sparks,
+    /// Emits all live cosmetic VFX (vector shockwaves, geometric shards/sparks,
     /// animated sprite-sheet clips) into `batch` with additive blending.
     pub fn draw(
         self: *const VfxState,
@@ -433,13 +401,12 @@ pub const VfxState = struct {
 };
 
 /// Comptime-typed VFX render pass parameterized by the application's `FrameCtx`.
-/// Composites additive cosmetic VFX into the pre-lens `.scene_raw` target over `WorldPass`
-/// so sparks, flashes, and shockwaves refract naturally through nearby gravity lenses.
+/// Keep contact feedback at the unwarped collision point.
 pub fn VfxPass(comptime FrameCtx: type) type {
     return struct {
         pub fn run(
             ctx: *const FrameCtx,
-            out: zrend.WriteTarget(.scene_raw, .{ .load = .load }),
+            out: zrend.WriteTarget(.scene, .{ .load = .load }),
             atlas: zrend.UseAtlas(.vfx),
             batch: *SortedBatch,
         ) !void {
@@ -496,7 +463,7 @@ test "VfxState consumes RenderEvents idempotently and advances impact VFX across
 
     try testing.expectEqual(types.RunPhase.hole_clear, game.runState().phase);
     const active_at_clear = vfx.activeEffectCount();
-    try testing.expect(active_at_clear > 10);
+    try testing.expect(active_at_clear == 6);
     const shake_at_clear = vfx.shake_trauma;
     try testing.expect(shake_at_clear > 0.1);
 
@@ -526,7 +493,7 @@ test "VfxState emits non-terminal feedback for reflected and warped events" {
 
     var vfx = VfxState.init();
     vfx.update(&snap, 0.016);
-    try testing.expect(vfx.activeEffectCount() >= 20);
+    try testing.expect(vfx.activeEffectCount() == 5);
 }
 
 test "VfxState emits distinct feedback for hit_block versus block_destroyed" {
@@ -555,7 +522,7 @@ test "VfxState emits distinct feedback for hit_block versus block_destroyed" {
     try testing.expect(vfx_shatter.shake_trauma > vfx_hit.shake_trauma);
 }
 
-test "VfxState emits distinct steel sparks for hit_solid versus CLU orange-red hit_well" {
+test "VfxState emits distinct rings for hit_solid versus hit_well" {
     var snap_solid: RenderSnapshot = .{};
     snap_solid.events[0] = .{
         .seq = 1,

@@ -1,12 +1,4 @@
-//! Playfield render pass translating a read-only `RenderSnapshot` into `zrend.SortedBatch`
-//! with a cohesive Tron: Legacy ("The Grid") neon-on-obsidian visual language.
-//!
-//! Renders the warped spacetime grid (major/minor lines + intersection nodes, CLU orange-red
-//! black hole funnels + crystalline ice-cyan/white white hole domes), double-line neon arena
-//! perimeter with corner brackets, electric cyan tee rail & turret, holographic ghost trace,
-//! vector chevron speed zones, cybernetic wormhole pairs, procedural digital singularity black
-//! holes, light-barrier mirror reflectors, translucent dark-glass monolith blocks, concentric
-//! emerald lock-on goals, solar gold aim ray, and multi-layered light-ribbon projectile trail.
+//! Tidal Arcs playfield. Lens only the backdrop so all gameplay geometry stays in world space.
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const zrend = @import("zrend");
@@ -27,21 +19,19 @@ pub const ViewportTransform = zrend.ViewportTransform;
 pub const SortedBatch = zrend.SortedBatch;
 pub const RenderStyle = style_mod.RenderStyle;
 
-pub const clear_color = style_mod.tron.clear_color;
+pub const clear_color = style_mod.tidal_arcs.clear_color;
 
-/// Typed per-well shader uniforms for Gravity Sniper's procedural GLSL black hole wells.
-pub const BlackHoleUniforms = struct {
-    u_time: f32,
-    u_strength: f32,
-    u_seed: f32,
-    u_moving: f32,
-    /// 3D overhead-camera parallax shift of the deep singularity floor in `core_radius` units.
-    u_tilt: [2]f32,
+/// Keep the existing black_hole shader asset ID for live reload of both polarities.
+pub const WellUniforms = struct {
+    u_progress: f32,
+    u_push: f32,
+    u_extent: f32 = 2.45,
+
+    fn at(time: f32, push: bool) WellUniforms {
+        const phase = @mod(time / 4.2 + 0.47, 1.0);
+        return .{ .u_progress = if (push) 1.0 - phase else phase, .u_push = if (push) 1 else 0 };
+    }
 };
-
-/// Half-extent of each black hole's shader quad in `core_radius` units.
-/// Must match `QUAD_RADIUS_MULT` in `assets/shaders/black_hole.fs`.
-pub const BLACK_HOLE_QUAD_RADIUS_MULT: f32 = 3.8;
 
 /// Explicit back-to-front draw layers for `WorldPass`.
 pub const Layer = struct {
@@ -49,7 +39,6 @@ pub const Layer = struct {
     pub const warped_grid: u16 = 10;
     pub const warped_grid_major: u16 = 12;
     pub const speed_zones: u16 = 15;
-    pub const sniper_rail: u16 = 20;
     pub const ghost_trails: u16 = 30;
     pub const wormholes: u16 = 35;
     pub const gravity_wells: u16 = 40;
@@ -86,21 +75,19 @@ pub fn resolvePlayfieldViewport(
     return fitPlayfield(slot, shake_offset);
 }
 
-/// Cohesive per-frame rendering options shared by `drawSceneRaw` and `drawWellOverlay`.
+/// Cohesive per-frame rendering options shared by `drawBackdrop` and `drawWorld`.
 pub const DrawWorldOpts = struct {
     slot: Rect,
     shake_offset: [2]f32 = .{ 0.0, 0.0 },
     display_time: f32 = 0.0,
-    style: *const RenderStyle = &style_mod.tron,
+    style: *const RenderStyle = &style_mod.tidal_arcs,
     editor_overlay: ?*const editor_overlay.EditorRenderOverlay = null,
     /// Ratio of `.scene` pixels to physical playfield pixels (`render_scale`) for screen-space editor gizmos.
     editor_pixel_scale: f32 = 1.0,
 };
 
-/// Emits all pre-lensing playfield visuals (parallax starfield backdrop, warped grid,
-/// obstacles, aim ray, sniper, and active projectile + trail) into `batch` so
-/// `GravityLensPass` can optically bend both the background stars and grazing bullets.
-pub fn drawSceneRaw(
+/// Only the sky and warped grid are refracted.
+pub fn drawBackdrop(
     snap: *const RenderSnapshot,
     starfield_shader: anytype,
     opts: DrawWorldOpts,
@@ -128,24 +115,12 @@ pub fn drawSceneRaw(
     try starfield_shader.unbind(batch);
 
     try drawWarpedGrid(vp, snap, st, batch);
-    try drawSpeedZones(vp, snap, opts.display_time, st, batch);
-    try drawTeeBoundary(vp, snap, st, batch);
-    try drawGhostTrails(vp, snap, st, batch);
-    try drawWormholes(vp, snap, opts.display_time, st, batch);
-    try drawBlocks(vp, snap, st, batch);
-    try drawReflectors(vp, snap, st, batch);
-    try drawTargets(vp, snap, opts.display_time, st, batch);
-    try drawAimRay(vp, snap, st, batch);
-    try drawSniper(vp, snap, st, batch);
-    try drawActiveProjectile(vp, snap, st, batch);
 }
 
-/// Emits post-lensing sharp playfield overlays: Black Hole singularities & White Hole domes
-/// at their exact physical collision radii, the crisp unwarped neon arena perimeter frame,
-/// and optional Level Editor gizmos/overlays.
-pub fn drawWellOverlay(
+/// Draw collision shapes, flight cues and editor handles in the same coordinate system.
+pub fn drawWorld(
     snap: *const RenderSnapshot,
-    black_hole_shader: anytype,
+    well_shader: anytype,
     opts: DrawWorldOpts,
     batch: *SortedBatch,
 ) !void {
@@ -158,89 +133,21 @@ pub fn drawWellOverlay(
     defer batch.setScissor(null);
 
     const arena_rect = vp.drawRect();
-    try drawGravityWells(vp, snap, opts.display_time, black_hole_shader, st, batch);
-    try drawArenaPerimeter(vp, arena_rect, st, batch);
+    try drawSpeedZones(vp, snap, st, batch);
+    try drawGhostTrails(vp, snap, st, batch);
+    try drawWormholes(vp, snap, st, batch);
+    try drawGravityWells(vp, snap, opts.display_time, well_shader, st, batch);
+    try drawBlocks(vp, snap, st, batch);
+    try drawReflectors(vp, snap, st, batch);
+    try drawTargets(vp, snap, st, batch);
+    try drawAimRay(vp, snap, st, batch);
+    try drawSniper(vp, snap, st, batch);
+    try drawActiveProjectile(vp, snap, st, batch);
+    try batch.drawRectOutline(Layer.arena_border, arena_rect, @max(1.0, vp.scale), st.border);
 
     if (opts.editor_overlay) |ov| {
         try editor_overlay.drawEditorOverlay(vp, ov, opts.editor_pixel_scale, batch);
     }
-}
-
-fn drawCornerBrackets(
-    batch: *SortedBatch,
-    layer: u16,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    arm_len: f32,
-    thick: f32,
-    col: Color,
-) !void {
-    try batch.drawLine(layer, .{ .x = x0, .y = y0 }, .{ .x = x0 + arm_len, .y = y0 }, thick, col);
-    try batch.drawLine(layer, .{ .x = x0, .y = y0 }, .{ .x = x0, .y = y0 + arm_len }, thick, col);
-    try batch.drawLine(layer, .{ .x = x1 - arm_len, .y = y0 }, .{ .x = x1, .y = y0 }, thick, col);
-    try batch.drawLine(layer, .{ .x = x1, .y = y0 }, .{ .x = x1, .y = y0 + arm_len }, thick, col);
-    try batch.drawLine(layer, .{ .x = x0, .y = y1 }, .{ .x = x0 + arm_len, .y = y1 }, thick, col);
-    try batch.drawLine(layer, .{ .x = x0, .y = y1 - arm_len }, .{ .x = x0, .y = y1 }, thick, col);
-    try batch.drawLine(layer, .{ .x = x1 - arm_len, .y = y1 }, .{ .x = x1, .y = y1 }, thick, col);
-    try batch.drawLine(layer, .{ .x = x1, .y = y1 - arm_len }, .{ .x = x1, .y = y1 }, thick, col);
-}
-
-fn drawCardinalTicks(
-    batch: *SortedBatch,
-    layer: u16,
-    c: ScreenPos,
-    r_in: f32,
-    r_out: f32,
-    thick: f32,
-    col: Color,
-) !void {
-    try batch.drawLine(layer, .{ .x = c.x - r_out, .y = c.y }, .{ .x = c.x - r_in, .y = c.y }, thick, col);
-    try batch.drawLine(layer, .{ .x = c.x + r_in, .y = c.y }, .{ .x = c.x + r_out, .y = c.y }, thick, col);
-    try batch.drawLine(layer, .{ .x = c.x, .y = c.y - r_out }, .{ .x = c.x, .y = c.y - r_in }, thick, col);
-    try batch.drawLine(layer, .{ .x = c.x, .y = c.y + r_in }, .{ .x = c.x, .y = c.y + r_out }, thick, col);
-}
-
-fn drawArenaPerimeter(vp: ViewportTransform, arena_rect: Rect, st: *const RenderStyle, batch: *SortedBatch) !void {
-    const outer_w = @max(@as(f32, 1.5), vp.scaleLen(2.0));
-    const glow_w = @max(@as(f32, 4.0), vp.scaleLen(5.0));
-    const inset = vp.scaleLen(5.5);
-    const inner_w = @max(@as(f32, 1.0), vp.scaleLen(1.0));
-
-    // Soft outer glow + primary crisp electric cyan frame + inner circuit hairline.
-    try batch.drawRectOutline(Layer.arena_border, arena_rect, glow_w, st.border_glow);
-    try batch.drawRectOutline(Layer.arena_border, arena_rect, outer_w, st.border_outer);
-
-    if (arena_rect.width > inset * 4.0 and arena_rect.height > inset * 4.0) {
-        const inner_rect: Rect = .{
-            .x = arena_rect.x + inset,
-            .y = arena_rect.y + inset,
-            .width = arena_rect.width - inset * 2.0,
-            .height = arena_rect.height - inset * 2.0,
-        };
-        try batch.drawRectOutline(Layer.arena_border, inner_rect, inner_w, st.border_inner);
-    }
-
-    // Razor-sharp L-shaped corner bracket ticks (white-hot cyan, inset flush inside arena_rect).
-    const tick_len = vp.scaleLen(20.0);
-    const tick_w = @max(@as(f32, 2.0), vp.scaleLen(2.6));
-    const half_tw = tick_w * 0.5;
-    const x0 = arena_rect.x + half_tw;
-    const y0 = arena_rect.y + half_tw;
-    const x1 = arena_rect.right() - half_tw;
-    const y1 = arena_rect.bottom() - half_tw;
-
-    try drawCornerBrackets(batch, Layer.arena_border, x0, y0, x1, y1, tick_len, tick_w, st.border_bracket);
-
-    // Subtle midpoint calibration ticks on each edge.
-    const mid_x = (x0 + x1) * 0.5;
-    const mid_y = (y0 + y1) * 0.5;
-    const notch = vp.scaleLen(7.0);
-    try batch.drawLine(Layer.arena_border, .{ .x = mid_x, .y = y0 }, .{ .x = mid_x, .y = y0 + notch }, inner_w * 1.4, st.border_outer);
-    try batch.drawLine(Layer.arena_border, .{ .x = mid_x, .y = y1 - notch }, .{ .x = mid_x, .y = y1 }, inner_w * 1.4, st.border_outer);
-    try batch.drawLine(Layer.arena_border, .{ .x = x0, .y = mid_y }, .{ .x = x0 + notch, .y = mid_y }, inner_w * 1.4, st.border_outer);
-    try batch.drawLine(Layer.arena_border, .{ .x = x1 - notch, .y = mid_y }, .{ .x = x1, .y = mid_y }, inner_w * 1.4, st.border_outer);
 }
 
 fn drawWarpedGrid(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
@@ -252,13 +159,11 @@ fn drawWarpedGrid(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const
     const samples_y: usize = @intFromFloat(types.WORLD_HEIGHT / grid.GRID_SAMPLE_STEP);
     const stride = @max(gs.major_stride, 1);
 
-    const minor_w = @max(@as(f32, 0.9), vp.scaleLen(gs.minor_line_width));
-    const major_w = @max(@as(f32, 1.35), vp.scaleLen(gs.major_line_width));
+    const line_w = @max(1.0, vp.scaleLen(gs.line_width));
 
     for (1..cols) |ci| {
         const is_major = (ci % stride == 0);
         const layer = if (is_major) Layer.warped_grid_major else Layer.warped_grid;
-        const line_w = if (is_major) major_w else minor_w;
         const gx = @as(f32, @floatFromInt(ci)) * grid.GRID_LINE_STEP;
         var prev = grid.projectGridVertex(.{ .x = gx, .y = 0.0 }, wells, snap.gravity);
         var prev_screen = vp.toScreen(prev.pos);
@@ -277,7 +182,6 @@ fn drawWarpedGrid(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const
     for (1..rows) |ri| {
         const is_major = (ri % stride == 0);
         const layer = if (is_major) Layer.warped_grid_major else Layer.warped_grid;
-        const line_w = if (is_major) major_w else minor_w;
         const gy = @as(f32, @floatFromInt(ri)) * grid.GRID_LINE_STEP;
         var prev = grid.projectGridVertex(.{ .x = 0.0, .y = gy }, wells, snap.gravity);
         var prev_screen = vp.toScreen(prev.pos);
@@ -292,687 +196,255 @@ fn drawWarpedGrid(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const
             prev_screen = curr_screen;
         }
     }
-
-    // Luminous micro-nodes at major grid sector intersections.
-    const node_r = @max(@as(f32, 1.8), vp.scaleLen(gs.node_size));
-    var ci: usize = stride;
-    while (ci < cols) : (ci += stride) {
-        const gx = @as(f32, @floatFromInt(ci)) * grid.GRID_LINE_STEP;
-        var ri: usize = stride;
-        while (ri < rows) : (ri += stride) {
-            const gy = @as(f32, @floatFromInt(ri)) * grid.GRID_LINE_STEP;
-            const sample = grid.projectGridVertex(.{ .x = gx, .y = gy }, wells, snap.gravity);
-            const node_col = grid.gridNodeColor(sample.depth, gs);
-            try batch.drawCircle(Layer.warped_grid_major, vp.toScreen(sample.pos), node_r, node_col, 4);
-        }
-    }
 }
 
-fn drawChevron(
-    batch: *SortedBatch,
-    layer: u16,
-    tip: ScreenPos,
-    dir_x: f32,
-    size: f32,
-    thick: f32,
-    col: Color,
-) !void {
-    const back_x = tip.x - dir_x * size;
-    try batch.drawLine(layer, .{ .x = back_x, .y = tip.y - size * 0.85 }, tip, thick, col);
-    try batch.drawLine(layer, .{ .x = back_x, .y = tip.y + size * 0.85 }, tip, thick, col);
-}
-
-fn drawSpeedZoneChevrons(
-    batch: *SortedBatch,
-    center: ScreenPos,
-    is_accel: bool,
-    accel_shift_a: f32,
-    accel_shift_b: f32,
-    decel_gap: f32,
-    size: f32,
-    thick: f32,
-    rim_col: Color,
-    inner_col: Color,
-) !void {
-    if (is_accel) {
-        try drawChevron(batch, Layer.speed_zones, .{ .x = center.x - accel_shift_a, .y = center.y }, 1.0, size, thick, rim_col);
-        try drawChevron(batch, Layer.speed_zones, .{ .x = center.x + accel_shift_b, .y = center.y }, 1.0, size, thick, inner_col);
-    } else {
-        try drawChevron(batch, Layer.speed_zones, .{ .x = center.x - decel_gap, .y = center.y }, 1.0, size * 0.85, thick, rim_col);
-        try drawChevron(batch, Layer.speed_zones, .{ .x = center.x + decel_gap, .y = center.y }, -1.0, size * 0.85, thick, rim_col);
-    }
-}
-
-fn drawSpeedZones(
-    vp: ViewportTransform,
-    snap: *const RenderSnapshot,
-    display_time: f32,
-    st: *const RenderStyle,
-    batch: *SortedBatch,
-) !void {
-    const zones = snap.speedZoneSlice();
-    if (zones.len == 0) return;
-
-    const pulse = 0.5 + 0.5 * @sin(display_time * 3.8);
-    const ring_t = @mod(display_time * 0.82, 1.0);
-    const ring_t2 = @mod(ring_t + 0.5, 1.0);
-    const rim_w = @max(@as(f32, 1.6), vp.scaleLen(2.2));
-    const inner_w = @max(@as(f32, 1.1), vp.scaleLen(1.5));
-
-    for (zones) |z| {
-        const is_accel = (z.kind == .accelerator);
-        const fill_col = if (is_accel) st.accel_fill else st.decel_fill;
-        const rim_col = if (is_accel) st.accel_rim else st.decel_rim;
-        const inner_col = if (is_accel) st.accel_inner else st.decel_inner;
-
-        switch (z.shape) {
-            .circle => |rad| {
-                const c = vp.toScreen(vecToWorld(z.pos));
-                const r = vp.scaleLen(rad);
-                try batch.drawCircle(Layer.speed_zones, c, r, fill_col, 32);
-                try batch.drawCircleOutline(Layer.speed_zones, c, r, rim_w, rim_col, 32);
-                try batch.drawCircleOutline(Layer.speed_zones, c, r * 0.91, inner_w * 0.85, rim_col.mulAlpha(0.32), 32);
-
-                // Dual animated pulse conduit rings (expanding outward for accel, contracting inward for decel).
-                for ([_]f32{ ring_t, ring_t2 }) |rt| {
-                    const frac = if (is_accel) (0.20 + rt * 0.76) else (0.96 - rt * 0.76);
-                    const fade = @sin(rt * std.math.pi);
-                    try batch.drawCircleOutline(Layer.speed_zones, c, r * frac, inner_w, inner_col.mulAlpha(fade * 0.9), 28);
-                }
-
-                // Vector chevron conduit glyphs in center.
-                const ch_sz = vp.scaleLen(9.5) * (0.94 + 0.06 * pulse);
-                const ch_thick = @max(@as(f32, 1.8), vp.scaleLen(2.2));
-                const shift = vp.scaleLen(6.5);
-                try drawSpeedZoneChevrons(batch, c, is_accel, shift * 0.2, shift * 1.1, vp.scaleLen(4.5), ch_sz, ch_thick, rim_col, inner_col);
-            },
-            .rect => |he| {
-                const tl = vp.toScreen(.{ .x = z.pos.x - he.x, .y = z.pos.y - he.y });
-                const rect: Rect = .{
-                    .x = tl.x,
-                    .y = tl.y,
-                    .width = vp.scaleLen(he.x * 2.0),
-                    .height = vp.scaleLen(he.y * 2.0),
-                };
-                try batch.drawRect(Layer.speed_zones, rect, fill_col);
-                try batch.drawRectOutline(Layer.speed_zones, rect, rim_w, rim_col);
-
-                const inset = vp.scaleLen(5.0);
-                if (rect.width > inset * 3.0 and rect.height > inset * 3.0) {
-                    try batch.drawRectOutline(Layer.speed_zones, .{
-                        .x = rect.x + inset,
-                        .y = rect.y + inset,
-                        .width = rect.width - inset * 2.0,
-                        .height = rect.height - inset * 2.0,
-                    }, inner_w * 0.8, inner_col.mulAlpha(0.55));
-                }
-
-                const c: ScreenPos = .{ .x = rect.x + rect.width * 0.5, .y = rect.y + rect.height * 0.5 };
-                const ch_sz = @min(vp.scaleLen(9.0), @min(rect.width, rect.height) * 0.25);
-                const ch_thick = @max(@as(f32, 1.6), vp.scaleLen(2.0));
-                try drawSpeedZoneChevrons(batch, c, is_accel, ch_sz * 0.2, ch_sz * 0.85, ch_sz * 0.35, ch_sz, ch_thick, rim_col, inner_col);
-            },
-        }
-    }
-}
-
-fn drawTeeBoundary(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
-    const top = vp.toScreen(.{ .x = types.SNIPER_RAIL_X, .y = types.SNIPER_MIN_Y });
-    const bot = vp.toScreen(.{ .x = types.SNIPER_RAIL_X, .y = types.SNIPER_MAX_Y });
-    const rail_w = @max(@as(f32, 1.4), vp.scaleLen(1.8));
-    try batch.drawLine(Layer.sniper_rail, top, bot, rail_w, st.rail_line);
-
-    // Subtle calibration notches along the tee rail.
-    const notch_half = vp.scaleLen(4.5);
-    var ny: f32 = types.SNIPER_MIN_Y + 60.0;
-    while (ny < types.SNIPER_MAX_Y - 10.0) : (ny += 60.0) {
-        const p = vp.toScreen(.{ .x = types.SNIPER_RAIL_X, .y = ny });
-        try batch.drawLine(
-            Layer.sniper_rail,
-            .{ .x = p.x - notch_half, .y = p.y },
-            .{ .x = p.x + notch_half, .y = p.y },
-            1.0,
-            st.rail_line.mulAlpha(0.75),
-        );
-    }
-
-    const cap_half = vp.scaleLen(10.0);
-    const cap_w = @max(@as(f32, 1.6), vp.scaleLen(2.0));
-    try batch.drawLine(Layer.sniper_rail, .{ .x = top.x - cap_half, .y = top.y }, .{ .x = top.x + cap_half, .y = top.y }, cap_w, st.rail_cap);
-    try batch.drawLine(Layer.sniper_rail, .{ .x = bot.x - cap_half, .y = bot.y }, .{ .x = bot.x + cap_half, .y = bot.y }, cap_w, st.rail_cap);
-
-    // Fixed holographic double-ring tee pad around the locked launch location.
-    if (snap.sniper.present) {
-        const tee = vp.toScreen(.{ .x = types.SNIPER_RAIL_X, .y = snap.sniper.tee_y });
-        const pad_r = vp.scaleLen(22.0);
-        try batch.drawCircleOutline(Layer.sniper_rail, tee, pad_r, @max(@as(f32, 1.5), vp.scaleLen(1.9)), st.tee_pad_outer, 28);
-        try batch.drawCircleOutline(Layer.sniper_rail, tee, pad_r * 0.78, @max(@as(f32, 1.0), vp.scaleLen(1.1)), st.tee_pad_inner, 24);
-        const tick_in = pad_r + vp.scaleLen(2.0);
-        const tick_out = pad_r + vp.scaleLen(7.0);
-        const tw = @max(@as(f32, 1.2), vp.scaleLen(1.5));
-        try drawCardinalTicks(batch, Layer.sniper_rail, tee, tick_in, tick_out, tw, st.rail_cap);
-    }
-}
-
-fn drawWormholes(
-    vp: ViewportTransform,
-    snap: *const RenderSnapshot,
-    display_time: f32,
-    st: *const RenderStyle,
-    batch: *SortedBatch,
-) !void {
-    const pairs = snap.wormholeSlice();
-    if (pairs.len == 0) return;
-
-    const tau = std.math.pi * 2.0;
-
-    for (pairs) |wh| {
-        const col = st.wormholeColor(wh.pair_id);
-        const pa = vp.toScreen(vecToWorld(wh.pos_a));
-        const pb = vp.toScreen(vecToWorld(wh.pos_b));
-        const r = vp.scaleLen(wh.radius);
-
-        // Pulsing holographic tether beam + traveling energy nodes linking paired gates.
-        try batch.drawLine(Layer.wormholes, pa, pb, @max(@as(f32, 1.0), vp.scaleLen(1.2)), col.mulAlpha(0.24));
-        const pulse_count: usize = 3;
-        for (0..pulse_count) |pi| {
-            const offset = @as(f32, @floatFromInt(pi)) / @as(f32, @floatFromInt(pulse_count));
-            const t = @mod(display_time * 0.45 + offset, 1.0);
-            const px = pa.x + (pb.x - pa.x) * t;
-            const py = pa.y + (pb.y - pa.y) * t;
-            const fade = @sin(t * std.math.pi);
-            try batch.drawCircle(Layer.wormholes, .{ .x = px, .y = py }, @max(@as(f32, 2.2), vp.scaleLen(2.8)), col.mulAlpha(0.75 * fade), 4);
-        }
-
-        const spin_cw = @mod(display_time * 2.4, tau);
-        const spin_ccw = -@mod(display_time * 1.75, tau);
-        const ring_w = @max(@as(f32, 2.0), vp.scaleLen(3.2));
-
-        for ([_]ScreenPos{ pa, pb }) |c| {
-            // Outer neon halo + obsidian portal void + sharp outer gate ring.
-            try batch.drawCircle(Layer.wormholes, c, r * 1.32, col.mulAlpha(0.18), 28);
-            try batch.drawCircle(Layer.wormholes, c, r * 0.84, st.wormhole_core, 28);
-            try batch.drawRing(Layer.wormholes, c, @max(0.0, r - ring_w), r, 0.0, tau, 32, col);
-
-            // Outer counter-rotating segmented arcs (pair hue).
-            try batch.drawRing(Layer.wormholes, c, r * 1.07, r * 1.16, spin_cw, spin_cw + 1.55, 14, col.mulAlpha(0.85));
-            try batch.drawRing(Layer.wormholes, c, r * 1.07, r * 1.16, spin_cw + std.math.pi, spin_cw + std.math.pi + 1.55, 14, col.mulAlpha(0.85));
-
-            // Inner counter-rotating white-hot holographic arcs.
-            try batch.drawRing(Layer.wormholes, c, @max(0.0, r * 0.56), r * 0.72, spin_ccw, spin_ccw + 1.75, 14, st.wormhole_hot);
-            try batch.drawRing(Layer.wormholes, c, @max(0.0, r * 0.56), r * 0.72, spin_ccw + std.math.pi, spin_ccw + std.math.pi + 1.75, 14, st.wormhole_hot.mulAlpha(0.72));
-
-            // Center singularity seed diamond.
-            try batch.drawCircle(Layer.wormholes, c, @max(@as(f32, 2.5), r * 0.16), st.wormhole_hot, 4);
-        }
-    }
-}
-
-fn wellSeed(hole_index: u32, well_index: usize) f32 {
-    var h: u64 = (@as(u64, hole_index) *% 0x9E37_79B9_7F4A_7C15) ^
-        (@as(u64, well_index) *% 0xBF58_476D_1CE4_E5B9);
-    h ^= h >> 30;
-    h *%= 0x94D0_49BB_1331_11EB;
-    h ^= h >> 31;
-    const phase_frac: f32 = @as(f32, @floatFromInt(h & 0xFFFF)) / 65536.0;
-    const spin_half: f32 = if (((well_index ^ @as(usize, @truncate(h >> 16))) & 1) == 1) 0.5 else 0.0;
-    return spin_half + phase_frac * 0.5;
-}
-
-/// Computes the 3D overhead-camera parallax shift (in `core_radius` units) of a black hole's
-/// deep singularity pinpoint toward the arena center, matching `grid.zig`'s centered camera.
-/// Smoothly bounded so the distant floor stays framed inside the event horizon even near walls.
-pub fn wellParallaxTilt(well_pos: types.Vec2, strength: f32) [2]f32 {
-    const cx = types.WORLD_WIDTH * 0.5;
-    const cy = types.WORLD_HEIGHT * 0.5;
-    const ref_span = types.WORLD_HEIGHT * 0.5;
-    const nx = (cx - well_pos.x) / ref_span;
-    const ny = (cy - well_pos.y) / ref_span;
-    const dist = @sqrt(nx * nx + ny * ny);
-    if (dist <= 1e-5) return .{ 0.0, 0.0 };
-
-    const s = std.math.clamp(strength, 0.0, 1.0);
-    const max_tilt: f32 = 0.72 + 0.12 * s;
-    const gain: f32 = 1.15 + 0.35 * s;
-    const dg = dist * gain;
-    const mag = max_tilt * (dg / (1.0 + dg));
-    return .{ (nx / dist) * mag, (ny / dist) * mag };
-}
-
-fn drawGravityWells(
-    vp: ViewportTransform,
-    snap: *const RenderSnapshot,
-    display_time: f32,
-    black_hole_shader: anytype,
-    st: *const RenderStyle,
-    batch: *SortedBatch,
-) !void {
-    const wells = snap.wellSlice();
-    if (wells.len == 0) return;
-
-    const tau = std.math.pi * 2.0;
-
-    // 1. Draw repulsive White Holes: crystalline ice-cyan/white energy domes with octagonal facet cage.
-    for (wells) |w| {
-        if (!w.isWhiteHole()) continue;
-        const c = vp.toScreen(vecToWorld(w.pos));
-        const core_r = vp.scaleLen(w.core_radius);
-        const pulse = 1.0 + 0.055 * @sin(display_time * 4.5);
-        const rot = @mod(display_time * 0.65, tau);
-
-        // Radiant ice-cyan outer dome aura
-        try batch.drawCircle(Layer.gravity_wells, c, core_r * 2.15 * pulse, st.white_hole_outer_glow, 32);
-        try batch.drawCircle(Layer.gravity_wells, c, core_r * 1.48, st.white_hole_mid_glow, 28);
-
-        // Rotating crystalline octagonal energy cage around the dome
-        try batch.drawRing(Layer.gravity_wells, c, core_r * 1.38, core_r * 1.48, rot, rot + tau, 8, st.white_hole_ring.mulAlpha(0.72));
-
-        // Crystalline core & razor-sharp cyan perimeter ring at exact core_radius
-        try batch.drawCircle(Layer.gravity_wells, c, core_r, st.white_hole_core, 28);
-        try batch.drawRing(Layer.gravity_wells, c, @max(0.0, core_r - vp.scaleLen(3.0)), core_r + vp.scaleLen(1.4), 0.0, tau, 28, st.white_hole_ring);
-
-        // Brilliant white inner diamond facet + 4 outward repulsion ticks
-        try batch.drawCircle(Layer.gravity_wells, c, core_r * 0.52, st.white_hole_hot, 4);
-        const tick_push = vp.scaleLen(4.0) * @mod(display_time * 0.9, 1.0);
-        const tick_w = @max(@as(f32, 1.4), vp.scaleLen(1.8));
-        for (0..4) |ti| {
-            const ang = rot + @as(f32, @floatFromInt(ti)) * (std.math.pi * 0.5);
-            const ca = @cos(ang);
-            const sa = @sin(ang);
-            const r0 = core_r * 1.12 + tick_push;
-            const r1 = core_r * 1.56 + tick_push;
-            try batch.drawLine(
-                Layer.gravity_wells,
-                .{ .x = c.x + ca * r0, .y = c.y + sa * r0 },
-                .{ .x = c.x + ca * r1, .y = c.y + sa * r1 },
-                tick_w,
-                st.white_hole_hot.mulAlpha(0.85),
-            );
-        }
-    }
-
-    // 2. Draw attractive Black Holes with the procedural Tron digital singularity shader.
-    var bound_any = false;
-    defer if (bound_any) black_hole_shader.unbind(batch) catch {};
-
-    for (wells, 0..) |w, idx| {
-        if (w.isWhiteHole()) continue;
-        const c = vp.toScreen(vecToWorld(w.pos));
-        const core_r = vp.scaleLen(w.core_radius);
-        const half_extent = core_r * BLACK_HOLE_QUAD_RADIUS_MULT;
-        const dest: Rect = .{
-            .x = c.x - half_extent,
-            .y = c.y - half_extent,
-            .width = half_extent * 2.0,
-            .height = half_extent * 2.0,
+/// A single quadratic stroke for speed glyphs and gate marks. Offset is the
+/// horizontal distance to the control point measured from the two endpoints.
+fn curvedMark(batch: *SortedBatch, layer: u16, center: ScreenPos, half_h: f32, offset: f32, width: f32, color: Color) !void {
+    var prev: ScreenPos = .{ .x = center.x, .y = center.y - half_h };
+    for (1..13) |i| {
+        const t = @as(f32, @floatFromInt(i)) / 12.0;
+        const next: ScreenPos = .{
+            .x = center.x + 2 * t * (1 - t) * offset,
+            .y = center.y + (2 * t - 1) * half_h,
         };
+        try batch.drawLine(layer, prev, next, width, color);
+        prev = next;
+    }
+}
 
-        const effective_mass = w.mass * snap.gravity.fieldScale();
-        const strength_t = std.math.clamp((effective_mass - 1500.0) / 2800.0, 0.0, 1.0);
-        try black_hole_shader.bind(batch, .{
-            .u_time = display_time,
-            .u_strength = strength_t,
-            .u_seed = wellSeed(snap.hole_index, idx),
-            .u_moving = if (w.is_moving) 1.0 else 0.0,
-            .u_tilt = wellParallaxTilt(w.pos, strength_t),
-        });
-        bound_any = true;
+fn drawSpeedZones(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
+    const layer = Layer.speed_zones;
+    const width = @max(1.0, vp.scaleLen(1.25));
+    for (snap.speedZoneSlice()) |z| {
+        const boost = z.kind == .accelerator;
+        const col = if (boost) st.accel else st.decel;
+        const c = vp.toScreen(vecToWorld(z.pos));
+        const size = switch (z.shape) {
+            .circle => |radius| blk: {
+                const r = vp.scaleLen(radius);
+                try batch.drawCircle(layer, c, r, col.mulAlpha(0.07), 64);
+                try batch.drawCircleOutline(layer, c, r, width, col.mulAlpha(0.72), 64);
+                break :blk r;
+            },
+            .rect => |half| blk: {
+                const w = vp.scaleLen(half.x);
+                const h = vp.scaleLen(half.y);
+                const rect: Rect = .{ .x = c.x - w, .y = c.y - h, .width = 2 * w, .height = 2 * h };
+                try batch.drawRect(layer, rect, col.mulAlpha(0.07));
+                try batch.drawRectOutline(layer, rect, width, col.mulAlpha(0.72));
+                break :blk @min(w, h);
+            },
+        };
+        // Symmetry makes it clear that either direction of travel works.
+        const unit = @min(vp.scale, size / 22);
+        const bend: f32 = if (boost) 14 else -9;
+        for ([_]f32{ -1, 1 }) |side| {
+            const anchor: ScreenPos = .{ .x = c.x + side * 9 * unit, .y = c.y };
+            try curvedMark(batch, layer, anchor, 12 * unit, side * bend * unit, @max(1.0, 2.25 * unit), col);
+        }
+        const a = 3 * unit;
+        const stroke = @max(1.0, 1.8 * unit);
+        try batch.drawLine(layer, .{ .x = c.x - a, .y = c.y }, .{ .x = c.x + a, .y = c.y }, stroke, col);
+        if (boost) try batch.drawLine(layer, .{ .x = c.x, .y = c.y - a }, .{ .x = c.x, .y = c.y + a }, stroke, col);
+    }
+}
 
-        try batch.drawSprite(
-            Layer.gravity_wells,
-            dest,
-            batch.white_texture,
-            .full,
-            Color.white,
-            0.0,
-            .{ 0.5, 0.5 },
-        );
+fn drawWormholes(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
+    // Pair order is stable even when a level uses nonsequential IDs.
+    for (snap.wormholeSlice(), 1..) |pair, marks| {
+        const r = vp.scaleLen(pair.radius);
+        for ([_]types.Vec2{ pair.pos_a, pair.pos_b }) |pos| {
+            const c = vp.toScreen(vecToWorld(pos));
+            try batch.drawCircle(Layer.wormholes, c, r, st.gate_core, 48);
+            try batch.drawCircleOutline(Layer.wormholes, c, r, @max(1.2, vp.scaleLen(1.55)), st.gate, 48);
+            for (0..marks) |i| {
+                const x = c.x + centeredIndex(i, marks) * 0.31 * r - 0.10 * r;
+                try curvedMark(batch, Layer.wormholes, .{ .x = x, .y = c.y }, 0.39 * r, 0.28 * r, @max(1.15, vp.scaleLen(2.2)), st.gate_mark);
+            }
+        }
+    }
+}
+
+fn drawGravityWells(vp: ViewportTransform, snap: *const RenderSnapshot, display_time: f32, shader: anytype, st: *const RenderStyle, batch: *SortedBatch) !void {
+    for (snap.wellSlice()) |w| {
+        const c = vp.toScreen(vecToWorld(w.pos));
+        const uniforms = WellUniforms.at(display_time, w.isWhiteHole());
+        const half = vp.scaleLen(w.core_radius) * uniforms.u_extent;
+        const dest: Rect = .{ .x = c.x - half, .y = c.y - half, .width = 2 * half, .height = 2 * half };
+        try shader.bind(batch, uniforms);
+        try batch.drawSprite(Layer.gravity_wells, dest, batch.white_texture, .full, if (w.isWhiteHole()) st.push else st.pull, 0, .{ 0.5, 0.5 });
+        try shader.unbind(batch);
     }
 }
 
 fn drawReflectors(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
-    const reflectors = snap.reflectorSlice();
-    if (reflectors.len == 0) return;
-
-    for (reflectors) |ref| {
+    for (snap.reflectorSlice()) |ref| {
         const dx = @cos(ref.angle) * ref.half_length;
         const dy = @sin(ref.angle) * ref.half_length;
-        const p0 = vp.toScreen(.{ .x = ref.pos.x - dx, .y = ref.pos.y - dy });
-        const p1 = vp.toScreen(.{ .x = ref.pos.x + dx, .y = ref.pos.y + dy });
-        const thick = @max(@as(f32, 3.6), vp.scaleLen(ref.thickness * 2.0));
+        const a = vp.toScreen(.{ .x = ref.pos.x - dx, .y = ref.pos.y - dy });
+        const b = vp.toScreen(.{ .x = ref.pos.x + dx, .y = ref.pos.y + dy });
+        const r = vp.scaleLen(ref.thickness);
+        try batch.drawLine(Layer.reflectors, a, b, 2 * r, st.reflector_body);
+        try batch.drawLine(Layer.reflectors, a, b, @max(2.0, r * 0.85), st.reflector_bevel);
+        try batch.drawLine(Layer.reflectors, a, b, @max(1.0, vp.scaleLen(1.5)), st.reflector_core);
+        for ([_]ScreenPos{ a, b }) |cap| {
+            try batch.drawCircle(Layer.reflectors, cap, r, st.reflector_body, 20);
+            try batch.drawCircleOutline(Layer.reflectors, cap, r, @max(1.0, vp.scaleLen(1.5)), st.reflector_cap, 20);
+        }
+    }
+}
 
-        // Wide cyan light-barrier aura + razor-sharp electric cyan bevel + blazing white-hot mirror core.
-        try batch.drawLine(Layer.reflectors, p0, p1, thick + vp.scaleLen(6.5), st.reflector_aura);
-        try batch.drawLine(Layer.reflectors, p0, p1, thick + vp.scaleLen(1.6), st.reflector_bevel);
-        try batch.drawLine(Layer.reflectors, p0, p1, @max(@as(f32, 2.0), thick * 0.56), st.reflector_core);
+fn centeredIndex(index: usize, count: usize) f32 {
+    return @as(f32, @floatFromInt(index)) - 0.5 * @as(f32, @floatFromInt(count - 1));
+}
 
-        // Crisp geometric diamond emitter pylons at both ends.
-        const cap_r = @max(@as(f32, 4.0), thick * 0.72);
-        try batch.drawCircle(Layer.reflectors, p0, cap_r, st.reflector_bevel, 4);
-        try batch.drawCircle(Layer.reflectors, p0, cap_r * 0.52, st.reflector_cap, 4);
-        try batch.drawCircle(Layer.reflectors, p1, cap_r, st.reflector_bevel, 4);
-        try batch.drawCircle(Layer.reflectors, p1, cap_r * 0.52, st.reflector_cap, 4);
+/// Count only remaining hits. Wrap high-HP editor objects into two compact rows.
+fn drawHits(batch: *SortedBatch, layer: u16, c: ScreenPos, hp: u8, area: [2]f32, scale: f32, color: Color) !void {
+    if (hp == 0) return;
+    const vertical = area[1] > area[0];
+    const rows: usize = if (hp > 5) 2 else 1;
+    const cols = std.math.divCeil(usize, hp, rows) catch unreachable;
+    const pitch = @min(11 * scale, @max(area[0], area[1]) / @as(f32, @floatFromInt(cols)), @min(area[0], area[1]) / @as(f32, @floatFromInt(rows)));
+    for (0..hp) |i| {
+        const row = i / cols;
+        const along = centeredIndex(i % cols, @min(cols, hp - row * cols)) * pitch;
+        const across = centeredIndex(row, rows) * pitch;
+        const pos: ScreenPos = .{ .x = c.x + if (vertical) across else along, .y = c.y + if (vertical) along else across };
+        try batch.drawCircle(layer, pos, pitch * 0.35, color, 4);
     }
 }
 
 fn drawBlocks(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
-    const blocks = snap.blockSlice();
-    if (blocks.len == 0) return;
-
-    const border_w = @max(@as(f32, 1.6), vp.scaleLen(2.1));
-    const detail_w = @max(@as(f32, 1.0), vp.scaleLen(1.1));
-
-    for (blocks) |b| {
-        const tl = vp.toScreen(.{
-            .x = b.pos.x - b.half_extents.x,
-            .y = b.pos.y - b.half_extents.y,
-        });
-        const w = vp.scaleLen(b.half_extents.x * 2.0);
-        const h = vp.scaleLen(b.half_extents.y * 2.0);
-        const rect: Rect = .{ .x = tl.x, .y = tl.y, .width = w, .height = h };
-
-        const fill_col: Color = if (b.max_hp == 0)
-            st.block_solid_fill
-        else if (b.hp >= 3)
-            st.block_hp3_fill
-        else if (b.hp == 2)
-            st.block_hp2_fill
-        else if (b.max_hp > 1)
-            st.block_hp1_damaged_fill
-        else
-            st.block_hp1_single_fill;
-
-        const border_col: Color = if (b.max_hp == 0)
-            st.block_solid_border
-        else if (b.hp >= 3)
-            st.block_hp3_border
-        else if (b.hp == 2)
-            st.block_hp2_border
-        else if (b.max_hp > 1)
-            st.block_hp1_damaged_border
-        else
-            st.block_hp1_single_border;
-
-        // Translucent dark-glass monolith + glowing neon circuit frame.
-        try batch.drawRect(Layer.blocks, rect, fill_col);
-        try batch.drawRectOutline(Layer.blocks, rect, border_w, border_col);
-
-        // Inner glass circuit hairline inset.
-        const inset = vp.scaleLen(4.0);
-        if (w > inset * 3.0 and h > inset * 3.0) {
-            const inner: Rect = .{
-                .x = rect.x + inset,
-                .y = rect.y + inset,
-                .width = w - inset * 2.0,
-                .height = h - inset * 2.0,
-            };
-            try batch.drawRectOutline(Layer.blocks, inner, detail_w, border_col.mulAlpha(0.32));
-
-            // Indestructible obsidian-steel walls carry crisp diagonal circuit struts;
-            // destructible glass monoliths carry subtle horizontal/vertical scan ribs.
-            if (b.max_hp == 0) {
-                try batch.drawLine(
-                    Layer.blocks,
-                    .{ .x = inner.x, .y = inner.y },
-                    .{ .x = inner.right(), .y = inner.bottom() },
-                    detail_w,
-                    st.block_solid_detail,
-                );
-                try batch.drawLine(
-                    Layer.blocks,
-                    .{ .x = inner.right(), .y = inner.y },
-                    .{ .x = inner.x, .y = inner.bottom() },
-                    detail_w,
-                    st.block_solid_detail,
-                );
-            } else {
-                const scan_col = border_col.mulAlpha(0.22);
-                const cy1 = inner.y + inner.height * 0.28;
-                const cy2 = inner.y + inner.height * 0.72;
-                try batch.drawLine(Layer.blocks, .{ .x = inner.x, .y = cy1 }, .{ .x = inner.right(), .y = cy1 }, detail_w, scan_col);
-                try batch.drawLine(Layer.blocks, .{ .x = inner.x, .y = cy2 }, .{ .x = inner.right(), .y = cy2 }, detail_w, scan_col);
+    for (snap.blockSlice()) |b| {
+        const c = vp.toScreen(vecToWorld(b.pos));
+        const w = vp.scaleLen(2 * b.half_extents.x);
+        const h = vp.scaleLen(2 * b.half_extents.y);
+        const rect: Rect = .{ .x = c.x - w / 2, .y = c.y - h / 2, .width = w, .height = h };
+        const solid = b.max_hp == 0;
+        try batch.drawRect(Layer.blocks, rect, st.block_fill);
+        if (solid) {
+            // Clip each diagonal to the wall. The spacing is independent of aspect ratio.
+            const step = @max(4.0, vp.scaleLen(12));
+            var d = step;
+            while (d < w + h) : (d += step) {
+                const a: ScreenPos = .{ .x = rect.x + @max(0, d - h), .y = rect.y + @min(h, d) };
+                const z: ScreenPos = .{ .x = rect.x + @min(w, d), .y = rect.y + @max(0, d - w) };
+                try batch.drawLine(Layer.blocks, a, z, @max(1.0, vp.scale), st.block_solid_detail);
             }
+        } else {
+            try drawHits(batch, Layer.blocks, c, b.hp, .{ w * 0.85, h * 0.85 }, vp.scale, st.block_pip);
         }
-
-        // Moving block indicator: crisp electric cyan exterior corner brackets so motion
-        // reads immediately without obscuring the block's HP tier color.
-        if (b.is_moving) {
-            const pad = vp.scaleLen(3.5);
-            const blen = @min(vp.scaleLen(8.5), @min(w, h) * 0.35);
-            const bw = @max(@as(f32, 1.6), vp.scaleLen(2.0));
-            try drawCornerBrackets(
-                batch,
-                Layer.blocks,
-                rect.x - pad,
-                rect.y - pad,
-                rect.right() + pad,
-                rect.bottom() + pad,
-                blen,
-                bw,
-                st.block_moving_accent,
-            );
-        }
-
-        // Crisp diamond HP indicators for destructible monoliths (strictly omitted for solid walls).
-        const max_pips: usize = @min(@as(usize, b.max_hp), 4);
-        if (max_pips > 0) {
-            const pip_r = @max(@as(f32, 2.6), @min(vp.scaleLen(4.2), @min(w, h) * 0.22));
-            const horizontal = w >= h;
-            const span = (if (horizontal) w else h) * 0.54;
-            const cx = rect.x + w * 0.5;
-            const cy = rect.y + h * 0.5;
-
-            for (0..max_pips) |i| {
-                const frac: f32 = if (max_pips == 1)
-                    0.0
-                else
-                    (@as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(max_pips - 1))) - 0.5;
-                const px = if (horizontal) cx + frac * span else cx;
-                const py = if (horizontal) cy else cy + frac * span;
-                const alive = i < b.hp;
-                // Outer crisp diamond frame + bright lit core (or dark recessed core when depleted).
-                try batch.drawCircle(Layer.blocks, .{ .x = px, .y = py }, pip_r, if (alive) border_col else st.block_pip_empty, 4);
-                try batch.drawCircle(Layer.blocks, .{ .x = px, .y = py }, pip_r * 0.56, if (alive) st.block_pip_alive else border_col.mulAlpha(0.32), 4);
-            }
-        }
+        try batch.drawRectOutline(Layer.blocks, rect, @max(1.0, vp.scaleLen(1.35)), if (solid) st.block_solid_border else st.block_breakable_border);
     }
 }
 
-fn drawTargets(
-    vp: ViewportTransform,
-    snap: *const RenderSnapshot,
-    display_time: f32,
-    st: *const RenderStyle,
-    batch: *SortedBatch,
-) !void {
-    const targets = snap.targetSlice();
-    if (targets.len == 0) return;
-
-    const tau = std.math.pi * 2.0;
-    const pulse = 1.0 + 0.07 * @sin(display_time * 4.8);
-    const spin = @mod(display_time * 1.4, tau);
-
-    for (targets) |tgt| {
-        const c = vp.toScreen(vecToWorld(tgt.pos));
-        const r = vp.scaleLen(tgt.radius);
-
-        // Pulsing emerald holographic aura + deep dark emerald-obsidian core.
-        try batch.drawCircle(Layer.target, c, r * 1.38 * pulse, st.goal_aura, 32);
-        try batch.drawCircle(Layer.target, c, r, st.goal_fill, 32);
-
-        // Razor-sharp outer neon emerald ring.
-        try batch.drawRing(Layer.target, c, @max(0.0, r - vp.scaleLen(3.2)), r, 0.0, tau, 32, st.goal_primary);
-
-        // 4 rotating holographic lock-on bracket arcs.
-        for (0..4) |ai| {
-            const a0 = spin + @as(f32, @floatFromInt(ai)) * (std.math.pi * 0.5);
-            try batch.drawRing(Layer.target, c, @max(0.0, r * 0.66), r * 0.77, a0, a0 + 0.92, 10, st.goal_primary.mulAlpha(0.92));
+fn drawTargets(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
+    const width = @max(1.3, vp.scaleLen(1.8));
+    for (snap.targetSlice()) |target| {
+        const c = vp.toScreen(vecToWorld(target.pos));
+        const r = vp.scaleLen(target.radius);
+        try batch.drawCircle(Layer.target, c, r, st.goal_fill, 56);
+        try batch.drawCircleOutline(Layer.target, c, r, width, st.goal_primary, 56);
+        for ([_]f32{ -1, 1 }) |side| {
+            const a = side * (std.math.pi / 2.0);
+            try batch.drawRing(Layer.target, c, r * 0.65 - width / 2, r * 0.65 + width / 2, a - 0.77, a + 0.77, 16, st.goal_primary);
         }
-
-        // Precision white-mint inner ring + glowing diamond bullseye.
-        try batch.drawRing(Layer.target, c, @max(0.0, r * 0.40 - vp.scaleLen(2.0)), r * 0.40, 0.0, tau, 24, st.goal_hot);
-        try batch.drawCircle(Layer.target, c, @max(@as(f32, 3.0), r * 0.21), st.goal_hot, 4);
-
-        // 4 cardinal holographic lock ticks extending outside the target perimeter.
-        const t0 = r + vp.scaleLen(2.0);
-        const t1 = r + vp.scaleLen(8.0);
-        const tw = @max(@as(f32, 1.5), vp.scaleLen(1.9));
-        try drawCardinalTicks(batch, Layer.target, c, t0, t1, tw, st.goal_primary);
+        try drawHits(batch, Layer.target, c, target.hp, .{ r * 1.55, r * 0.91 }, vp.scale, st.goal_hot);
     }
 }
 
 fn drawGhostTrails(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
-    const ghosts = snap.ghostSlice();
-    if (ghosts.len == 0) return;
-
-    const line_w = @max(@as(f32, 1.0), vp.scaleLen(1.4));
-    const node_r = @max(@as(f32, 1.6), vp.scaleLen(2.0));
-
-    for (ghosts) |*trail| {
+    // Space the dashes in world units, independent of shot speed and sample count.
+    for (snap.ghostSlice()) |*trail| {
         const pts = trail.slice();
-        const breaks = trail.breakSlice();
         if (pts.len < 2) continue;
-
-        var i: usize = 1;
-        while (i < pts.len) : (i += 1) {
-            if (breaks[i]) continue;
-            const p_prev = vp.toScreen(vecToWorld(pts[i - 1]));
-            const p_curr = vp.toScreen(vecToWorld(pts[i]));
-            try batch.drawLine(Layer.ghost_trails, p_prev, p_curr, line_w, st.ghost_line);
-            if (i % 10 == 0) {
-                try batch.drawCircle(Layer.ghost_trails, p_curr, node_r, st.ghost_node, 4);
+        var phase: f32 = 0;
+        for (1..pts.len) |i| {
+            if (trail.breaks[i]) {
+                phase = 0;
+                continue;
             }
+            const origin = pts[i - 1];
+            const delta = pts[i].sub(origin);
+            const len = delta.len();
+            if (len < 0.001) continue;
+            var d = -phase;
+            while (d < len) : (d += 9) {
+                if (d + 3 <= 0) continue;
+                const a = origin.add(delta.scale(@max(0, d) / len));
+                const b = origin.add(delta.scale(@min(len, d + 3) / len));
+                try batch.drawLine(Layer.ghost_trails, vp.toScreen(vecToWorld(a)), vp.toScreen(vecToWorld(b)), @max(1.0, vp.scaleLen(1.35)), st.ghost_line);
+            }
+            phase = @mod(phase + len, 9);
         }
     }
 }
 
-/// Draws the universal straight, gravity-free, power-scaled aim ray in blazing Solar Amber-Gold.
 fn drawAimRay(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
     const pts = snap.previewSlice();
-    if (pts.len < 2) return;
-
-    const p0 = vp.toScreen(vecToWorld(pts[0]));
-    const p1 = vp.toScreen(vecToWorld(pts[1]));
-    const aura_w = @max(@as(f32, 4.0), vp.scaleLen(5.5));
-    const core_w = @max(@as(f32, 1.8), vp.scaleLen(2.3));
-    const hot_w = @max(@as(f32, 1.0), vp.scaleLen(1.1));
-
-    const segments: usize = 9;
-    var i: usize = 0;
-    while (i < segments) : (i += 1) {
-        const t0 = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(segments));
-        const t1 = (@as(f32, @floatFromInt(i)) + 0.62) / @as(f32, @floatFromInt(segments));
-        const a: ScreenPos = .{
-            .x = p0.x + (p1.x - p0.x) * t0,
-            .y = p0.y + (p1.y - p0.y) * t0,
-        };
-        const b: ScreenPos = .{
-            .x = p0.x + (p1.x - p0.x) * t1,
-            .y = p0.y + (p1.y - p0.y) * t1,
-        };
-        const fade = 1.0 - 0.55 * t0;
-        try batch.drawLine(Layer.preview_arc, a, b, aura_w, st.kinetic_aura.mulAlpha(fade * 0.65));
-        try batch.drawLine(Layer.preview_arc, a, b, core_w, st.kinetic_primary.mulAlpha(fade));
-        try batch.drawLine(Layer.preview_arc, a, b, hot_w, st.kinetic_hot.mulAlpha(fade * 0.78));
+    if (snap.projectile.active or pts.len < 2) return;
+    const ray = pts[1].sub(pts[0]);
+    for (0..9) |i| {
+        const t = @as(f32, @floatFromInt(i)) / 9;
+        const a = pts[0].add(ray.scale(t));
+        const b = pts[0].add(ray.scale(t + 0.62 / 9.0));
+        try batch.drawLine(Layer.preview_arc, vp.toScreen(vecToWorld(a)), vp.toScreen(vecToWorld(b)), @max(1.1, vp.scaleLen(1.6)), st.kinetic_primary.mulAlpha(1 - 0.55 * t));
     }
-
-    // Crisp diamond reticle at the aim ray terminus.
-    const tip_r = @max(@as(f32, 3.2), vp.scaleLen(4.2));
-    try batch.drawCircle(Layer.preview_arc, p1, tip_r, st.kinetic_primary.mulAlpha(0.88), 4);
-    try batch.drawCircle(Layer.preview_arc, p1, tip_r * 0.48, st.kinetic_hot, 4);
+    try batch.drawCircle(Layer.preview_arc, vp.toScreen(vecToWorld(pts[1])), @max(2.3, vp.scaleLen(3.2)), st.kinetic_primary, 4);
 }
 
 fn drawSniper(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
     if (!snap.sniper.present) return;
-    const tau = std.math.pi * 2.0;
-
-    const body_pos = vp.toScreen(vecToWorld(snap.sniper.pos));
-    const muzzle_world = physics.muzzlePosition(snap.sniper.pos, snap.sniper.aim_angle);
-    const muzzle_pos = vp.toScreen(vecToWorld(muzzle_world));
-
-    // Dual-rail Tron emitter barrel with white-hot inner channel.
-    const barrel_w = @max(@as(f32, 4.5), vp.scaleLen(6.8));
-    try batch.drawLine(Layer.sniper, body_pos, muzzle_pos, barrel_w + vp.scaleLen(3.5), st.player_primary.mulAlpha(0.32));
-    try batch.drawLine(Layer.sniper, body_pos, muzzle_pos, barrel_w, st.player_primary);
-    try batch.drawLine(Layer.sniper, body_pos, muzzle_pos, @max(@as(f32, 1.8), barrel_w * 0.42), st.player_hot);
-
-    // Blazing diamond muzzle emitter node.
-    const muz_r = @max(@as(f32, 3.0), vp.scaleLen(4.2));
-    try batch.drawCircle(Layer.sniper, muzzle_pos, muz_r, st.player_primary, 4);
-    try batch.drawCircle(Layer.sniper, muzzle_pos, muz_r * 0.52, st.player_hot, 4);
-
-    // Cybernetic disc-launcher turret chassis.
+    const base = snap.sniper.pos;
+    const center = vp.toScreen(vecToWorld(base));
+    const muzzle = physics.muzzlePosition(base, snap.sniper.aim_angle);
+    const tip = vp.toScreen(vecToWorld(muzzle));
+    const start = vp.toScreen(vecToWorld(base.add(muzzle.sub(base).scale(0.25))));
     const r = vp.scaleLen(14.5);
-    try batch.drawCircle(Layer.sniper, body_pos, r * 1.24, st.player_primary.mulAlpha(0.22), 24);
-    try batch.drawCircle(Layer.sniper, body_pos, r, st.player_chassis, 24);
-    try batch.drawRing(Layer.sniper, body_pos, @max(0.0, r - vp.scaleLen(2.8)), r, 0.0, tau, 28, st.player_primary);
-    try batch.drawRing(Layer.sniper, body_pos, @max(0.0, r * 0.56 - vp.scaleLen(1.2)), r * 0.56, 0.0, tau, 20, st.player_hot.mulAlpha(0.75));
-    try batch.drawCircle(Layer.sniper, body_pos, r * 0.30, st.player_hot, 4);
-
-    // Precision Tron power calibration bar beneath turret.
-    const power = std.math.clamp(snap.sniper.power, 0.0, 1.0);
-    const bar_w = vp.scaleLen(46.0);
-    const bar_h = @max(@as(f32, 4.5), vp.scaleLen(6.0));
-    const bar_x = body_pos.x - bar_w * 0.5;
-    const bar_y = body_pos.y + r + vp.scaleLen(9.0);
-    try batch.drawRect(Layer.sniper, .{ .x = bar_x, .y = bar_y, .width = bar_w, .height = bar_h }, st.power_bar_bg);
-    if (power > 0.001) {
-        const fill_w = bar_w * power;
-        try batch.drawRect(Layer.sniper, .{ .x = bar_x, .y = bar_y, .width = fill_w, .height = bar_h }, st.kinetic_primary);
-        try batch.drawRect(Layer.sniper, .{ .x = bar_x, .y = bar_y, .width = fill_w, .height = @max(@as(f32, 1.0), bar_h * 0.32) }, st.kinetic_hot);
-    }
-    try batch.drawRectOutline(Layer.sniper, .{ .x = bar_x, .y = bar_y, .width = bar_w, .height = bar_h }, 1.0, st.power_bar_border);
-    // Crisp 25% / 50% / 75% calibration notches.
-    inline for ([_]f32{ 0.25, 0.5, 0.75 }) |frac| {
-        const nx = bar_x + bar_w * frac;
-        try batch.drawLine(Layer.sniper, .{ .x = nx, .y = bar_y }, .{ .x = nx, .y = bar_y + bar_h }, 1.0, st.power_bar_bg.mulAlpha(0.7));
-    }
+    try batch.drawCircle(Layer.sniper, center, r, st.player_chassis, 36);
+    try batch.drawCircleOutline(Layer.sniper, center, r, @max(1.25, vp.scaleLen(1.8)), st.player_primary, 36);
+    try batch.drawLine(Layer.sniper, start, tip, vp.scaleLen(6), st.player_primary);
+    try batch.drawLine(Layer.sniper, start, tip, @max(1.0, vp.scaleLen(1.7)), st.player_hot);
+    try batch.drawCircle(Layer.sniper, center, vp.scaleLen(5.2), st.player_primary, 20);
+    try batch.drawCircle(Layer.sniper, center, vp.scaleLen(2.5), st.player_hot, 16);
 }
 
 fn drawActiveProjectile(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
     if (!snap.projectile.active) return;
-
-    const tau = std.math.pi * 2.0;
-
-    // Multi-layered Tron Light-Ribbon trail (wide aura + golden ribbon + white-hot core),
-    // breaking cleanly across wormhole teleports via `breaks[i]`.
-    const trail = snap.active_trail.slice();
-    const breaks = snap.active_trail.breakSlice();
-    if (trail.len >= 2) {
-        const len_f: f32 = @floatFromInt(trail.len);
-        var i: usize = 1;
-        while (i < trail.len) : (i += 1) {
-            if (breaks[i]) continue;
-            const frac = @as(f32, @floatFromInt(i)) / len_f;
-            const p0 = vp.toScreen(vecToWorld(trail[i - 1]));
-            const p1 = vp.toScreen(vecToWorld(trail[i]));
-
-            const aura_w = @max(@as(f32, 3.0), vp.scaleLen(3.5 + frac * 5.5));
-            const mid_w = @max(@as(f32, 1.6), vp.scaleLen(1.6 + frac * 2.8));
-            const core_w = @max(@as(f32, 0.9), vp.scaleLen(0.8 + frac * 1.4));
-
-            try batch.drawLine(Layer.projectile, p0, p1, aura_w, st.kinetic_aura.mulAlpha(0.18 + frac * 0.82));
-            try batch.drawLine(Layer.projectile, p0, p1, mid_w, st.kinetic_primary.mulAlpha(0.22 + frac * 0.78));
-            try batch.drawLine(Layer.projectile, p0, p1, core_w, st.kinetic_hot.mulAlpha(0.15 + frac * 0.85));
+    const head = snap.projectile.pos;
+    var trail = snap.active_trail.slice();
+    // The most recent physics sample can be ahead of the interpolated head.
+    // Never trim a gate exit, since it separates disconnected parts of the path.
+    if (trail.len > 0) {
+        const end = trail.len - 1;
+        if (!snap.active_trail.breaks[end] and trail[end].sub(head).dot(snap.projectile.vel) > 0) {
+            trail = trail[0..end];
         }
     }
-
-    // Active shot: glowing Tron Identity Disc / razor-bright solar energy bolt.
-    const p = vp.toScreen(vecToWorld(snap.projectile.pos));
-    const outer_r = @max(@as(f32, 7.5), vp.scaleLen(11.0));
-    const disc_r = @max(@as(f32, 4.8), vp.scaleLen(6.6));
-    const core_r = @max(@as(f32, 2.6), vp.scaleLen(3.5));
-
-    try batch.drawCircle(Layer.projectile, p, outer_r, st.kinetic_aura.mulAlpha(0.72), 20);
-    try batch.drawCircle(Layer.projectile, p, disc_r, st.player_chassis, 20);
-    try batch.drawRing(Layer.projectile, p, @max(0.0, disc_r - vp.scaleLen(2.2)), disc_r, 0.0, tau, 20, st.kinetic_primary);
-    try batch.drawCircle(Layer.projectile, p, core_r, st.kinetic_hot, 16);
+    // Six samples at 30 Hz. Include the live position on ticks between samples.
+    const max_samples = 6;
+    const fade_step = 1.0 / @as(f32, max_samples);
+    const first = trail.len -| max_samples;
+    for (first..trail.len) |i| {
+        const last = i + 1 == trail.len;
+        if (!last and snap.active_trail.breaks[i + 1]) continue;
+        const a = vp.toScreen(vecToWorld(trail[i]));
+        const b = vp.toScreen(vecToWorld(if (last) head else trail[i + 1]));
+        const t = 1.0 - @as(f32, @floatFromInt(trail.len - i)) * fade_step;
+        const tail = st.kinetic_primary.mulAlpha(t);
+        const front = if (last) st.kinetic_hot else st.kinetic_primary.mulAlpha(t + fade_step);
+        try batch.drawLineGradient(Layer.projectile, a, b, @max(1.2, vp.scaleLen(2.1)), tail, front);
+    }
+    const p = vp.toScreen(vecToWorld(head));
+    const r = @max(2.5, vp.scaleLen(3.9));
+    try batch.drawCircle(Layer.projectile, p, r + vp.scaleLen(1), st.kinetic_primary, 24);
+    try batch.drawCircle(Layer.projectile, p, r, st.kinetic_hot, 24);
 }
 
 /// Comptime-typed pass constructor parameterized by the application's `FrameCtx` and `SchemaType`.
-/// Renders the parallax starfield, warped grid, obstacles, sniper, and active projectile into `.scene_raw`
-/// so `GravityLensPass` can optically distort both the starfield and grazing projectiles.
-pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
+/// Prepare the background for lensing.
+pub fn BackdropPass(comptime FrameCtx: type, comptime SchemaType: type) type {
     return struct {
         pub fn run(
             ctx: *const FrameCtx,
@@ -986,7 +458,7 @@ pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
                 .width = @floatFromInt(@max(out.width, 1)),
                 .height = @floatFromInt(@max(out.height, 1)),
             };
-            try drawSceneRaw(ctx.snapshot, starfield, .{
+            try drawBackdrop(ctx.snapshot, starfield, .{
                 .slot = scene_rect,
                 .shake_offset = ctx.shake_offset,
                 .display_time = ctx.display_time,
@@ -997,10 +469,8 @@ pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
     };
 }
 
-/// Comptime-typed post-lensing overlay pass rendering Black Holes, White Holes, the crisp
-/// arena perimeter frame, and optional editor gizmos onto `.scene` after `GravityLensPass`
-/// so lethal event horizons, borders, and handles stay razor-sharp and hitbox-exact.
-pub fn WellOverlayPass(comptime FrameCtx: type, comptime SchemaType: type) type {
+/// Composite gameplay and editor geometry after lensing.
+pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
     return struct {
         pub fn run(
             ctx: *const FrameCtx,
@@ -1018,7 +488,7 @@ pub fn WellOverlayPass(comptime FrameCtx: type, comptime SchemaType: type) type 
                 if (pf.width > 1.0) scene_rect.width / pf.width else 1.0
             else
                 1.0;
-            try drawWellOverlay(ctx.snapshot, black_hole, .{
+            try drawWorld(ctx.snapshot, black_hole, .{
                 .slot = scene_rect,
                 .shake_offset = ctx.shake_offset,
                 .display_time = ctx.display_time,
@@ -1030,16 +500,16 @@ pub fn WellOverlayPass(comptime FrameCtx: type, comptime SchemaType: type) type 
     };
 }
 
-test "WorldPass and WellOverlayPass render Hole 10 with all six obstacle types in minimal sorted batches" {
+test "BackdropPass and WorldPass render Hole 10 with all six obstacle types in minimal sorted batches" {
     const allocator = std.testing.allocator;
     const TestSchema = zrend.Schema(.{
         .shaders = .{
             .starfield = .{ .Uniforms = background.StarfieldUniforms },
-            .black_hole = .{ .Uniforms = BlackHoleUniforms },
+            .black_hole = .{ .Uniforms = WellUniforms },
         },
     });
     const StarfieldBinding = zrend.UseShader(TestSchema, .starfield);
-    const BlackHoleBinding = zrend.UseShader(TestSchema, .black_hole);
+    const WellBinding = zrend.UseShader(TestSchema, .black_hole);
 
     var nb = zrend.NullBackend.init(allocator);
     defer nb.deinit();
@@ -1049,7 +519,7 @@ test "WorldPass and WellOverlayPass render Hole 10 with all six obstacle types i
     const bh_handle = try nb.createShader(.{});
     defer nb.destroyShader(bh_handle);
     const sf_shader: StarfieldBinding = .{ .handle = sf_handle };
-    const bh_shader: BlackHoleBinding = .{ .handle = bh_handle };
+    const bh_shader: WellBinding = .{ .handle = bh_handle };
 
     var game = try gravity_sniper.Game.init(allocator, .{});
     defer game.deinit();
@@ -1072,7 +542,7 @@ test "WorldPass and WellOverlayPass render Hole 10 with all six obstacle types i
     nb.beginFrame(1280, 720);
     nb.beginPass(null, clear_color);
     batch.reset(nb.whiteTexture());
-    try drawSceneRaw(snap, sf_shader, .{
+    try drawBackdrop(snap, sf_shader, .{
         .slot = slot,
         .shake_offset = .{ 1.0, -0.5 },
         .display_time = 1.25,
@@ -1082,7 +552,7 @@ test "WorldPass and WellOverlayPass render Hole 10 with all six obstacle types i
 
     nb.beginPass(null, null);
     batch.reset(nb.whiteTexture());
-    try drawWellOverlay(snap, bh_shader, .{
+    try drawWorld(snap, bh_shader, .{
         .slot = slot,
         .display_time = 1.25,
     }, &batch);
@@ -1090,12 +560,11 @@ test "WorldPass and WellOverlayPass render Hole 10 with all six obstacle types i
     nb.endPass();
     nb.endFrame();
 
-    // Pass 1: starfield shader batch + untextured world batch = 2.
-    // Pass 2: white hole untextured + black hole shader + arena perimeter untextured = 3 -> 5 total!
-    try std.testing.expectEqual(@as(u32, 5), nb.stats.batch_count);
+    // Sky, grid, fields, two well shader bindings, then the remaining geometry.
+    try std.testing.expectEqual(@as(u32, 6), nb.stats.batch_count);
     const expected_uniforms: u32 = @intCast(
         zrend.backend.uniformFieldCount(background.StarfieldUniforms) +
-            zrend.backend.uniformFieldCount(BlackHoleUniforms),
+            snap.wellSlice().len * zrend.backend.uniformFieldCount(WellUniforms),
     );
     try std.testing.expectEqual(expected_uniforms, nb.stats.uniform_uploads);
     try std.testing.expect(nb.stats.triangle_count > 4000);
@@ -1104,77 +573,95 @@ test "WorldPass and WellOverlayPass render Hole 10 with all six obstacle types i
     _ = grid;
 }
 
-test "WorldPass renders indestructible solid block (max_hp == 0) without HP diamond indicators" {
-    const allocator = std.testing.allocator;
-    const TestSchema = zrend.Schema(.{
-        .shaders = .{
-            .starfield = .{ .Uniforms = background.StarfieldUniforms },
-        },
-    });
-    const StarfieldBinding = zrend.UseShader(TestSchema, .starfield);
-
-    var nb = zrend.NullBackend.init(allocator);
-    defer nb.deinit();
-    const sf_handle = try nb.createShader(.{});
-    defer nb.destroyShader(sf_handle);
-    const sf_shader: StarfieldBinding = .{ .handle = sf_handle };
-
-    var batch = try SortedBatch.init(allocator, .{});
-    defer batch.deinit();
-
-    const slot: Rect = .{ .x = 0, .y = 48, .width = 1280, .height = 636 };
-
-    var snap_solid: RenderSnapshot = .{};
-    snap_solid.blocks[0] = .{
-        .pos = .{ .x = 600.0, .y = 360.0 },
-        .half_extents = .{ .x = 14.0, .y = 32.0 },
-        .hp = 0,
-        .max_hp = 0,
-    };
-    snap_solid.block_count = 1;
-
-    nb.beginFrame(1280, 720);
-    nb.beginPass(null, clear_color);
-    batch.reset(nb.whiteTexture());
-    try drawSceneRaw(&snap_solid, sf_shader, .{ .slot = slot }, &batch);
-    try batch.flush(&nb);
-    nb.endPass();
-    nb.endFrame();
-    const solid_tris = nb.stats.triangle_count;
-
-    var snap_hp2 = snap_solid;
-    snap_hp2.blocks[0].hp = 2;
-    snap_hp2.blocks[0].max_hp = 2;
-
-    nb.beginFrame(1280, 720);
-    nb.beginPass(null, clear_color);
-    batch.reset(nb.whiteTexture());
-    try drawSceneRaw(&snap_hp2, sf_shader, .{ .slot = slot }, &batch);
-    try batch.flush(&nb);
-    nb.endPass();
-    nb.endFrame();
-    const hp2_tris = nb.stats.triangle_count;
-
-    // Each HP pip renders a 2-layer diamond (4 + 4 = 8 tris); 2 HP pips add 16 tris over solid block.
-    try std.testing.expectEqual(solid_tris + 16, hp2_tris);
+test "Tidal arcs share a 4.2 second cycle and reverse travel at the same fixed radius" {
+    for ([_]f32{ 0, 0.8, 1.9, 3.2 }) |t| {
+        const pull = WellUniforms.at(t, false);
+        const push = WellUniforms.at(t, true);
+        try std.testing.expectApproxEqAbs(@as(f32, 1), pull.u_progress + push.u_progress, 1e-5);
+        try std.testing.expectApproxEqAbs(pull.u_progress, WellUniforms.at(t + 4.2, false).u_progress, 1e-5);
+        try std.testing.expectEqual(pull.u_extent, push.u_extent);
+        try std.testing.expectEqual(@as(f32, 1), push.u_push);
+        try std.testing.expectEqual(@as(f32, 0), pull.u_push);
+    }
+    try std.testing.expect(WellUniforms.at(0, false).u_progress < WellUniforms.at(1, false).u_progress);
 }
 
-test "wellParallaxTilt points toward arena center, scales with strength, and stays bounded" {
-    const center: types.Vec2 = .{ .x = types.WORLD_WIDTH * 0.5, .y = types.WORLD_HEIGHT * 0.5 };
-    const zero_tilt = wellParallaxTilt(center, 0.5);
-    try std.testing.expectEqual(@as(f32, 0.0), zero_tilt[0]);
-    try std.testing.expectEqual(@as(f32, 0.0), zero_tilt[1]);
+test "Targets and breakable walls show a diamond per remaining hit and solids have none" {
+    var batch = try SortedBatch.init(std.testing.allocator, .{});
+    defer batch.deinit();
+    const vp = fitPlayfield(.{ .x = 0, .y = 0, .width = 1200, .height = 720 }, .{ 0, 0 });
+    var snap: RenderSnapshot = .{};
+    snap.block_count = 1;
+    snap.target_count = 1;
+    snap.targets[0] = .{ .radius = 28, .max_hp = 10 };
+    snap.blocks[0] = .{ .half_extents = .{ .x = 14, .y = 32 }, .max_hp = 10 };
+    const st = &style_mod.tidal_arcs;
+    for ([_]u8{ 1, 2, 3, 6, 10, 0 }) |hp| {
+        batch.reset(.invalid);
+        snap.blocks[0].hp = hp;
+        if (hp == 0) snap.blocks[0].max_hp = 0;
+        snap.targets[0].hp = hp;
+        try drawBlocks(vp, &snap, st, &batch);
+        try drawTargets(vp, &snap, st, &batch);
+        var block_verts: usize = 0;
+        var target_verts: usize = 0;
+        for (batch.verts.items) |v| {
+            if (v.color.eql(st.block_pip)) block_verts += 1;
+            if (v.color.eql(st.goal_hot)) target_verts += 1;
+        }
+        // Each diamond is a four-sided fan with one center vertex.
+        try std.testing.expectEqual(@as(usize, hp) * 5, block_verts);
+        try std.testing.expectEqual(block_verts, target_verts);
+    }
+}
 
-    // Well in upper-right quadrant tilts down-left (toward arena center: -x, +y).
-    const off_well: types.Vec2 = .{ .x = 920.0, .y = 180.0 };
-    const weak = wellParallaxTilt(off_well, 0.0);
-    const strong = wellParallaxTilt(off_well, 1.0);
-    try std.testing.expect(weak[0] < 0.0 and weak[1] > 0.0);
-    try std.testing.expect(strong[0] < weak[0] and strong[1] > weak[1]);
+test "Both trails break at gates and the live shot suppresses the aim ray" {
+    var batch = try SortedBatch.init(std.testing.allocator, .{});
+    defer batch.deinit();
+    const vp = fitPlayfield(.{ .x = 0, .y = 0, .width = 1200, .height = 720 }, .{ 0, 0 });
+    const st = &style_mod.tidal_arcs;
+    var snap: RenderSnapshot = .{};
+    snap.preview_count = 2;
+    snap.preview_points[0] = .{ .x = 10 };
+    snap.preview_points[1] = .{ .x = 500 };
+    snap.projectile = .{ .active = true, .pos = .{ .x = 860 } };
+    snap.active_trail.push(.{ .x = 50 });
+    snap.active_trail.push(.{ .x = 100 });
+    snap.active_trail.pushBreak(.{ .x = 800 });
+    snap.active_trail.push(.{ .x = 840 });
+    snap.ghost_count = 1;
+    snap.ghost_trails[0] = snap.active_trail;
+    try drawAimRay(vp, &snap, st, &batch);
+    try std.testing.expectEqual(0, batch.items.items.len);
+    try drawActiveProjectile(vp, &snap, st, &batch);
+    try drawGhostTrails(vp, &snap, st, &batch);
+    try std.testing.expectEqual(2, batch.items.items.len);
+    // Check triangles, since the batch merges all geometry on each layer.
+    const indices = batch.raw_indices.items;
+    var i: usize = 0;
+    while (i < indices.len) : (i += 3) {
+        const x = batch.verts.items[indices[i]].x;
+        for (indices[i..][1..3]) |vi| try std.testing.expect(@abs(batch.verts.items[vi].x - x) <= 50);
+    }
+}
 
-    // Even at extreme corner coordinates, tilt stays strictly inside the monotonic shader bound (< 0.85).
-    const corner = wellParallaxTilt(.{ .x = 0.0, .y = 0.0 }, 1.0);
-    const corner_len = @sqrt(corner[0] * corner[0] + corner[1] * corner[1]);
-    try std.testing.expect(corner[0] > 0.0 and corner[1] > 0.0);
-    try std.testing.expect(corner_len < 0.85);
+test "A physics sample ahead of the interpolated shot cannot protrude past its head" {
+    var batch = try SortedBatch.init(std.testing.allocator, .{});
+    defer batch.deinit();
+    const vp = fitPlayfield(.{ .x = 0, .y = 0, .width = 1200, .height = 720 }, .{ 0, 0 });
+    for ([_]f32{ -1, 1 }) |dir| {
+        batch.reset(.invalid);
+        var snap: RenderSnapshot = .{};
+        snap.projectile = .{ .active = true, .pos = .{ .x = 600 }, .vel = .{ .x = dir * 600 } };
+        snap.active_trail.push(.{ .x = 600 - dir * 12 });
+        snap.active_trail.push(.{ .x = 600 + dir * 8 });
+        try drawActiveProjectile(vp, &snap, &style_mod.tidal_arcs, &batch);
+        var has_tail = false;
+        for (batch.verts.items) |v| {
+            const along = dir * (v.x - 600);
+            try std.testing.expect(along <= 5);
+            if (along < -10) has_tail = true;
+        }
+        try std.testing.expect(has_tail);
+    }
 }
