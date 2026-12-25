@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 12: Push and Pull",
+  "meta": {
+    "chapter": 12,
+    "group": "BW",
+    "elements": "black_hole,white_hole",
+    "course_par": 8
+  },
+  "levels": [
+    "bw_01_relay.level.json",
+    "bw_02_countersteer.level.json",
+    "bw_03_return_lane.level.json"
+  ]
+}

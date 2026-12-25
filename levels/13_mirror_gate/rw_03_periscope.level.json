@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "rw_03_periscope",
+  "name": "Periscope",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 3
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 525.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "block",
+      "pos": { "x": 215.0, "y": 197.5 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 197.5 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "reflector",
+      "pos": { "x": 355.0, "y": 435.0 },
+      "rot": -0.938114,
+      "shape": { "type": "segment", "half_length": 108.0, "thickness": 6.0 },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 4,
+      "kind": "wormhole",
+      "pos": { "x": 347.0, "y": 205.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 34.0 },
+      "props": {},
+      "links": { "pair": 5 },
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 5,
+      "kind": "wormhole",
+      "pos": { "x": 805.0, "y": 510.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 34.0 },
+      "props": {},
+      "links": { "pair": 4 },
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 6,
+      "kind": "block",
+      "pos": { "x": 540.0, "y": 360.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 22.0, "half_h": 360.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 7,
+      "kind": "reflector",
+      "pos": { "x": 805.0, "y": 210.0 },
+      "rot": -0.619592,
+      "shape": { "type": "segment", "half_length": 110.0, "thickness": 6.0 },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 8,
+      "kind": "target",
+      "pos": { "x": 1085.0, "y": 315.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 30.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

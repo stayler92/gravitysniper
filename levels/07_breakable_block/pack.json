@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 7: Breakable Block",
+  "meta": {
+    "chapter": 7,
+    "group": "BB",
+    "elements": "breakable_block",
+    "course_par": 11
+  },
+  "levels": [
+    "bb_01_first_crack.level.json",
+    "bb_02_thin_ice.level.json",
+    "bb_03_fault_line.level.json"
+  ]
+}

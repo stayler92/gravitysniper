@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "bw_02_countersteer",
+  "name": "Countersteer",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 2
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 480.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "black_hole",
+      "pos": { "x": 380.0, "y": 240.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 24.0 },
+      "props": {
+        "mass": 3600.0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "white_hole",
+      "pos": { "x": 800.0, "y": 205.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 24.0 },
+      "props": {
+        "mass": 3500.0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 4,
+      "kind": "block",
+      "pos": { "x": 735.0, "y": 556.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 28.0, "half_h": 164.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 5,
+      "kind": "target",
+      "pos": { "x": 1060.0, "y": 385.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 32.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

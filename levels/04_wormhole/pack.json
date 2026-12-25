@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 4: Wormhole Solo",
+  "meta": {
+    "chapter": 4,
+    "group": "WP",
+    "elements": "wormhole",
+    "course_par": 7
+  },
+  "levels": [
+    "wp_01_fold_space.level.json",
+    "wp_02_exit_vector.level.json",
+    "wp_03_double_exposure.level.json"
+  ]
+}

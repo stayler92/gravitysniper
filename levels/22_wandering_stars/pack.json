@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 22: Wandering Stars",
+  "meta": {
+    "chapter": 22,
+    "group": "BP",
+    "elements": "black_hole,patrol",
+    "course_par": 8
+  },
+  "levels": [
+    "bp_01_high_tide.level.json",
+    "bp_02_undertow.level.json",
+    "bp_03_conjunction.level.json"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 10: Patrol",
+  "meta": {
+    "chapter": 10,
+    "group": "PT",
+    "elements": "patrol",
+    "course_par": 8
+  },
+  "levels": [
+    "pt_01_pendulum.level.json",
+    "pt_02_on_the_turn.level.json",
+    "pt_03_sliding_doors.level.json"
+  ]
+}

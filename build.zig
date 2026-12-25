@@ -173,6 +173,8 @@ pub fn build(b: *std.Build) void {
         .root_module = exe.root_module,
     });
     const run_exe_tests = b.addRunArtifact(exe_tests);
+    // Course replays read the editable levels/ tree at runtime, outside the compiler cache.
+    run_exe_tests.has_side_effects = true;
 
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_zstorage_tests.step);

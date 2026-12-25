@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "bp_03_conjunction",
+  "name": "Conjunction",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 3
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 400.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "black_hole",
+      "pos": { "x": 370.0, "y": 260.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 22.0 },
+      "props": {
+        "mass": 3200.0
+      },
+      "links": {},
+      "motion": { "type": "patrol", "dx": 0.0, "dy": 92.0, "freq_hz": 0.18, "phase": 0.0 }
+    },
+    {
+      "id": 3,
+      "kind": "black_hole",
+      "pos": { "x": 830.0, "y": 470.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 24.0 },
+      "props": {
+        "mass": 3800.0
+      },
+      "links": {},
+      "motion": { "type": "patrol", "dx": 0.0, "dy": -92.0, "freq_hz": 0.18, "phase": 0.0 }
+    },
+    {
+      "id": 4,
+      "kind": "block",
+      "pos": { "x": 600.0, "y": 133.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 133.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 5,
+      "kind": "block",
+      "pos": { "x": 600.0, "y": 547.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 173.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 6,
+      "kind": "target",
+      "pos": { "x": 1070.0, "y": 435.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 40.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

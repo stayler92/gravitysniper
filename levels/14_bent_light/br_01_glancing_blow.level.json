@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "br_01_glancing_blow",
+  "name": "Glancing Blow",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 2,
+    "hole_index": 1
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 435.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "black_hole",
+      "pos": { "x": 335.0, "y": 185.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 24.0 },
+      "props": {
+        "mass": 3600.0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "block",
+      "pos": { "x": 230.0, "y": 151.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 151.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 4,
+      "kind": "reflector",
+      "pos": { "x": 705.0, "y": 150.0 },
+      "rot": 0.0,
+      "shape": { "type": "segment", "half_length": 155.0, "thickness": 6.0 },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 5,
+      "kind": "block",
+      "pos": { "x": 680.0, "y": 492.5 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 30.0, "half_h": 227.5 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 6,
+      "kind": "target",
+      "pos": { "x": 1060.0, "y": 405.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 40.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

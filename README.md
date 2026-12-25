@@ -2,15 +2,15 @@
 
 **Gravity Sniper** is a 2D precision physics "Cosmic Golf" game built in **Zig**, featuring a deterministic headless ECS simulation ([`zecs`](https://github.com/stayler92/zecs)), a pure-Zig `comptime`-verified 2D rendering engine (`zrend`), a declarative UI shell ([`clay.zig`](https://github.com/nicbarker/clay)), and a thin [Raylib 6.2](https://github.com/raysan5/raylib) platform backend.
 
-Aim from a fixed tee, dial in launch power, and bend shots around attractive Black Holes, repulsive White Holes, angled light-barrier Reflectors, Speed Zones, and paired Wormholes across a 10-hole course rendered in a Tron-inspired neon-on-obsidian visual style with a warped spacetime grid and multi-pass GPU bloom.
+Aim from a fixed tee, dial in launch power, and bend shots through a neon playfield with a warped spacetime grid and multi-pass GPU bloom.
 
 ---
 
 ## Gameplay Overview
 
 - **Two Play Modes**
-  - **Course Mode (Ranked):** Play all 10 handcrafted holes sequentially (Course Par: **30**) with universal gravity physics, no mid-hole freebies, and local leaderboard submission.
-  - **Practice Mode (Unranked):** Jump directly to any hole (`1–10`) with instant hole replay.
+  - **Course Mode (Ranked):** Play the selected chapter in order and submit your score to its local leaderboard.
+  - **Practice Mode (Unranked):** Jump directly to any hole in the selected chapter and replay it freely.
 - **Six Interactive Space Hazards & Mechanics**
   - **Black Holes** (`mass > 0`): Two orange arcs spiral toward a dark core that pulls shots inward.
   - **White Holes** (`mass < 0`): Pale blue arcs spiral away from a core that pushes shots outward. Contact with either kind of core ends the shot.
@@ -19,15 +19,9 @@ Aim from a fixed tee, dial in launch power, and bend shots around attractive Bla
   - **Wormholes:** Bidirectional paired portals with seamless trail discontinuity tracking.
   - **Monolith Blocks & Objectives:** Static or moving solid/destructible barriers and target goals.
 
-### Shipped 10-Hole Course
+### Chapter progression
 
-| Hole | Name | Par | Hole | Name | Par |
-| ---: | :--- | :-: | ---: | :--- | :-: |
-| 1 | First Pull | 2 | 6 | Afterburner | 3 |
-| 2 | Orbital Cadence | 2 | 7 | Nebula Hook | 3 |
-| 3 | Mirror Bank | 3 | 8 | Event Warp | 3 |
-| 4 | White Crest | 3 | 9 | Ricochet Rift | 4 |
-| 5 | Binary Slalom | 3 | 10 | Cosmic Finale | 4 |
+Choose from **24 chapters and 74 holes** on the title screen. Start with [Black Hole Solo](levels/01_black_hole/pack.json) to learn how power changes a curve. Later chapters combine bank shots, portals, moving goals and destructible cover. The [chapter guide](levels/README.md) lists each pack and the skills it teaches.
 
 ### Default Controls
 

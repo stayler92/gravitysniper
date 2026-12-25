@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "bd_01_deep_dive",
+  "name": "Deep Dive",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 2,
+    "hole_index": 1
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 465.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "decelerator",
+      "pos": { "x": 320.0, "y": 460.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 104.0, "half_h": 135.0 },
+      "props": {
+        "rate": 1.3
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "block",
+      "pos": { "x": 478.0, "y": 167.5 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 167.5 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 4,
+      "kind": "black_hole",
+      "pos": { "x": 670.0, "y": 295.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 24.0 },
+      "props": {
+        "mass": 4200.0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 5,
+      "kind": "target",
+      "pos": { "x": 1070.0, "y": 200.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 40.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

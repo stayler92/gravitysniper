@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 2: White Hole Solo",
+  "meta": {
+    "chapter": 2,
+    "group": "WH",
+    "elements": "white_hole",
+    "course_par": 13
+  },
+  "levels": [
+    "wh_01_first_push.level.json",
+    "wh_02_wide_berth.level.json",
+    "wh_03_punch_through.level.json",
+    "wh_04_crosswind.level.json",
+    "wh_05_off_centre.level.json"
+  ]
+}

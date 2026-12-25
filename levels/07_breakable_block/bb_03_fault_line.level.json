@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "bb_03_fault_line",
+  "name": "Fault Line",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 3
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 360.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "block",
+      "pos": { "x": 785.0, "y": 294.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 28.0, "half_h": 66.0 },
+      "props": {
+        "max_hp": 2
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "block",
+      "pos": { "x": 785.0, "y": 426.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 28.0, "half_h": 66.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 4,
+      "kind": "target",
+      "pos": { "x": 1010.0, "y": 360.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 66.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

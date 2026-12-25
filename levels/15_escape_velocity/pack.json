@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 15: Escape Velocity",
+  "meta": {
+    "chapter": 15,
+    "group": "WW",
+    "elements": "white_hole,wormhole",
+    "course_par": 8
+  },
+  "levels": [
+    "ww_01_side_pocket.level.json",
+    "ww_02_kickback.level.json",
+    "ww_03_thread_the_eye.level.json"
+  ]
+}

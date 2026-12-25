@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 18: Breach",
+  "meta": {
+    "chapter": 18,
+    "group": "BM",
+    "elements": "breakable_block,multiple_targets",
+    "course_par": 15
+  },
+  "levels": [
+    "bm_01_one_door.level.json",
+    "bm_02_split_decision.level.json",
+    "bm_03_economy_of_fire.level.json"
+  ]
+}

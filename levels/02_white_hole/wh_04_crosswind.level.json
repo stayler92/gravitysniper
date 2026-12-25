@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "wh_04_crosswind",
+  "name": "Crosswind",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 4
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 450.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "white_hole",
+      "pos": { "x": 395.0, "y": 570.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 24.0 },
+      "props": {
+        "mass": 2400.0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "white_hole",
+      "pos": { "x": 815.0, "y": 210.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 24.0 },
+      "props": {
+        "mass": 3800.0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 4,
+      "kind": "block",
+      "pos": { "x": 365.0, "y": 208.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 208.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 5,
+      "kind": "block",
+      "pos": { "x": 860.0, "y": 550.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 170.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 6,
+      "kind": "target",
+      "pos": { "x": 1060.0, "y": 380.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 30.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "rt_01_second_strike",
+  "name": "Second Strike",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 1
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 355.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "target",
+      "pos": { "x": 940.0, "y": 355.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 44.0 },
+      "props": {
+        "max_hp": 2
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

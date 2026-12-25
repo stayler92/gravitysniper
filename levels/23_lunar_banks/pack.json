@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 23: Lunar Banks",
+  "meta": {
+    "chapter": 23,
+    "group": "RO",
+    "elements": "reflector,orbit",
+    "course_par": 8
+  },
+  "levels": [
+    "ro_01_moonshot.level.json",
+    "ro_02_eclipse.level.json",
+    "ro_03_wax_and_wane.level.json"
+  ]
+}

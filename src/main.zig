@@ -102,6 +102,7 @@ test "executable modules test discovery" {
     }
     _ = @import("platform/audio_raylib.zig");
     _ = @import("platform/content_storage.zig");
+    _ = @import("platform/campaign_test.zig");
     _ = @import("platform/controls.zig");
     _ = @import("platform/display_raylib.zig");
     _ = @import("platform/font_raylib.zig");

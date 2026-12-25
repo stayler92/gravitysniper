@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "br_03_twin_crowns",
+  "name": "Twin Crowns",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 3
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 360.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "black_hole",
+      "pos": { "x": 535.0, "y": 360.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 32.0 },
+      "props": {
+        "mass": 5500.0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "reflector",
+      "pos": { "x": 700.0, "y": 105.0 },
+      "rot": 0.122173,
+      "shape": { "type": "segment", "half_length": 135.0, "thickness": 6.0 },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 4,
+      "kind": "reflector",
+      "pos": { "x": 700.0, "y": 615.0 },
+      "rot": -0.122173,
+      "shape": { "type": "segment", "half_length": 135.0, "thickness": 6.0 },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 5,
+      "kind": "block",
+      "pos": { "x": 240.0, "y": 121.5 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 121.5 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 6,
+      "kind": "block",
+      "pos": { "x": 240.0, "y": 598.5 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 121.5 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 7,
+      "kind": "block",
+      "pos": { "x": 700.0, "y": 360.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 25.0, "half_h": 200.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 8,
+      "kind": "target",
+      "pos": { "x": 1070.0, "y": 360.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 36.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

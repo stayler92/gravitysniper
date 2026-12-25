@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "wp_02_exit_vector",
+  "name": "Exit Vector",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 2,
+    "hole_index": 2
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 490.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "wormhole",
+      "pos": { "x": 370.0, "y": 435.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 46.0 },
+      "props": {},
+      "links": { "pair": 3 },
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "wormhole",
+      "pos": { "x": 765.0, "y": 270.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 46.0 },
+      "props": {},
+      "links": { "pair": 2 },
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 4,
+      "kind": "block",
+      "pos": { "x": 570.0, "y": 360.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 24.0, "half_h": 360.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 5,
+      "kind": "target",
+      "pos": { "x": 1060.0, "y": 176.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 32.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

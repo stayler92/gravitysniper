@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 6: Decelerator Solo",
+  "meta": {
+    "chapter": 6,
+    "group": "DC",
+    "elements": "decelerator",
+    "course_par": 7
+  },
+  "levels": [
+    "dc_01_soft_landing.level.json",
+    "dc_02_dead_calm.level.json",
+    "dc_03_last_second.level.json"
+  ]
+}

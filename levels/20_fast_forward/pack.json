@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 20: Fast Forward",
+  "meta": {
+    "chapter": 20,
+    "group": "AP",
+    "elements": "accelerator,patrol",
+    "course_par": 8
+  },
+  "levels": [
+    "ap_01_head_start.level.json",
+    "ap_02_late_surge.level.json",
+    "ap_03_photo_finish.level.json"
+  ]
+}

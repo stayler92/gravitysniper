@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 5: Accelerator Solo",
+  "meta": {
+    "chapter": 5,
+    "group": "AC",
+    "elements": "accelerator",
+    "course_par": 4
+  },
+  "levels": [
+    "ac_01_green_light.level.json",
+    "ac_02_long_burn.level.json"
+  ]
+}

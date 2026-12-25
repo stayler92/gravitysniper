@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 24: Gravity Sniper",
+  "meta": {
+    "chapter": 24,
+    "group": "BAP",
+    "elements": "black_hole,accelerator,patrol",
+    "course_par": 10
+  },
+  "levels": [
+    "bap_01_rendezvous.level.json",
+    "bap_02_moving_mass.level.json",
+    "bap_03_launch_window.level.json"
+  ]
+}

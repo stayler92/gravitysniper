@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 9: Multiple Targets",
+  "meta": {
+    "chapter": 9,
+    "group": "MT",
+    "elements": "multiple_targets",
+    "course_par": 10
+  },
+  "levels": [
+    "mt_01_fork_in_the_road.level.json",
+    "mt_02_in_tandem.level.json",
+    "mt_03_trident.level.json"
+  ]
+}

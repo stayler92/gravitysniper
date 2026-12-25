@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 21: Slow Motion",
+  "meta": {
+    "chapter": 21,
+    "group": "DP",
+    "elements": "decelerator,patrol",
+    "course_par": 8
+  },
+  "levels": [
+    "dp_01_long_lead.level.json",
+    "dp_02_late_brake.level.json",
+    "dp_03_by_a_whisker.level.json"
+  ]
+}

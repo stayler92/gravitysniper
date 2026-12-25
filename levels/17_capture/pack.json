@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 17: Capture",
+  "meta": {
+    "chapter": 17,
+    "group": "BD",
+    "elements": "black_hole,decelerator",
+    "course_par": 8
+  },
+  "levels": [
+    "bd_01_deep_dive.level.json",
+    "bd_02_long_chord.level.json",
+    "bd_03_falling_star.level.json"
+  ]
+}

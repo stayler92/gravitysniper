@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 11: Orbit",
+  "meta": {
+    "chapter": 11,
+    "group": "OR",
+    "elements": "orbit",
+    "course_par": 7
+  },
+  "levels": [
+    "or_01_daybreak.level.json",
+    "or_02_retrograde.level.json",
+    "or_03_crescent.level.json"
+  ]
+}

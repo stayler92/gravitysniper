@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 3: Reflector Solo",
+  "meta": {
+    "chapter": 3,
+    "group": "RF",
+    "elements": "reflector",
+    "course_par": 7
+  },
+  "levels": [
+    "rf_01_backboard.level.json",
+    "rf_02_bevel.level.json",
+    "rf_03_blind_corner.level.json"
+  ]
+}

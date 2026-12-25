@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "bb_02_thin_ice",
+  "name": "Thin Ice",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 5,
+    "hole_index": 2
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 495.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "block",
+      "pos": { "x": 420.0, "y": 400.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 66.0, "half_h": 94.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "block",
+      "pos": { "x": 730.0, "y": 310.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 12.0, "half_h": 94.0 },
+      "props": {
+        "max_hp": 2
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 4,
+      "kind": "target",
+      "pos": { "x": 1040.0, "y": 225.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 36.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

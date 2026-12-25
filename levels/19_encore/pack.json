@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 19: Encore",
+  "meta": {
+    "chapter": 19,
+    "group": "RP",
+    "elements": "reinforced_target,patrol",
+    "course_par": 12
+  },
+  "levels": [
+    "rp_01_there_and_back.level.json",
+    "rp_02_second_window.level.json",
+    "rp_03_hat_trick.level.json"
+  ]
+}

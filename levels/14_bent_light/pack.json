@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 14: Bent Light",
+  "meta": {
+    "chapter": 14,
+    "group": "BR",
+    "elements": "black_hole,reflector",
+    "course_par": 8
+  },
+  "levels": [
+    "br_01_glancing_blow.level.json",
+    "br_02_rebound.level.json",
+    "br_03_twin_crowns.level.json"
+  ]
+}

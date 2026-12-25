@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "dp_02_late_brake",
+  "name": "Late Brake",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 2
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 520.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "decelerator",
+      "pos": { "x": 660.0, "y": 330.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 155.0 },
+      "props": {
+        "rate": 1.1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "block",
+      "pos": { "x": 470.0, "y": 169.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 169.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 4,
+      "kind": "block",
+      "pos": { "x": 470.0, "y": 589.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 131.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 5,
+      "kind": "target",
+      "pos": { "x": 1020.0, "y": 235.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 35.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "patrol", "dx": 68.0, "dy": 125.0, "freq_hz": 0.23, "phase": 0.0 }
+    }
+  ]
+}

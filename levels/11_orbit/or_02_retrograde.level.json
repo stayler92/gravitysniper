@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "or_02_retrograde",
+  "name": "Retrograde",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 2,
+    "hole_index": 2
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 405.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "target",
+      "pos": { "x": 900.0, "y": 350.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 42.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "orbit", "radius": 160.0, "angular_vel": -0.88, "phase": 0.0 }
+    }
+  ]
+}

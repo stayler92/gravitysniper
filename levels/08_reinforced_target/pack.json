@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 8: Reinforced Target",
+  "meta": {
+    "chapter": 8,
+    "group": "RT",
+    "elements": "reinforced_target",
+    "course_par": 7
+  },
+  "levels": [
+    "rt_01_second_strike.level.json",
+    "rt_02_three_of_a_kind.level.json"
+  ]
+}

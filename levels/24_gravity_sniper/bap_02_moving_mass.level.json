@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "bap_02_moving_mass",
+  "name": "Moving Mass",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 2
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 275.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "accelerator",
+      "pos": { "x": 380.0, "y": 300.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 126.0 },
+      "props": {
+        "rate": 1.7
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "black_hole",
+      "pos": { "x": 735.0, "y": 450.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 26.0 },
+      "props": {
+        "mass": 5300.0
+      },
+      "links": {},
+      "motion": { "type": "patrol", "dx": 0.0, "dy": 115.0, "freq_hz": 0.2, "phase": 0.0 }
+    },
+    {
+      "id": 4,
+      "kind": "block",
+      "pos": { "x": 550.0, "y": 133.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 133.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 5,
+      "kind": "block",
+      "pos": { "x": 550.0, "y": 539.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 16.0, "half_h": 181.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 6,
+      "kind": "target",
+      "pos": { "x": 1060.0, "y": 440.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 34.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

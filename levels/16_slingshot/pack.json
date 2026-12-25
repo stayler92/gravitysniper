@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 16: Slingshot",
+  "meta": {
+    "chapter": 16,
+    "group": "BA",
+    "elements": "black_hole,accelerator",
+    "course_par": 8
+  },
+  "levels": [
+    "ba_01_flyby.level.json",
+    "ba_02_short_chord.level.json",
+    "ba_03_between_stars.level.json"
+  ]
+}

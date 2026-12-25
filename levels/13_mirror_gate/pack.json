@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "name": "Chapter 13: Mirror Gate",
+  "meta": {
+    "chapter": 13,
+    "group": "RW",
+    "elements": "reflector,wormhole",
+    "course_par": 8
+  },
+  "levels": [
+    "rw_01_right_angle.level.json",
+    "rw_02_far_side.level.json",
+    "rw_03_periscope.level.json"
+  ]
+}

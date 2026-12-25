@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "mt_01_fork_in_the_road",
+  "name": "Fork in the Road",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 1
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 360.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "target",
+      "pos": { "x": 915.0, "y": 170.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 38.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "target",
+      "pos": { "x": 915.0, "y": 550.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 38.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}

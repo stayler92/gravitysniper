@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "game": "gravity_sniper",
+  "id": "br_02_rebound",
+  "name": "Rebound",
+  "bounds": { "width": 1200.0, "height": 720.0 },
+  "meta": {
+    "par": 3,
+    "hole_index": 2
+  },
+  "entities": [
+    {
+      "id": 1,
+      "kind": "tee",
+      "pos": { "x": 72.0, "y": 200.0 },
+      "rot": 0.0,
+      "shape": { "type": "point" },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 2,
+      "kind": "reflector",
+      "pos": { "x": 360.0, "y": 580.0 },
+      "rot": -0.10472,
+      "shape": { "type": "segment", "half_length": 145.0, "thickness": 6.0 },
+      "props": {},
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 3,
+      "kind": "black_hole",
+      "pos": { "x": 670.0, "y": 405.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 24.0 },
+      "props": {
+        "mass": 4400.0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 4,
+      "kind": "block",
+      "pos": { "x": 385.0, "y": 235.0 },
+      "rot": 0.0,
+      "shape": { "type": "rect", "half_w": 18.0, "half_h": 235.0 },
+      "props": {
+        "max_hp": 0
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    },
+    {
+      "id": 5,
+      "kind": "target",
+      "pos": { "x": 1030.0, "y": 115.0 },
+      "rot": 0.0,
+      "shape": { "type": "circle", "radius": 40.0 },
+      "props": {
+        "max_hp": 1
+      },
+      "links": {},
+      "motion": { "type": "static" }
+    }
+  ]
+}
