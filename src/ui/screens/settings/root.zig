@@ -17,6 +17,8 @@ const space = theme.space;
 const radius = theme.radius;
 
 pub const CARD_WIDTH: f32 = 680.0;
+// Leave the modal backdrop margin even on the minimum logical canvas.
+const CARD_HEIGHT = @import("../../display.zig").MIN_LOGICAL_UI_HEIGHT - 2 * space.lg;
 pub const CONTROL_COL_WIDTH: f32 = 380.0;
 
 pub fn build(ui: *UiShell, view: UiView) void {
@@ -31,9 +33,9 @@ pub fn build(ui: *UiShell, view: UiView) void {
     clay.open(clay.ElementId.initStatic("settings_card"), .{
         .layout = .{
             .layout_direction = .top_to_bottom,
-            .sizing = .{ .width = clay.SizingAxis.fixed(CARD_WIDTH), .height = clay.SizingAxis.fit(.{}) },
-            .padding = clay.Padding.axes(24, 18),
-            .child_gap = 12,
+            .sizing = clay.Sizing.fixed(CARD_WIDTH, CARD_HEIGHT),
+            .padding = clay.Padding.axes(24, 16),
+            .child_gap = 10,
         },
         .background_color = colors.card_bg,
         .corner_radius = clay.CornerRadius.all(radius.lg),
@@ -69,10 +71,56 @@ pub fn build(ui: *UiShell, view: UiView) void {
 
     widgets.divider();
 
-    switch (view.settings_tab) {
-        .display => display_tab.build(ui, view),
-        .audio => audio_tab.build(ui, view),
-        .controls => controls_tab.build(ui, view),
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .layout_direction = .top_to_bottom,
+                .sizing = clay.Sizing.grow_both,
+                .child_gap = space.sm,
+            },
+        });
+        defer clay.close();
+
+        switch (view.settings_tab) {
+            .display => display_tab.build(ui, view),
+            .audio => audio_tab.build(ui, view),
+            .controls => controls_tab.build(ui, view),
+        }
+    }
+
+    widgets.divider();
+    buildFooter(ui, view);
+}
+
+fn buildFooter(ui: *UiShell, view: UiView) void {
+    const pending = view.settings_tab == .display and display_tab.hasPendingChanges(view);
+    clay.openAuto(.{
+        .layout = .{
+            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(38) },
+            .child_gap = space.sm,
+            .child_alignment = .{ .y = .center },
+        },
+    });
+    defer clay.close();
+
+    if (view.settings_tab == .controls and widgets.sizedButton(ui, "controls_reset", "Reset Defaults", 140, 38, .secondary, .{})) {
+        ui.emit(.reset_bindings);
+    }
+
+    widgets.spacer();
+    if (view.settings_tab == .display and widgets.styledButton(ui, "settings_apply_display", "Apply Changes", .{
+        .width = 176,
+        .height = 38,
+        .variant = .primary,
+        .focus = .{ .focusable = pending, .preferred = pending },
+        .enabled = pending,
+    })) {
+        ui.emit(.apply_display_mode);
+    }
+    if (widgets.sizedButton(ui, "settings_back", "Back", 140, 38, if (pending) .secondary else .primary, .{
+        .preferred = !pending and view.settings_tab != .controls,
+    })) {
+        ui.emit(.close_settings);
     }
 }
 
@@ -127,6 +175,18 @@ fn buildDisplayConfirmCard(ui: *UiShell, confirm: contract.DisplayConfirmView, f
     }
 }
 
+/// Center the short Display and Audio lists above their status strip.
+pub fn openSettingList() void {
+    clay.openAuto(.{
+        .layout = .{
+            .layout_direction = .top_to_bottom,
+            .sizing = clay.Sizing.grow_both,
+            .child_alignment = .{ .y = .center },
+            .child_gap = space.lg,
+        },
+    });
+}
+
 /// Opens a two-column horizontal setting row: left label + fixed-width right control column.
 /// Pair with `closeSettingRow()`.
 pub fn openSettingRow(label: []const u8) void {
@@ -168,28 +228,6 @@ pub fn openInfoStrip() void {
         .corner_radius = clay.CornerRadius.all(radius.sm),
         .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
     });
-}
-
-/// Opens a right-aligned modal footer action row. Pair with `defer clay.close();`.
-pub fn openFooterBar() void {
-    clay.openAuto(.{
-        .layout = .{
-            .layout_direction = .left_to_right,
-            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
-            .child_gap = space.sm,
-            .child_alignment = .{ .x = .right, .y = .center },
-        },
-    });
-}
-
-pub fn footerButton(
-    ui: *UiShell,
-    comptime id_label: []const u8,
-    label: []const u8,
-    variant: widgets.ButtonVariant,
-    opts: contract.FocusOpts,
-) bool {
-    return widgets.sizedButton(ui, id_label, label, 140, 38, variant, opts);
 }
 
 fn tabButton(ui: *UiShell, comptime id_label: []const u8, label: []const u8, active: bool) bool {

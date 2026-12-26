@@ -11,6 +11,13 @@ const UiView = root.UiView;
 const colors = theme.colors;
 const radius = theme.radius;
 
+pub fn hasPendingChanges(view: UiView) bool {
+    const draft = view.display_draft;
+    const active = view.display_config;
+    return draft.window_mode != active.window_mode or
+        (!draft.window_mode.usesNativeResolution(view.fullscreen_native) and !draft.window_resolution.eql(active.window_resolution));
+}
+
 pub fn build(ui: *UiShell, view: UiView) void {
     const draft = view.display_draft;
     const active = view.display_config;
@@ -19,13 +26,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
     const native = draft.window_mode.usesNativeResolution(view.fullscreen_native);
 
     {
-        clay.openAuto(.{
-            .layout = .{
-                .layout_direction = .top_to_bottom,
-                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
-                .child_gap = 8,
-            },
-        });
+        root.openSettingList();
         defer clay.close();
 
         // 1. Display Mode
@@ -159,7 +160,6 @@ pub fn build(ui: *UiShell, view: UiView) void {
         }
     }
 
-    const has_pending = draft.window_mode != active.window_mode or (!native and !draft.window_resolution.eql(active.window_resolution));
     {
         root.openInfoStrip();
         defer clay.close();
@@ -175,9 +175,9 @@ pub fn build(ui: *UiShell, view: UiView) void {
                 }),
                 theme.coloredText(theme.font.small, colors.accent_gold),
             );
-        } else if (has_pending) {
+        } else if (hasPendingChanges(view)) {
             clay.textStatic(
-                "Display Mode / Resolution changes require clicking Apply Changes (10s auto-revert safety).",
+                "Click Apply Changes to try this display for 10 seconds.",
                 theme.coloredText(theme.font.small, colors.accent_cyan),
             );
         } else {
@@ -194,28 +194,6 @@ pub fn build(ui: *UiShell, view: UiView) void {
                 }),
                 theme.mutedText(),
             );
-        }
-    }
-
-    widgets.divider();
-
-    {
-        root.openFooterBar();
-        defer clay.close();
-        widgets.spacer();
-
-        if (widgets.styledButton(ui, "settings_apply_display", "Apply Changes", .{
-            .width = 176,
-            .height = 38,
-            .variant = .primary,
-            .focus = .{ .focusable = has_pending, .preferred = has_pending },
-            .enabled = has_pending,
-        })) {
-            ui.emit(.apply_display_mode);
-        }
-
-        if (root.footerButton(ui, "settings_back", "Back", if (has_pending) .secondary else .primary, .{ .preferred = !has_pending })) {
-            ui.emit(.close_settings);
         }
     }
 }

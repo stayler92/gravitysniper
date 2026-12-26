@@ -26,7 +26,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
             .layout = .{
                 .layout_direction = .top_to_bottom,
                 .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
-                .child_gap = 6,
+                .child_gap = 5,
             },
         });
         defer clay.close();
@@ -42,23 +42,6 @@ pub fn build(ui: *UiShell, view: UiView) void {
             )) {
                 ui.emit(.{ .begin_rebind = action });
             }
-        }
-    }
-
-    widgets.divider();
-
-    {
-        root.openFooterBar();
-        defer clay.close();
-
-        if (root.footerButton(ui, "controls_reset", "Reset Defaults", .secondary, .{})) {
-            ui.emit(.reset_bindings);
-        }
-
-        widgets.spacer();
-
-        if (root.footerButton(ui, "settings_back", "Back", .primary, .{})) {
-            ui.emit(.close_settings);
         }
     }
 }
@@ -91,7 +74,7 @@ fn keybindRow(
 
     clay.open(elem_id, .{
         .layout = .{
-            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(36) },
+            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(35) },
             .padding = clay.Padding.axes(14, 6),
             .child_alignment = .{ .x = .left, .y = .center },
         },

@@ -15,13 +15,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
     const cfg = view.audio_config;
 
     {
-        clay.openAuto(.{
-            .layout = .{
-                .layout_direction = .top_to_bottom,
-                .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
-                .child_gap = 8,
-            },
-        });
+        root.openSettingList();
         defer clay.close();
 
         inline for (ui_audio.AudioChannel.all) |ch| {
@@ -58,18 +52,6 @@ pub fn build(ui: *UiShell, view: UiView) void {
                 }),
                 theme.mutedText(),
             );
-        }
-    }
-
-    widgets.divider();
-
-    {
-        root.openFooterBar();
-        defer clay.close();
-        widgets.spacer();
-
-        if (root.footerButton(ui, "settings_back", "Back", .primary, .{ .preferred = true })) {
-            ui.emit(.close_settings);
         }
     }
 }
