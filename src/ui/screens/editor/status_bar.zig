@@ -25,8 +25,8 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     defer clay.close();
 
     clay.text(
-        if (view.is_dirty) "UNSAVED*" else "SAVED",
-        theme.strongText(theme.font.small, if (view.is_dirty) colors.accent_gold else colors.accent_green),
+        if (view.isSaved()) "SAVED" else if (view.is_dirty) "UNSAVED*" else "UNSAVED",
+        theme.strongText(theme.font.small, if (view.isSaved()) colors.accent_green else colors.accent_gold),
     );
 
     clay.text(

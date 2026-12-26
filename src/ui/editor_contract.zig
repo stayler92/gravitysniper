@@ -17,6 +17,12 @@ pub const SubMode = enum {
     playtest,
 };
 
+pub const EditorOverlay = enum {
+    none,
+    menu,
+    browser,
+};
+
 pub const PinnedShot = struct {
     enabled: bool = true,
     angle: f32 = -0.35,
@@ -72,7 +78,7 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
 
     active_file_path: ?[]const u8 = null,
     active_pack_path: ?[]const u8 = null,
-    browser_open: bool = false,
+    overlay: EditorOverlay = .none,
     browser_packs: []const BrowserPackItem = &.{},
     browser_loose: []const BrowserLevelItem = &.{},
     selected_browser_pack: usize = 0,
@@ -88,6 +94,10 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
     status_text: []const u8,
     status_is_error: bool,
     inspector_dragging: bool,
+
+    pub fn isSaved(self: *const @This()) bool {
+        return self.active_file_path != null and !self.is_dirty;
+    }
 };
 
 pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
@@ -96,6 +106,8 @@ pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
     // Lifecycle & file/pack browser management
     exit_editor,
     load_starter,
+    open_menu,
+    close_menu,
     toggle_browser,
     close_browser,
     refresh_library,

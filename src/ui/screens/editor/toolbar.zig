@@ -51,7 +51,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     if (ew.toolBtn(ui, "ed_exit", "TITLE", false, .danger)) {
         ui.emitEditor(.exit_editor);
     }
-    if (ew.toolBtn(ui, "ed_files", "FILES", view.browser_open, .secondary)) {
+    if (ew.toolBtn(ui, "ed_files", "FILES", view.overlay == .browser, .secondary)) {
         ui.emitEditor(.toggle_browser);
     }
     if (ew.toolBtn(ui, "ed_new", "NEW", false, .secondary)) {

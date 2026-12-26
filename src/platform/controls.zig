@@ -191,6 +191,7 @@ pub fn pollUiInput(nav: NavInput, mouse: clay.Vector2) ui_input.UiInput {
         .mouse_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT),
         .mouse_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT),
         .mouse_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_LEFT),
+        .wheel_y = rl.GetMouseWheelMove(),
         .nav = nav,
     };
 }

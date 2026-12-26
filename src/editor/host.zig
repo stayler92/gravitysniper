@@ -31,6 +31,7 @@ const adapter = gravity_sniper.level_adapter;
 pub const ENABLED: bool = app_build_options.enable_editor;
 
 pub const SubMode = editor_contract.SubMode;
+pub const EditorOverlay = editor_contract.EditorOverlay;
 pub const PinnedShot = editor_contract.PinnedShot;
 pub const SolverSummary = editor_contract.SolverSummary;
 pub const BrowserLevelItem = editor_contract.BrowserLevelItem;
@@ -107,7 +108,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
 
     active_file_path: ?[]u8 = null,
     active_pack_path: ?[]u8 = null,
-    browser_open: bool = false,
+    overlay: EditorOverlay = .none,
     selected_browser_pack: usize = 0,
     library: EditorLibrary = .{},
     catalog_dirty: bool = false,
@@ -371,7 +372,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .playtest_cleared = rs.phase == .hole_clear,
             .active_file_path = self.active_file_path,
             .active_pack_path = self.active_pack_path,
-            .browser_open = self.browser_open,
+            .overlay = self.overlay,
             .browser_packs = self.library.pack_views,
             .browser_loose = self.library.loose_views,
             .selected_browser_pack = self.selected_browser_pack,
@@ -401,13 +402,22 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         switch (ev) {
             .exit_editor => self.requestExit(),
             .load_starter => try self.loadStarter(),
+            .open_menu => try self.openMenu(),
+            .close_menu => {
+                if (self.overlay == .menu) self.overlay = .none;
+            },
             .toggle_browser => {
-                self.browser_open = !self.browser_open;
-                if (self.browser_open) {
+                if (self.overlay == .browser) {
+                    self.overlay = .none;
+                } else {
+                    try self.commitInspectorDragIfOpen();
+                    self.overlay = .browser;
                     try self.refreshLibrary();
                 }
             },
-            .close_browser => self.browser_open = false,
+            .close_browser => {
+                if (self.overlay == .browser) self.overlay = .none;
+            },
             .refresh_library => try self.refreshLibrary(),
             .select_browser_pack => |idx| {
                 self.selected_browser_pack = @min(idx, self.library.pack_views.len);
@@ -468,8 +478,21 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         self.setStatus(false, "Loaded {s}", .{label});
     }
 
+    fn commitInspectorDragIfOpen(self: *EditorHost) !void {
+        if (self.editor.history.hasActiveTransaction() and self.editor.drag == .none) {
+            _ = try self.editor.commitEditTransaction();
+        }
+    }
+
+    pub fn openMenu(self: *EditorHost) !void {
+        if (self.submode != .edit) return;
+        try self.commitInspectorDragIfOpen();
+        self.overlay = .menu;
+    }
+
     pub fn requestExit(self: *EditorHost) void {
         self.solver.cancel();
+        self.overlay = .none;
         self.exit_requested = true;
     }
 
@@ -481,7 +504,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     ) !void {
         if (self.submode == .playtest) self.submode = .edit;
         self.solver.cancel();
-        self.browser_open = false;
+        self.overlay = .none;
         try self.editor.loadLevel(loaded);
         try self.setActivePaths(file_path, pack_path);
         self.solver_status = .unchecked;
@@ -514,9 +537,8 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         if (self.submode == .playtest) return;
 
         // Finalize any open inspector drag transaction before entering Playtest
-        if (self.editor.history.hasActiveTransaction() and self.editor.drag == .none) {
-            _ = try self.editor.commitEditTransaction();
-        }
+        try self.commitInspectorDragIfOpen();
+        self.overlay = .none;
 
         var conv = try adapter.levelToHoleSpec(self.allocator, &self.editor.level);
         defer conv.deinit(self.allocator);
@@ -714,6 +736,20 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         return reload_catalog;
     }
 
+    /// Cancels any transient pointer drag or hover highlight and clears held playtest
+    /// input when the editor scene is suspended beneath a modal overlay (e.g. Settings).
+    pub fn cancelTransientInteraction(self: *EditorHost) void {
+        if (self.editor.drag != .none) {
+            _ = self.editor.cancel();
+        }
+        self.commitInspectorDragIfOpen() catch {};
+        self.editor.hovered_id = null;
+        self.editor.hovered_handle = null;
+        self.editor.cursor_in_viewport = false;
+        self.last_gizmo_key = null;
+        self.preview_game.clearInput();
+    }
+
     /// Convenience adapter accepting a physical `zrend.Rect` playfield slot so callers
     /// do not need to import `zlevel_editor.core.ViewportRect`.
     pub fn updateEditRect(
@@ -738,9 +774,9 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         ui_blocked: bool,
         dt: f32,
     ) !void {
-        if (self.browser_open) {
+        if (self.overlay != .none) {
             if (input.key_escape) {
-                self.browser_open = false;
+                self.overlay = .none;
             }
             self.pollSolver();
             return;
@@ -785,7 +821,10 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .dt = dt,
         };
 
-        try self.editor.update(canvas_input);
+        const update_res = try self.editor.update(canvas_input);
+        if (update_res.escape_unhandled) {
+            try self.openMenu();
+        }
         try self.syncPreview();
         self.pollSolver();
     }
@@ -1041,7 +1080,7 @@ test "EditorHost direct storage lifecycle: init library refresh, Ctrl+S + concur
 
     try host.updateEdit(.{ .key_save = true }, .{ .x = 0, .y = 0, .w = 800, .h = 600 }, false, types.FIXED_DT);
     try host.handleEvents(&.{.toggle_browser});
-    try testing.expect(host.browser_open);
+    try testing.expectEqual(EditorOverlay.browser, host.overlay);
     try testing.expect(!host.editor.isDirty());
     try testing.expect(host.catalog_dirty);
     try testing.expect(host.active_file_path != null);
@@ -1108,7 +1147,6 @@ test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle
     var ui = try ui_shell.UiShell.init(alloc, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
     defer ui.deinit();
     var vfx_state = game_render.VfxState.init();
-    const kb = ui_shell.ActionKeyNames.defaults();
 
     var mem = zstorage.MemoryBackend.init(alloc);
     defer mem.deinit();
@@ -1125,11 +1163,12 @@ test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle
     host.pinSolverWinningShot();
     const orig_arc_end = host.pinned_sim.final_pos;
 
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
-        .snapshot = host.activeSnapshot(),
-        .bindings = &kb,
-        .editor = host.buildUiView(),
-    });
+    {
+        const ed_view = host.buildUiView();
+        ui.beginFrame(.{ .width = 1280, .height = 800 }, .{}, 1);
+        ui_shell.screens.editor.build(&ui, ed_view);
+        ui.endFrame(.{});
+    }
     const pf = ui.playfieldBoxPhysical().?;
     const vp: zlevel.core.ViewportRect = .{ .x = pf.x, .y = pf.y, .w = pf.width, .h = pf.height };
 
@@ -1220,4 +1259,121 @@ test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle
     try testing.expect(host.editor.level.eql(&expected_copy));
     try testing.expectEqualStrings(tmp_path, host.active_file_path.?);
     try testing.expect(!host.editor.isDirty());
+}
+
+test "EditorHost Escape unwinds drag -> place tool -> selection -> menu, and toggles overlays cleanly" {
+    if (comptime !ENABLED) return;
+
+    const alloc = testing.allocator;
+    var mem = zstorage.MemoryBackend.init(alloc);
+    defer mem.deinit();
+    var host = try EditorHost.init(.{ .allocator = alloc, .io = testing.io, .backend = zstorage.backend(&mem) });
+    defer host.deinit();
+    host.editor.camera.grid_snap = false;
+
+    const vp: zlevel.core.ViewportRect = .{ .x = 0, .y = 0, .w = 1200, .h = 720 };
+
+    // 1. Place a black hole -> both Place tool and entity selection are active
+    host.editor.setPlaceTool("black_hole");
+    const place_screen = host.editor.camera.worldToScreen(.{ .x = 400, .y = 300 }, vp, host.editor.level.bounds);
+    try host.updateEdit(.{
+        .mouse_pos = .{ .x = place_screen.x, .y = place_screen.y },
+        .left_down = true,
+        .left_pressed = true,
+    }, vp, false, types.FIXED_DT);
+    try testing.expect(host.editor.tool == .place);
+    try testing.expect(host.editor.selected_id != null);
+    try testing.expectEqual(EditorOverlay.none, host.overlay);
+
+    // 2. Escape #1 cancels Place tool -> returns to Select (entity still selected, menu still closed)
+    try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
+    try testing.expect(host.editor.tool == .select);
+    try testing.expect(host.editor.selected_id != null);
+    try testing.expectEqual(EditorOverlay.none, host.overlay);
+
+    // 3. Begin dragging selected entity -> Escape #2 cancels drag without deselecting or opening menu
+    const drag_start = host.editor.camera.worldToScreen(.{ .x = 400, .y = 300 }, vp, host.editor.level.bounds);
+    const drag_mid = host.editor.camera.worldToScreen(.{ .x = 520, .y = 360 }, vp, host.editor.level.bounds);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = drag_start.x, .y = drag_start.y }, .left_down = true, .left_pressed = true }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = drag_mid.x, .y = drag_mid.y }, .left_down = true }, vp, false, types.FIXED_DT);
+    try testing.expect(host.editor.drag != .none);
+    try host.updateEdit(.{ .mouse_pos = .{ .x = drag_mid.x, .y = drag_mid.y }, .left_down = true, .key_escape = true }, vp, false, types.FIXED_DT);
+    try testing.expect(host.editor.drag == .none);
+    try testing.expect(host.editor.selected_id != null);
+    try testing.expectEqual(EditorOverlay.none, host.overlay);
+
+    // 4. Escape #3 deselects entity (menu still closed)
+    try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
+    try testing.expect(host.editor.selected_id == null);
+    try testing.expectEqual(EditorOverlay.none, host.overlay);
+
+    // 5. Escape #4 when idle opens the Editor Menu
+    try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
+    try testing.expectEqual(EditorOverlay.menu, host.overlay);
+
+    // While menu is open, canvas shortcuts like Tab (playtest) are blocked
+    try host.updateEdit(.{ .key_toggle_playtest = true }, vp, false, types.FIXED_DT);
+    try testing.expectEqual(SubMode.edit, host.submode);
+    try testing.expectEqual(EditorOverlay.menu, host.overlay);
+
+    // 6. Opening Files from menu switches to `.browser`; Escape closes browser back to `.none`
+    try host.handleEvents(&.{.toggle_browser});
+    try testing.expectEqual(EditorOverlay.browser, host.overlay);
+    try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
+    try testing.expectEqual(EditorOverlay.none, host.overlay);
+
+    // 7. Re-open menu via Escape, then dismiss via Escape (Resume)
+    try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
+    try testing.expectEqual(EditorOverlay.menu, host.overlay);
+    try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
+    try testing.expectEqual(EditorOverlay.none, host.overlay);
+
+    // 8. Open menu via Escape, then exit via `.exit_editor` -> resets overlay to `.none`
+    try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
+    try testing.expectEqual(EditorOverlay.menu, host.overlay);
+    try host.handleEvents(&.{.exit_editor});
+    try testing.expectEqual(EditorOverlay.none, host.overlay);
+    try testing.expect(host.exit_requested);
+}
+
+test "EditorHost.cancelTransientInteraction clears active gizmo drag and hover state cleanly" {
+    if (comptime !ENABLED) return;
+
+    const alloc = testing.allocator;
+    var mem = zstorage.MemoryBackend.init(alloc);
+    defer mem.deinit();
+    var host = try EditorHost.init(.{ .allocator = alloc, .io = testing.io, .backend = zstorage.backend(&mem) });
+    defer host.deinit();
+
+    const vp: zlevel.core.ViewportRect = .{ .x = 0, .y = 0, .w = 1200, .h = 720 };
+    const well_id = (try host.editor.placeEntityAt("black_hole", .{ .x = 400, .y = 300 }, true)).?;
+    host.editor.selectEntity(well_id);
+    try host.syncPreview();
+
+    // Start dragging the selected well across the canvas.
+    const start_px = host.editor.camera.worldToScreen(.{ .x = 400, .y = 300 }, vp, host.editor.level.bounds);
+    const mid_px = host.editor.camera.worldToScreen(.{ .x = 540, .y = 380 }, vp, host.editor.level.bounds);
+    try host.updateEdit(.{
+        .mouse_pos = .{ .x = start_px.x, .y = start_px.y },
+        .left_down = true,
+        .left_pressed = true,
+    }, vp, false, types.FIXED_DT);
+    try host.updateEdit(.{
+        .mouse_pos = .{ .x = mid_px.x, .y = mid_px.y },
+        .left_down = true,
+    }, vp, false, types.FIXED_DT);
+    try testing.expect(host.editor.drag != .none);
+
+    // Suspending the editor cancels drag, rolls back entity position, and clears hover state.
+    host.editor.hovered_id = well_id;
+    host.editor.cursor_in_viewport = true;
+    host.cancelTransientInteraction();
+
+    try testing.expect(host.editor.drag == .none);
+    try testing.expect(host.editor.hovered_id == null);
+    try testing.expect(host.editor.hovered_handle == null);
+    try testing.expect(!host.editor.cursor_in_viewport);
+    const ent = host.editor.level.findEntity(well_id).?;
+    try testing.expectApproxEqAbs(@as(f32, 400.0), ent.pos.x, 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 300.0), ent.pos.y, 1e-3);
 }

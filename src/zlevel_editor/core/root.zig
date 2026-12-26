@@ -13,6 +13,7 @@ pub const CanvasInput = input.CanvasInput;
 pub const HandleKind = handles.HandleKind;
 pub const HandlePoint = handles.HandlePoint;
 pub const ToolMode = editor.ToolMode;
+pub const UpdateResult = editor.UpdateResult;
 pub const ActiveDrag = editor.ActiveDrag;
 pub const Editor = editor.Editor;
 pub const GizmoLayer = gizmos.GizmoLayer;

@@ -13,11 +13,13 @@ const palette = @import("palette.zig");
 const inspector = @import("inspector.zig");
 const status_bar = @import("status_bar.zig");
 const browser = @import("browser.zig");
+const menu = @import("menu.zig");
 
 const UiShell = shell.UiShell;
 const EditorView = contract.EditorView;
 const colors = theme.colors;
 
+pub const BrowserState = if (app_build_options.enable_editor) browser.State else struct {};
 pub const TOP_BAR_HEIGHT = toolbar.TOP_BAR_HEIGHT;
 pub const BOTTOM_BAR_HEIGHT = status_bar.BOTTOM_BAR_HEIGHT;
 pub const LEFT_PANEL_WIDTH = palette.LEFT_PANEL_WIDTH;
@@ -26,10 +28,17 @@ pub const RIGHT_PANEL_WIDTH = inspector.RIGHT_PANEL_WIDTH;
 pub fn build(ui: *UiShell, view: EditorView) void {
     if (comptime !app_build_options.enable_editor) return;
 
+    const externally_suppressed = ui.pointer_suppressed;
+    defer ui.setPointerSuppressed(externally_suppressed);
+
     var tracker: inspector.DragTracker = .{
         .was_dragging = view.inspector_dragging,
     };
-    const modal_open = (view.submode == .edit and view.browser_open);
+    const local_overlay: contract.EditorOverlay = if (view.submode == .edit and !externally_suppressed)
+        view.overlay
+    else
+        .none;
+    const modal_open = externally_suppressed or local_overlay != .none;
 
     clay.open(clay.ElementId.initStatic("editor_root"), .{
         .layout = .{
@@ -78,10 +87,13 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     // 3. Bottom Status Bar
     status_bar.build(ui, view);
 
-    // 4. Optional File & Pack Browser Modal Overlay
-    ui.setPointerSuppressed(false);
-    if (modal_open) {
-        browser.build(ui, view);
+    // 4. Optional Editor Modal Overlay (Menu or File & Pack Browser)
+    ui.setPointerSuppressed(externally_suppressed);
+    if (local_overlay != .browser) ui.browser = .{};
+    switch (local_overlay) {
+        .none => {},
+        .menu => menu.build(ui, view),
+        .browser => browser.build(ui, view),
     }
 
     // Finalize coalesced inspector slider Undo/Redo transaction on drag release
@@ -96,6 +108,37 @@ pub fn build(ui: *UiShell, view: EditorView) void {
 
 const std = @import("std");
 const testing = std.testing;
+
+fn runEditorTestFrame(
+    ui: *UiShell,
+    surface: shell.LayoutSurface,
+    input: shell.UiInput,
+    view: shell.UiView,
+    ed_view: EditorView,
+    settings_overlay: bool,
+) void {
+    const focus_key: u32 = if (settings_overlay)
+        3
+    else if (ed_view.submode == .edit and ed_view.overlay == .menu)
+        2
+    else
+        1;
+    const Ctx = struct { view: shell.UiView, ed_view: EditorView, settings_overlay: bool };
+    ui.runFrame(surface, input, focus_key, view.floatingView(), Ctx{
+        .view = view,
+        .ed_view = ed_view,
+        .settings_overlay = settings_overlay,
+    }, struct {
+        fn buildLayers(u: *UiShell, c: Ctx) void {
+            u.setPointerSuppressed(c.settings_overlay);
+            build(u, c.ed_view);
+            if (c.settings_overlay) {
+                u.setPointerSuppressed(false);
+                shell.screens.settings.build(u, c.view);
+            }
+        }
+    }.buildLayers);
+}
 
 test "editor screen builds Edit and Playtest Clay layouts from read-only EditorView and emits typed intents" {
     if (comptime !app_build_options.enable_editor) return;
@@ -158,7 +201,7 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
         .playtest_cleared = false,
         .active_file_path = "levels/01_black_hole/bh_01_first_pull.level.json",
         .active_pack_path = "levels/01_black_hole/pack.json",
-        .browser_open = false,
+        .overlay = .none,
         .browser_packs = &sample_packs,
         .browser_loose = &.{},
         .selected_browser_pack = 0,
@@ -175,11 +218,7 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     };
 
     // 1. Edit mode with no selection (Level Settings)
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
     try testing.expect(ui.playfieldBox() != null);
     const pf_edit = ui.playfieldBox().?;
@@ -187,11 +226,7 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
 
     // 2. Edit mode with a moving target selected (Entity Inspector + Motion section)
     ed_view.selected_id = lvl.entities.items[lvl.entities.items.len - 1].id;
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
 
     // 3. Clicking the PLAYTEST toolbar button emits `.enter_playtest` without mutating state
@@ -201,21 +236,13 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
         .x = pt_btn.bounding_box.x + pt_btn.bounding_box.width * 0.5,
         .y = pt_btn.bounding_box.y + pt_btn.bounding_box.height * 0.5,
     };
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{ .mouse_pos = click_pos, .mouse_released = true }, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{ .mouse_pos = click_pos, .mouse_released = true }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
     try testing.expect(ui.editorEventsSlice()[0] == .enter_playtest);
 
     // 4. Playtest mode collapses side panels so playfield widens
     ed_view.submode = .playtest;
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
     const pf_play = ui.playfieldBox().?;
     try testing.expect(pf_play.width > pf_edit.width);
@@ -224,11 +251,7 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     ed_view.submode = .edit;
     ed_view.solver_summary = .solving;
     ed_view.solver_progress_pct = 42;
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
     const cancel_btn = clay.getElementData(clay.ElementId.initStatic("ed_solve"));
     try testing.expect(cancel_btn.found);
@@ -236,52 +259,39 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
         .x = cancel_btn.bounding_box.x + cancel_btn.bounding_box.width * 0.5,
         .y = cancel_btn.bounding_box.y + cancel_btn.bounding_box.height * 0.5,
     };
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{ .mouse_pos = cancel_pos, .mouse_released = true }, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{ .mouse_pos = cancel_pos, .mouse_released = true }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
     try testing.expect(ui.editorEventsSlice()[0] == .cancel_solvable);
     ed_view.solver_summary = .unchecked;
     ed_view.solver_progress_pct = 0;
 
     // 6. File & Pack Browser modal lays out cleanly and clicking a pack level emits `.open_pack_level`
-    ed_view.browser_open = true;
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    ed_view.overlay = .browser;
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
     const open_pl_btn = clay.getElementData(clay.ElementId.initIndex("ed_br_open_pl", 0));
     try testing.expect(open_pl_btn.found);
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
         .mouse_pos = .{
             .x = open_pl_btn.bounding_box.x + open_pl_btn.bounding_box.width * 0.5,
             .y = open_pl_btn.bounding_box.y + open_pl_btn.bounding_box.height * 0.5,
         },
         .mouse_released = true,
-    }, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
     try testing.expect(ui.editorEventsSlice()[0] == .open_pack_level);
-    ed_view.browser_open = false;
+    ed_view.overlay = .none;
 
     // 7. Floating F3 Perf window on top of Editor mode emits `.toggle_perf` on close click
     const perf_mod = @import("../../perf.zig");
     const perf_win = @import("../perf_window.zig");
     var pm = perf_mod.PerfMetrics.init();
     ed_view.submode = .edit;
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{
         .snapshot = &snap,
         .bindings = &kb,
         .perf_metrics = &pm,
-        .editor = ed_view,
-    });
+    }, ed_view, false);
     const close_btn = clay.getElementData(clay.ElementId.initStatic(perf_win.CLOSE_BTN_ID));
     try testing.expect(close_btn.found);
     const close_pos: clay.Vector2 = .{
@@ -289,12 +299,11 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
         .y = close_btn.bounding_box.y + close_btn.bounding_box.height * 0.5,
     };
     try testing.expect(ui.wantsPointer(close_pos));
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{ .mouse_pos = close_pos, .mouse_released = true }, .{
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{ .mouse_pos = close_pos, .mouse_released = true }, .{
         .snapshot = &snap,
         .bindings = &kb,
         .perf_metrics = &pm,
-        .editor = ed_view,
-    });
+    }, ed_view, false);
     try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
     try testing.expect(ui.eventsSlice()[0] == .toggle_perf);
 }
@@ -360,7 +369,7 @@ test "editor browser modal blocks click-through to underlying toolbar, palette, 
         .playtest_cleared = false,
         .active_file_path = "levels/01_black_hole/bh_01_first_pull.level.json",
         .active_pack_path = "levels/01_black_hole/pack.json",
-        .browser_open = true,
+        .overlay = .browser,
         .browser_packs = &sample_packs,
         .browser_loose = &.{},
         .selected_browser_pack = 0,
@@ -377,11 +386,7 @@ test "editor browser modal blocks click-through to underlying toolbar, palette, 
     };
 
     // Frame 1: lay out editor workspace with browser modal open
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
 
     const pt_btn = clay.getElementData(clay.ElementId.initStatic("ed_playtest"));
@@ -394,61 +399,183 @@ test "editor browser modal blocks click-through to underlying toolbar, palette, 
     try testing.expect(open_pl_btn.found);
 
     // Clicking directly over underlying toolbar PLAYTEST emits no events
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
         .mouse_pos = .{
             .x = pt_btn.bounding_box.x + pt_btn.bounding_box.width * 0.5,
             .y = pt_btn.bounding_box.y + pt_btn.bounding_box.height * 0.5,
         },
         .mouse_released = true,
-    }, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.editorEventsSlice().len);
 
     // Clicking directly over underlying palette Select emits no events
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
         .mouse_pos = .{
             .x = sel_btn.bounding_box.x + sel_btn.bounding_box.width * 0.5,
             .y = sel_btn.bounding_box.y + sel_btn.bounding_box.height * 0.5,
         },
         .mouse_released = true,
-    }, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.editorEventsSlice().len);
 
     // Pressing directly over underlying inspector slider cannot start dragging or emit events
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
         .mouse_pos = .{
             .x = pos_y_slider.bounding_box.x + pos_y_slider.bounding_box.width * 0.5,
             .y = pos_y_slider.bounding_box.y + pos_y_slider.bounding_box.height * 0.5,
         },
         .mouse_pressed = true,
         .mouse_down = true,
-    }, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expect(!ui.isAnyDragging());
     try testing.expectEqual(@as(usize, 0), ui.editorEventsSlice().len);
 
     // Clicking inside the browser modal still emits `.open_pack_level` cleanly
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
         .mouse_pos = .{
             .x = open_pl_btn.bounding_box.x + open_pl_btn.bounding_box.width * 0.5,
             .y = open_pl_btn.bounding_box.y + open_pl_btn.bounding_box.height * 0.5,
         },
         .mouse_released = true,
-    }, .{
-        .snapshot = &snap,
-        .bindings = &kb,
-        .editor = ed_view,
-    });
+    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
     try testing.expect(ui.editorEventsSlice()[0] == .open_pack_level);
+}
+
+test "editor menu modal blocks workspace click-through, supports keyboard focus, emits actions, and yields to Settings" {
+    if (comptime !app_build_options.enable_editor) return;
+
+    const ui_fonts = @import("../../fonts.zig");
+    const zrend = @import("zrend");
+    const zlevel = @import("zlevel_editor");
+    const gravity_sniper = @import("gravity_sniper");
+    const alloc = testing.allocator;
+
+    var nb = zrend.NullBackend.init(alloc);
+    defer nb.deinit();
+    const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
+    defer nb.destroyTexture(font_tex);
+
+    var font_set = try ui_fonts.FontSet.initMonospace(alloc, font_tex, 1.0);
+    defer font_set.deinit(alloc, null);
+    ui_fonts.setActiveFonts(&font_set);
+    defer ui_fonts.setActiveFonts(null);
+
+    var ui = try UiShell.init(alloc, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
+    defer ui.deinit();
+
+    const hole10 = gravity_sniper.test_fixtures.holeByIndex(10);
+    var lvl = try gravity_sniper.level_adapter.holeSpecToLevel(alloc, &hole10);
+    defer lvl.deinit(alloc);
+
+    const snap: gravity_sniper.RenderSnapshot = .{};
+    const kb = shell.ActionKeyNames.defaults();
+
+    const ed_view: EditorView = .{
+        .submode = .edit,
+        .level = &lvl,
+        .schema = &gravity_sniper.level_adapter.SCHEMA,
+        .tool = .select,
+        .selected_id = null,
+        .camera = zlevel.core.Camera.initForBounds(lvl.bounds),
+        .preview_time = 0.0,
+        .preview_playing = false,
+        .cursor_world = .{},
+        .is_dirty = true,
+        .can_undo = false,
+        .can_redo = false,
+        .playtest_strokes = 0,
+        .playtest_par = 4,
+        .playtest_cleared = false,
+        .active_file_path = "levels/01_black_hole/bh_01_first_pull.level.json",
+        .active_pack_path = "levels/01_black_hole/pack.json",
+        .overlay = .menu,
+        .browser_packs = &.{},
+        .browser_loose = &.{},
+        .selected_browser_pack = 0,
+        .pinned_shot = .{},
+        .pinned_outcome = .in_flight,
+        .pinned_bounces = 0,
+        .pinned_warps = 0,
+        .solver_summary = .unchecked,
+        .solver_progress_pct = 0,
+        .validation_errors = 0,
+        .status_text = "Ready",
+        .status_is_error = false,
+        .inspector_dragging = false,
+    };
+
+    // Frame 1: Editor Menu lays out cleanly and focuses Resume by default
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
+    try testing.expectEqual(@as(usize, 0), ui.errorCount());
+    try testing.expect(clay.getElementData(clay.ElementId.initStatic("ed_menu_card")).found);
+    try testing.expect(ui.isFocused(clay.ElementId.initStatic("ed_menu_resume")));
+
+    // Click over underlying toolbar PLAYTEST is blocked
+    const pt_btn = clay.getElementData(clay.ElementId.initStatic("ed_playtest"));
+    try testing.expect(pt_btn.found);
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
+        .mouse_pos = .{
+            .x = pt_btn.bounding_box.x + pt_btn.bounding_box.width * 0.5,
+            .y = pt_btn.bounding_box.y + pt_btn.bounding_box.height * 0.5,
+        },
+        .mouse_released = true,
+    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
+    try testing.expectEqual(@as(usize, 0), ui.editorEventsSlice().len);
+    try testing.expectEqual(@as(usize, 0), ui.eventsSlice().len);
+
+    // Keyboard activation on focused Resume emits `.close_menu`
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{ .nav = .{ .activate = true } }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
+    try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
+    try testing.expect(ui.editorEventsSlice()[0] == .close_menu);
+
+    // Clicking Save, Files, Main Menu emit EditorEvents; Settings and Quit emit UiEvents
+    const ed_clicks = .{
+        .{ "ed_menu_save", std.meta.Tag(contract.EditorEvent).save_level },
+        .{ "ed_menu_files", std.meta.Tag(contract.EditorEvent).toggle_browser },
+        .{ "ed_menu_title", std.meta.Tag(contract.EditorEvent).exit_editor },
+    };
+    inline for (ed_clicks) |pair| {
+        const box = clay.getElementData(clay.ElementId.initStatic(pair[0])).bounding_box;
+        runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
+            .mouse_pos = .{ .x = box.x + box.width * 0.5, .y = box.y + box.height * 0.5 },
+            .mouse_released = true,
+        }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
+        try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
+        try testing.expectEqual(pair[1], std.meta.activeTag(ui.editorEventsSlice()[0]));
+    }
+
+    const ui_clicks = .{
+        .{ "ed_menu_settings", std.meta.Tag(shell.UiEvent).open_settings },
+        .{ "ed_menu_quit", std.meta.Tag(shell.UiEvent).quit_game },
+    };
+    inline for (ui_clicks) |pair| {
+        const box = clay.getElementData(clay.ElementId.initStatic(pair[0])).bounding_box;
+        runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
+            .mouse_pos = .{ .x = box.x + box.width * 0.5, .y = box.y + box.height * 0.5 },
+            .mouse_released = true,
+        }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
+        try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
+        try testing.expectEqual(pair[1], std.meta.activeTag(ui.eventsSlice()[0]));
+    }
+
+    // When a Settings overlay layer is stacked above Editor, Settings renders cleanly and suppresses Editor Menu card
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, true);
+    try testing.expectEqual(@as(usize, 0), ui.errorCount());
+    try testing.expect(clay.getElementData(clay.ElementId.initStatic("settings_card")).found);
+    try testing.expect(!ui.isFocused(clay.ElementId.initStatic("ed_menu_resume")));
+    const menu_card_id = clay.ElementId.initStatic("ed_menu_card").id;
+    const menu_backdrop_id = clay.ElementId.initStatic("ed_menu_backdrop").id;
+    for (ui.renderCommands()) |cmd| {
+        try testing.expect(cmd.id != menu_card_id);
+        try testing.expect(cmd.id != menu_backdrop_id);
+    }
+
+    const back_box = clay.getElementData(clay.ElementId.initStatic("settings_back")).bounding_box;
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
+        .mouse_pos = .{ .x = back_box.x + back_box.width * 0.5, .y = back_box.y + back_box.height * 0.5 },
+        .mouse_released = true,
+    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, true);
+    try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
+    try testing.expectEqual(shell.UiEvent.close_settings, ui.eventsSlice()[0]);
 }

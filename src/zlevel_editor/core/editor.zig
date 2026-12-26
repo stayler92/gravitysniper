@@ -26,6 +26,12 @@ pub const ToolMode = union(enum) {
     place: []const u8, // kind name owned by Schema
 };
 
+pub const UpdateResult = struct {
+    /// True when `input.key_escape` was pressed while no drag, placement tool,
+    /// or entity selection remained to cancel (so a host may open a menu).
+    escape_unhandled: bool = false,
+};
+
 pub const ActiveDrag = union(enum) {
     none: void,
     pan: struct {
@@ -173,6 +179,30 @@ pub const Editor = struct {
             }
         }
         self.selected_id = null;
+    }
+
+    /// Cancels the highest-priority active canvas operation in order:
+    /// active drag (rolling back its transaction) -> placement tool (returning to
+    /// Select) -> entity selection. Returns `true` if something was canceled, or
+    /// `false` if the editor was already idle.
+    pub fn cancel(self: *Editor) bool {
+        if (self.drag != .none) {
+            if (self.history.rollbackTransaction(self.allocator, &self.level)) {
+                self.revision += 1;
+                self.reconcileSelection();
+            }
+            self.drag = .none;
+            return true;
+        }
+        if (self.tool == .place) {
+            self.tool = .select;
+            return true;
+        }
+        if (self.selected_id != null) {
+            self.selected_id = null;
+            return true;
+        }
+        return false;
     }
 
     pub fn setPreviewTime(self: *Editor, t: f32) void {
@@ -496,13 +526,14 @@ pub const Editor = struct {
     // Main Per-Frame Update
     // ------------------------------------------------------------------------
 
-    pub fn update(self: *Editor, input: CanvasInput) std.mem.Allocator.Error!void {
+    pub fn update(self: *Editor, input: CanvasInput) std.mem.Allocator.Error!UpdateResult {
         if (self.preview_playing and input.dt > 0.0) {
             self.preview_time += input.dt;
             if (self.preview_time > 60.0) self.preview_time -= 60.0;
         }
 
-        try self.handleShortcuts(input);
+        const result = try self.handleShortcuts(input);
+        if (result.escape_unhandled) return result;
 
         self.cursor_in_viewport = input.pointer_in_viewport;
         self.cursor_bypass_snap = input.alt_down;
@@ -516,20 +547,20 @@ pub const Editor = struct {
 
         if (input.pointer_in_viewport and input.right_pressed and self.tool == .place) {
             self.tool = .select;
-            return;
+            return result;
         }
 
-        if (try self.stepActiveDrag(input)) return;
+        if (try self.stepActiveDrag(input)) return result;
 
         if (!input.pointer_in_viewport) {
             self.hovered_id = null;
             self.hovered_handle = null;
-            return;
+            return result;
         }
 
         if (input.middle_pressed or (input.right_pressed and self.tool == .select) or (input.space_down and input.left_pressed)) {
             self.drag = .{ .pan = .{ .last_screen = input.pointer_screen } };
-            return;
+            return result;
         }
 
         switch (self.tool) {
@@ -542,9 +573,10 @@ pub const Editor = struct {
             },
             .select => try self.updateHoverAndSelect(input),
         }
+        return result;
     }
 
-    fn handleShortcuts(self: *Editor, input: CanvasInput) std.mem.Allocator.Error!void {
+    fn handleShortcuts(self: *Editor, input: CanvasInput) std.mem.Allocator.Error!UpdateResult {
         if (input.key_undo) _ = try self.undo();
         if (input.key_redo) _ = try self.redo();
         if (input.key_delete) _ = try self.deleteSelected();
@@ -553,19 +585,11 @@ pub const Editor = struct {
         if (input.key_toggle_grid) self.camera.grid_visible = !self.camera.grid_visible;
         if (input.key_toggle_snap) self.camera.grid_snap = !self.camera.grid_snap;
 
-        if (input.key_escape) {
-            if (self.drag != .none) {
-                if (self.history.rollbackTransaction(self.allocator, &self.level)) {
-                    self.revision += 1;
-                    self.reconcileSelection();
-                }
-                self.drag = .none;
-            } else if (self.tool == .place) {
-                self.tool = .select;
-            } else {
-                self.selected_id = null;
-            }
+        var result: UpdateResult = .{};
+        if (input.key_escape and !self.cancel()) {
+            result.escape_unhandled = true;
         }
+        return result;
     }
 
     fn stepActiveDrag(self: *Editor, input: CanvasInput) std.mem.Allocator.Error!bool {
@@ -794,9 +818,9 @@ test "Editor Smart Select: circle radius handle, segment endpoint handle, and ax
     try testing.expectEqual(@as(f32, 72.0), ed.level.findEntity(tee_id).?.pos.x);
 
     // Drag tee horizontally & vertically: x stays locked at 72, y moves
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 72, .y = 360 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 400, .y = 500 }, .pointer_in_viewport = true, .left_down = true });
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 400, .y = 500 }, .pointer_in_viewport = true, .left_released = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 72, .y = 360 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 400, .y = 500 }, .pointer_in_viewport = true, .left_down = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 400, .y = 500 }, .pointer_in_viewport = true, .left_released = true });
     try testing.expectEqual(@as(f32, 72.0), ed.level.findEntity(tee_id).?.pos.x);
     try testing.expectApproxEqAbs(@as(f32, 500.0), ed.level.findEntity(tee_id).?.pos.y, 1e-3);
 
@@ -804,19 +828,19 @@ test "Editor Smart Select: circle radius handle, segment endpoint handle, and ax
     const well_id = (try ed.placeEntityAt("well", .{ .x = 500.0, .y = 300.0 }, true)).?;
     ed.selectEntity(well_id);
     // Rim handle is at (524, 300)
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 524, .y = 300 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 560, .y = 300 }, .pointer_in_viewport = true, .left_down = true });
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 502, .y = 300 }, .pointer_in_viewport = true, .left_down = true }); // below min_radius 12
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 502, .y = 300 }, .pointer_in_viewport = true, .left_released = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 524, .y = 300 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 560, .y = 300 }, .pointer_in_viewport = true, .left_down = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 502, .y = 300 }, .pointer_in_viewport = true, .left_down = true }); // below min_radius 12
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 502, .y = 300 }, .pointer_in_viewport = true, .left_released = true });
     try testing.expectApproxEqAbs(@as(f32, 12.0), ed.level.findEntity(well_id).?.shape.circle.radius, 1e-3);
 
     // Segment endpoint handle rotates and resizes reflector
     const ref_id = (try ed.placeEntityAt("reflector", .{ .x = 600.0, .y = 400.0 }, true)).?;
     ed.selectEntity(ref_id);
     // End handle is at (700, 400)
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 700, .y = 400 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 600, .y = 550 }, .pointer_in_viewport = true, .left_down = true });
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 600, .y = 550 }, .pointer_in_viewport = true, .left_released = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 700, .y = 400 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 600, .y = 550 }, .pointer_in_viewport = true, .left_down = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 600, .y = 550 }, .pointer_in_viewport = true, .left_released = true });
     const refl = ed.level.findEntity(ref_id).?;
     try testing.expectApproxEqAbs(@as(f32, 150.0), refl.shape.segment.half_length, 1e-3);
     try testing.expectApproxEqAbs(@as(f32, std.math.pi * 0.5), refl.rot, 1e-3);
@@ -829,7 +853,7 @@ test "Editor palette placement creates paired wormholes and right-click cancels 
     ed.camera.grid_snap = false;
 
     ed.setPlaceTool("wormhole");
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 400, .y = 300 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 400, .y = 300 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
     try testing.expectEqual(@as(usize, 2), ed.level.entities.items.len);
     const a = &ed.level.entities.items[0];
     const b = &ed.level.entities.items[1];
@@ -837,7 +861,7 @@ test "Editor palette placement creates paired wormholes and right-click cancels 
     try testing.expectEqual(a.id, b.findLink("pair").?);
 
     // Right click cancels back to select tool
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 400, .y = 300 }, .pointer_in_viewport = true, .right_pressed = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 400, .y = 300 }, .pointer_in_viewport = true, .right_pressed = true });
     try testing.expect(ed.tool == .select);
 
     // Deleting one paired wormhole removes both cleanly
@@ -863,9 +887,9 @@ test "Editor time scrubbing does not dirty document and dragging at t > 0 shifts
     try testing.expect(ed.level.findEntity(wid).?.evalPos(1.0).approxEql(.{ .x = 500, .y = 400 }, 1e-4));
 
     // Drag from (500, 400) by (+50, -30) -> anchor shifts from (500, 300) to (550, 270)
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 500, .y = 400 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 550, .y = 370 }, .pointer_in_viewport = true, .left_down = true });
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 550, .y = 370 }, .pointer_in_viewport = true, .left_released = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 500, .y = 400 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 550, .y = 370 }, .pointer_in_viewport = true, .left_down = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 550, .y = 370 }, .pointer_in_viewport = true, .left_released = true });
 
     try testing.expect(ed.isDirty());
     const ent = ed.level.findEntity(wid).?;
@@ -885,17 +909,59 @@ test "Editor Escape during active drag rolls back level and preserves clean/hist
     const rev_before = ed.revision;
 
     // Begin dragging the well and move it across the canvas
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 500, .y = 300 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 680, .y = 420 }, .pointer_in_viewport = true, .left_down = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 500, .y = 300 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 680, .y = 420 }, .pointer_in_viewport = true, .left_down = true });
     try testing.expect(ed.level.findEntity(wid).?.pos.approxEql(.{ .x = 680, .y = 420 }, 1e-3));
 
     // Press Escape mid-drag -> position rolls back to (500, 300), clean state & undo count intact
-    try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 680, .y = 420 }, .pointer_in_viewport = true, .left_down = true, .key_escape = true });
+    const esc_res = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 680, .y = 420 }, .pointer_in_viewport = true, .left_down = true, .key_escape = true });
+    try testing.expect(!esc_res.escape_unhandled);
     try testing.expect(ed.drag == .none);
     try testing.expect(ed.level.findEntity(wid).?.pos.approxEql(.{ .x = 500, .y = 300 }, 1e-3));
     try testing.expect(!ed.isDirty());
     try testing.expectEqual(undo_before, ed.history.undoCount());
     try testing.expect(ed.revision > rev_before);
+}
+
+test "Editor Escape progression: drag -> place tool -> deselect -> escape_unhandled" {
+    const alloc = testing.allocator;
+    var ed = try Editor.init(alloc, &editor_test_schema);
+    defer ed.deinit();
+    ed.camera.grid_snap = false;
+
+    // Idle editor -> Escape immediately reports escape_unhandled
+    const idle_res = try ed.update(.{ .viewport = test_vp, .key_escape = true });
+    try testing.expect(idle_res.escape_unhandled);
+
+    // Place a well (selects it) while keeping Place tool active
+    ed.setPlaceTool("well");
+    _ = try ed.update(.{ .viewport = test_vp, .pointer_screen = .{ .x = 500, .y = 300 }, .pointer_in_viewport = true, .left_down = true, .left_pressed = true });
+    try testing.expect(ed.tool == .place);
+    try testing.expect(ed.selected_id != null);
+
+    // 1. Escape cancels Place tool back to Select (entity stays selected)
+    const cancel_place = try ed.update(.{ .viewport = test_vp, .key_escape = true });
+    try testing.expect(!cancel_place.escape_unhandled);
+    try testing.expect(ed.tool == .select);
+    try testing.expect(ed.selected_id != null);
+
+    // 2. Escape deselects the entity
+    const cancel_select = try ed.update(.{ .viewport = test_vp, .key_escape = true });
+    try testing.expect(!cancel_select.escape_unhandled);
+    try testing.expect(ed.selected_id == null);
+
+    // 3. Escape when idle reports escape_unhandled (and does not process canvas clicks on that frame)
+    const open_menu = try ed.update(.{
+        .viewport = test_vp,
+        .pointer_screen = .{ .x = 500, .y = 300 },
+        .pointer_in_viewport = true,
+        .left_down = true,
+        .left_pressed = true,
+        .key_escape = true,
+    });
+    try testing.expect(open_menu.escape_unhandled);
+    try testing.expect(ed.selected_id == null);
+    try testing.expect(ed.drag == .none);
 }
 
 test "Editor schema-validated mutators clamp constraints, record discrete undo, and honor Alt ghost bypass" {
@@ -929,7 +995,7 @@ test "Editor schema-validated mutators clamp constraints, record discrete undo, 
     ed.camera.grid_snap = true;
     ed.camera.grid_spacing = 20.0;
     ed.setPlaceTool("well");
-    try ed.update(.{
+    _ = try ed.update(.{
         .viewport = test_vp,
         .pointer_screen = .{ .x = 313.0, .y = 207.0 },
         .pointer_in_viewport = true,
