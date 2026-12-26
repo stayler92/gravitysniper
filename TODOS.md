@@ -13,3 +13,9 @@ Tracked backlog of bugs and UX improvements split out for focused sessions.
 - [ ] **2b & 2c. Draw.io-style line/box manipulation for Reflectors & Walls:** Replace center-anchored half-length/half-extent resizing with opposite-endpoint / opposite-edge pinning and click-and-drag placement (keeping backward-compatible `.level.json` geometry). Decide whether Wall Blocks stay axis-aligned (box tool) or gain angle/line-tool support in `src/sim/`.
 - [ ] **2d. Clarify `PLAY t` toolbar button:** The motion-preview toggle (`PLAY t` / `t=0.0s` / `0`) sits near `PLAYTEST` and looks cryptic—especially on static levels where it visibly does nothing. Rename/restyle or dim/hide when no moving entities exist.
 - [ ] **2e. Orbit start position (phase) editing:** `MotionSpec.orbit` already has a `phase` field, but neither the inspector (`Orbit Radius` / `Angular Vel` only) nor the canvas handle (`orbit_radius`) lets you change where an orbiting object starts along its orbit. Add direct start-angle/position dragging on the orbit ring and/or a start-angle (`phase`) control in the inspector (and consider patrol `phase` too).
+
+## 3. Engine Subsystems
+
+Candidate reusable `z*` engine subsystems surfaced while evolving Gravity Sniper.
+
+- [x] **3a. Scene Stack & Overlay Flow (`zscene`):** Implemented standalone pure-Zig `src/zscene/` (`Stack`, `Policy`, `CommandQueue`) and migrated Gravity Sniper (`src/scenes/`, `AppHost`/`AppServices`, pure `src/sim/` `RunPhase`, layered `UiShell`, opaque `FocusNavigator` scopes, `AudioSceneDirective`, `DesktopApp`, and `--debug-io`) onto the unified scene stack.

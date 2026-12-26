@@ -1,6 +1,6 @@
 # Gravity Sniper
 
-**Gravity Sniper** is a 2D precision physics "Cosmic Golf" game built in **Zig**, featuring a deterministic headless ECS simulation ([`zecs`](https://github.com/stayler92/zecs)), a pure-Zig `comptime`-verified 2D rendering engine (`zrend`), a declarative UI shell ([`clay.zig`](https://github.com/nicbarker/clay)), and a thin [Raylib 6.2](https://github.com/raysan5/raylib) platform backend.
+**Gravity Sniper** is a 2D precision physics "Cosmic Golf" game built in **Zig**, featuring a deterministic headless ECS simulation ([`zecs`](https://github.com/stayler92/zecs)), a pure-Zig `comptime`-verified 2D rendering engine (`zrend`), a pure-Zig scene stack (`zscene`), a declarative UI shell ([`clay.zig`](https://github.com/nicbarker/clay)), and a thin [Raylib 6.2](https://github.com/raysan5/raylib) platform backend.
 
 Aim from a fixed tee, dial in launch power, and bend shots through a neon playfield with a warped spacetime grid and multi-pass GPU bloom.
 
@@ -53,23 +53,29 @@ Run `zig build run -- --portable` to read and write both new files in the workin
 
 ### 1. Layer dependencies
 
-[`main.zig`](src/main.zig) starts either the [desktop app](src/desktop_app.zig) or the [JSONL debug session](src/debug_io.zig). The arrows point to the main dependencies these frontends share.
+[`main.zig`](src/main.zig) starts either the [desktop app](src/desktop_app.zig) or the [JSONL debug session](src/debug_io.zig). Both frontends drive the same platform-agnostic [`AppHost`](src/app_shell.zig) scene stack.
 
 ```mermaid
 flowchart TB
     Apps["Desktop and debug frontends"]
-    Shell["app_shell.zig<br/>State and events"]
+    Host["app_shell.zig<br/>AppHost &amp; AppServices"]
+    Scenes["scenes/<br/>Concrete scenes &amp; overlays"]
+    Zscene["zscene/<br/>Scene stack"]
     Platform["platform/<br/>Raylib and storage"]
     Render["game_render/<br/>Game passes"]
-    UI["ui/<br/>Clay layout"]
+    UI["ui/<br/>Layered Clay layout"]
     Sim["sim/<br/>Headless simulation"]
     Zrend["zrend/<br/>2D renderer"]
 
-    Apps --> Shell
+    Apps --> Host
     Apps --> Platform
     Apps --> Render
-    Shell --> Sim
-    Shell --> UI
+    Host --> Scenes
+    Host --> Zscene
+    Host --> UI
+    Scenes --> Zscene
+    Scenes --> Sim
+    Scenes --> UI
     Platform --> UI
     Render --> UI
     Render --> Zrend
@@ -79,40 +85,41 @@ flowchart TB
 
 **Hard Layer Invariants:**
 
-- **`src/sim/` (`gravity_sniper` Zig module):** Strictly headless, deterministic, and platform-agnostic. Never imports Raylib, Clay, `zrend`, or platform code.
+- **`src/sim/` (`gravity_sniper` Zig module):** Strictly headless, deterministic, and platform-agnostic with pure simulation phases (`.idle`, `.playing`, `.hole_clear`, `.course_complete`). Never imports Raylib, Clay, `zrend`, `zaudio`, `zscene`, or platform code.
+- **`src/zscene/` (`zscene` Zig module):** Pure-Zig (`std`-only) comptime tagged-union scene stack (`Stack`, `Policy`, `CommandQueue`). Never imports `zecs`, `src/sim/`, `src/platform/`, or game-specific types.
 - **`src/zrend/` (`zrend` Zig module):** Pure-Zig (`std`-only) generic 2D renderer. Never imports `src/sim/` or game-specific types.
+- **`src/scenes/`:** Concrete opaque root scenes (`TitleScene`, `GameplayScene`, `-Denable_editor`-gated `EditorScene`) with isolated world ownership and reusable translucent modal overlays (`PracticeSelectOverlay`, `LeaderboardOverlay`, `PauseOverlay`, `SettingsOverlay`).
 - **`src/game_render/`:** Translates read-only `RenderSnapshot`, renderer-owned `VfxState`, and Clay render commands into `zrend` draw batches and passes.
-- **`src/ui/`:** Raylib-free Clay layout and widgets. Reads an immutable `UiView` and emits typed `UiEvent` intents; never mutates simulation stores directly.
+- **`src/game_audio/`:** Maps read-only `RenderSnapshot` events/stingers, UI feedback, and top-down scene-stack `AudioSceneDirective`s (`music_mood`, `duck_music`) onto `zaudio`.
+- **`src/ui/`:** Raylib-free layered Clay layout (`beginFrame` / per-scene builds with automatic pointer & focus suppression for underlying layers / `endFrame`), opaque `u32` focus-scope memory in `FocusNavigator`, and typed `UiEvent` intents; never mutates simulation stores directly.
 - **`src/platform/`:** Isolates all Raylib/C interop (`c.zig`), window/display management (`display_raylib.zig`), keyboard polling (`controls.zig`), atomic file I/O (`storage.zig`), and the thin `RaylibBackend` (`render_raylib.zig`).
 
 ---
 
 ### 2. One gameplay frame
 
-[`DesktopApp.stepFrame`](src/desktop_app.zig) coordinates the frame. The game advances by zero or more fixed ticks, then produces a read-only snapshot for visual effects, UI layout, and rendering.
+[`DesktopApp.stepFrame`](src/desktop_app.zig) coordinates the frame through [`AppHost`](src/app_shell.zig). Active scenes advance (while suspended scenes run optional `backgroundUpdate` hooks such as editor solver polling), then visible layers build UI bottom-to-top and submit a read-only snapshot for VFX, audio, and rendering.
 
 ```mermaid
 sequenceDiagram
-    participant G as Game
+    participant H as AppHost / zscene.Stack
     participant A as DesktopApp
     participant U as UiShell
     participant R as GamePipeline
 
-    A->>G: Input and frame time
-    G-->>A: RenderSnapshot
+    A->>H: FrameInput and frame time
+    H-->>A: Active RenderSnapshot
     A->>A: Update VFX
-    A->>U: UiInput and UiView
-    U-->>A: Layout and UI events
-    opt UI events received
-        A->>G: Dispatch game actions
-        G-->>A: Refreshed snapshot
-        A->>A: Refresh VFX
-    end
+    A->>H: buildUi (visible layers)
+    H->>U: beginFrame / layers / endFrame
+    U-->>A: Layout and UI/Editor events
+    A->>H: dispatchEvents (applyCommands)
+    A->>A: Persist & update GameAudio
     A->>R: Snapshot, VFX and Clay commands
     R->>R: Draw frame
 ```
 
-Before drawing, the app saves any changes to settings or scores and updates audio. Both frontends use the same [UI event dispatcher](#5-ui-event-flow).
+Before drawing, the app saves any changes to settings or scores and updates audio with the scene stack's resolved `AudioSceneDirective`. Both frontends drive the same [`AppHost`](#5-scene-stack--ui-event-flow).
 
 ---
 
@@ -180,19 +187,19 @@ The bloom passes extract highlights into `.bloom_a`, blur horizontally into `.bl
 
 ---
 
-### 5. UI event flow
+### 5. Scene stack & UI event flow
 
-Both frontends use [`AppState`](src/app_shell.zig) to build a read-only `UiView`. [`UiShell`](src/ui/shell.zig) lays out the screens and returns typed events. The shared dispatcher applies each event to the app or the game.
+Both frontends drive [`AppHost`](src/app_shell.zig), which owns persistent [`AppServices`](src/scenes/services.zig) and a [`zscene.Stack`](src/zscene/stack.zig) of concrete [`AppScene`](src/scenes/root.zig) variants. `AppHost.buildUi` walks visible stack layers bottom-to-top through [`UiShell`](src/ui/shell.zig) (suppressing pointer and keyboard focus on underlying layers), and `AppHost.dispatchEvents` routes typed `UiEvent`/`EditorEvent` intents into the active scene or shared services, applying deferred `push`/`pop`/`reset`/`quit` commands cleanly at the frame boundary.
 
 ```mermaid
 flowchart TB
-    Desktop["Desktop input"] --> State["AppState"]
-    Debug["JSONL commands"] --> State
-    State -->|UiView| UI["UiShell<br/>Screens and widgets"]
-    UI -->|UiEvent| Dispatch["handleUiEvents()"]
-    Dispatch -->|Update settings| State
-    Dispatch -->|Game actions| Game["Game"]
-    State -->|Save changes| Storage["Storage<br/>Settings and scores"]
+    Desktop["Desktop input"] --> Host["AppHost<br/>AppServices + zscene.Stack"]
+    Debug["JSONL commands"] --> Host
+    Host -->|Visible layers + UiView| UI["UiShell<br/>beginFrame / layers / endFrame"]
+    UI -->|UiEvent / EditorEvent| Dispatch["AppHost.dispatchEvents()"]
+    Dispatch -->|Deferred commands| Stack["zscene.Stack<br/>push / pop / reset / quit"]
+    Dispatch -->|Update settings/scores| Services["AppServices"]
+    Services -->|Save changes| Storage["Storage<br/>Settings and scores"]
 ```
 
 ---
@@ -212,14 +219,21 @@ flowchart TB
 │   └── specs/                     # Architecture & subsystem specifications
 └── src/
     ├── main.zig                   # Desktop entrypoint, CLI parsing, Raylib window & main loop
-    ├── app_shell.zig              # Shared AppState, UiEvent dispatch, and log routing/capture
+    ├── app_shell.zig              # Shared AppHost scene-stack coordinator & re-exported AppServices
     ├── root.zig                   # Public root for headless `gravity_sniper` module
     ├── debug_io.zig               # `--debug-io` JSONL debug & inspection session engine
     ├── debug_io/                  # JSON parsing/validation & state inspection serializers
+    ├── scenes/                    # Concrete scenes (title, gameplay, editor) & modal overlays (pause, settings, etc.)
     ├── sim/                       # Headless ECS simulation (world, components, systems, physics, course)
+    ├── zscene/                    # Pure-Zig (`std`-only) comptime tagged-union scene stack
     ├── zrend/                     # Pure-Zig 2D renderer (schema, pipeline, batch, tess, font, null_backend)
+    ├── zaudio/                    # Pure-Zig backend-agnostic audio engine
+    ├── zstorage/                  # Pure-Zig storage abstraction
+    ├── zlevel_editor/             # Pure-Zig level editor core & document schema
+    ├── editor/                    # Game-specific Level Editor host (`EditorHost`) & async solver
     ├── game_render/               # Game passes (world_pass, grid, vfx, clay_pass, style, root)
-    ├── ui/                        # Raylib-free Clay UI (shell, widgets, display, fonts, theme, screens/)
+    ├── game_audio/                # Game audio director (`GameAudio`, `AudioSceneDirective`, synths)
+    ├── ui/                        # Raylib-free layered Clay UI (shell, focus, widgets, display, fonts, screens/)
     └── platform/                  # Raylib backend, C interop, display manager, controls, disk storage
 ```
 
@@ -242,8 +256,15 @@ zig build
 # Build and run Gravity Sniper
 zig build run
 
-# Run all unit test suites (zrend, gravity_sniper sim, and desktop/UI/debug_io integration)
+# Run all unit test suites (zscene, zstorage, zlevel_editor, zrend, zaudio, sim, and desktop/UI/debug_io)
 zig build test
+
+# Run focused standalone test suites
+zig build zscene_tests
+zig build mod_tests
+
+# Verify without the Level Editor compiled in
+zig build test -Denable_editor=false
 
 # Optimized release build
 zig build -Doptimize=ReleaseFast
@@ -257,6 +278,7 @@ Pass these to `zig build` (or `zig build run`):
 | :--- | :--- | :--- |
 | `-Denable_logging=<bool>` | `true` in Debug, `false` in Release | Compiles in `.sim` and `.zecs` structured logging |
 | `-Denable_debug_io=<bool>` | `true` in Debug, `false` in Release | Compiles in `--debug-io` JSONL mode and `F5` shader reload |
+| `-Denable_editor=<bool>` | `true` in Debug, `false` in Release | Compiles in the interactive in-game Level Editor (`EditorScene`) |
 | `-Dlog_level=<level>` | `off` | Initial sim log level (`off`, `err`, `warn`, `info`, `debug`, `trace`) |
 | `-Decs_log_level=<level>` | `off` | Initial `zecs` log level (`off`, `err`, `warn`, `info`, `debug`, `trace`) |
 
@@ -290,7 +312,7 @@ printf '{"cmd":"schema"}\n{"cmd":"load_stage","hole":1}\n{"cmd":"quit"}\n' \
 ./zig-out/bin/gravity_sniper --debug-io --visible
 ```
 
-Supported JSONL commands include: `schema`, `load_stage`, `set_sniper`, `set_gravity`, `set_display`, `ui_event`, `ui_input`, `step`, `step_until`, `snapshot_save`, `snapshot_restore`, `inspect` (`snapshot` | `ui` | `render` | `world`), `screenshot`, `reload_shader`, `set_log`, and `quit`.
+Supported JSONL commands include: `schema`, `load_stage`, `set_sniper`, `set_gravity`, `set_display`, `ui_event`, `ui_input`, `step`, `step_until`, `snapshot_save`, `snapshot_restore`, `inspect` (`snapshot` | `ui` | `render` | `world`, each also reporting the live bottom-to-top `"scenes"` stack), `screenshot`, `reload_shader`, `set_log`, and `quit`.
 
 ---
 
