@@ -104,6 +104,12 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const zscene_mod = b.addModule("zscene", .{
+        .root_source_file = b.path("src/zscene/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const mod = b.addModule("gravity_sniper", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -125,6 +131,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "gravity_sniper", .module = mod },
                 .{ .name = "zrend", .module = zrend_mod },
                 .{ .name = "zaudio", .module = zaudio_mod },
+                .{ .name = "zscene", .module = zscene_mod },
                 .{ .name = "zstorage", .module = zstorage_mod },
                 .{ .name = "ecs", .module = ecs_mod },
                 .{ .name = "raylib", .module = raylib_mod },
@@ -164,10 +171,17 @@ pub fn build(b: *std.Build) void {
     });
     const run_zaudio_tests = b.addRunArtifact(zaudio_tests);
 
+    const zscene_tests = b.addTest(.{
+        .root_module = zscene_mod,
+    });
+    const run_zscene_tests = b.addRunArtifact(zscene_tests);
+    b.step("zscene_tests", "Run standalone scene stack tests").dependOn(&run_zscene_tests.step);
+
     const mod_tests = b.addTest(.{
         .root_module = mod,
     });
     const run_mod_tests = b.addRunArtifact(mod_tests);
+    b.step("mod_tests", "Run headless simulation tests").dependOn(&run_mod_tests.step);
 
     const exe_tests = b.addTest(.{
         .root_module = exe.root_module,
@@ -181,6 +195,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_zlevel_tests.step);
     test_step.dependOn(&run_zrend_tests.step);
     test_step.dependOn(&run_zaudio_tests.step);
+    test_step.dependOn(&run_zscene_tests.step);
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
 }
