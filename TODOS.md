@@ -2,10 +2,10 @@
 
 Tracked backlog of bugs and UX improvements split out for focused sessions.
 
-## 1. Settings: Display Resolution & Cursor Alignment *(Active)*
+## 1. Settings: Display Resolution & Cursor Alignment *(Complete)*
 
-- [ ] **1a. Windowed mode resolution resize:** Changing resolution in Windowed mode does not resize the window (investigate maximized/tiled WM constraints on COSMIC Wayland/XWayland, `RestoreWindow()` before `SetWindowSize()`, and reconciling actual vs. requested window size).
-- [ ] **1b. Cursor misalignment after resolution change:** Changing resolution causes the pointer/cursor hitboxes to stop aligning with the rendered UI (investigate `GetScreenWidth/Height` vs. `GetRenderWidth/Height` divergence after `SetWindowSize()`, fullscreen mode transitions, and XWayland/HiDPI coordinate spaces).
+- [x] **1a. Windowed mode resolution resize:** Restore maximized windows, center before resizing, and reconcile the size accepted by the window manager.
+- [x] **1b. Cursor alignment after resolution changes:** Use the actual framebuffer and current client pointer for UI and editor input, including Keep and Revert.
 
 ## 2. Level Editor Ergonomics
 

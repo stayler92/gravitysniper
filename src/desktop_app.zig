@@ -96,7 +96,7 @@ const EditorSlot = if (!app_build_options.enable_editor) struct {
         }
         const eh = &self.host.?;
         if (eh.submode == .edit) {
-            const ed_in = controls.pollEditorInput();
+            const ed_in = controls.pollEditorInput(surface.pointer);
             const pf_phys = game_render.resolvePlayfieldSlot(
                 ui.playfieldBoxPhysical(),
                 surface.width,
@@ -171,9 +171,9 @@ pub const DesktopApp = struct {
         errdefer display_raylib.closeWindow();
 
         self.gpa = gpa;
-        self.display_mgr = display_raylib.DisplayManager.init(loaded_settings.display);
+        self.display_mgr = display_raylib.DisplayManager.init(loaded_settings.display, opts.storage_options.env);
         if (loaded_settings.display.window_mode != .windowed) {
-            self.display_mgr.applyConfig(loaded_settings.display);
+            _ = self.display_mgr.updateWindow(loaded_settings.display, true);
         }
 
         self.backend = RaylibBackend.init(gpa);
@@ -188,7 +188,7 @@ pub const DesktopApp = struct {
         });
         errdefer self.audio.deinit();
 
-        const init_surface = display_raylib.queryFrameSurface(loaded_settings.display);
+        const init_surface = self.display_mgr.queryFrameSurface(loaded_settings.display);
         self.fonts = try font_raylib.loadFontSet(gpa, &self.backend, self.files.assets(), init_surface.metrics.effective_ui_scale);
         errdefer self.fonts.deinit(gpa, &self.backend);
         ui_fonts.setActiveFonts(&self.fonts);
@@ -327,6 +327,7 @@ pub const DesktopApp = struct {
         if (self.app.capturing_action == null) {
             const shortcuts = controls.pollGlobalShortcuts();
             if (self.app.display_confirm == null and shortcuts.toggle_fullscreen) {
+                self.app.display_apply_requested = true;
                 self.display_mgr.toggleFullscreenShortcut(&self.app.display, &self.app.display_draft);
                 self.app.settings_dirty = true;
             }
@@ -366,15 +367,16 @@ pub const DesktopApp = struct {
     }
 
     fn syncDisplayAndFonts(self: *DesktopApp) display_raylib.FrameSurface {
-        if (self.app.display_apply_requested) {
-            self.app.display_apply_requested = false;
-            self.display_mgr.applyConfig(self.app.display);
-        }
-        if (self.display_mgr.syncFromWindow(&self.app.display, &self.app.display_draft, self.app.display_confirm != null)) {
-            self.app.settings_dirty = true;
-        }
+        const applying = self.display_mgr.updateWindow(self.app.display, self.app.display_apply_requested);
+        self.app.display_apply_requested = false;
+        const surface = self.display_mgr.queryFrameSurface(self.app.display);
+        if (!applying and self.display_mgr.syncFromWindow(
+            &surface,
+            &self.app.display,
+            &self.app.display_draft,
+            self.app.display_confirm != null,
+        )) self.app.settings_dirty = true;
 
-        const surface = display_raylib.queryFrameSurface(self.app.display);
         // Re-rasterize crisp native-pixel font atlases only when effective UI scale changes.
         if (font_raylib.syncFontSetForScale(self.gpa, &self.backend, self.files.assets(), &self.fonts, surface.metrics.effective_ui_scale) catch false) {
             self.ui.invalidateTextCache();
@@ -425,11 +427,12 @@ pub const DesktopApp = struct {
                 .height = surface.screenHeightF32(),
                 .scale = surface.metrics.effective_ui_scale,
             },
-            controls.pollUiInput(nav_input),
+            controls.pollUiInput(nav_input, surface.pointer),
             self.app.buildUiView(.{
                 .snapshot = snapshot,
                 .bindings = &key_names,
                 .display_metrics = surface.metrics,
+                .fullscreen_native = self.display_mgr.fullscreen_native,
                 .monitor_resolution = surface.monitorResolution(),
                 .available_resolutions = surface.availableResolutions(),
                 .fps = display_raylib.currentFps(),
@@ -501,7 +504,7 @@ pub const DesktopApp = struct {
                 app_log.err("save_failed target=save/leaderboard.txt err={s}", .{@errorName(err)});
             self.app.leaderboard_dirty = false;
         }
-        if (self.app.settings_dirty) {
+        if (self.app.settings_dirty and self.app.display_confirm == null and !self.app.display_apply_requested) {
             self.files.persistence.saveSettings(self.app.display, self.app.audio, &self.app.bindings) catch |err|
                 app_log.err("save_failed target=config/settings.txt err={s}", .{@errorName(err)});
             self.app.settings_dirty = false;

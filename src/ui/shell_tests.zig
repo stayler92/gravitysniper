@@ -497,3 +497,66 @@ test "UiShell - Settings Audio tab renders cleanly, emits audio events, and repo
         ui.eventsSlice()[0],
     );
 }
+
+test "Display confirmation hit tests the newly rendered buttons on the first resized frame" {
+    var ui = try UiShell.init(testing.allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
+    defer ui.deinit();
+    const kb = ActionKeyNames.defaults();
+    const snap: RenderSnapshot = .{ .phase = .settings };
+    const small: shell.LayoutSurface = .{ .width = 1280, .height = 800 };
+    const large: shell.LayoutSurface = .{ .width = 3840, .height = 2160, .scale = 2.5 };
+    var view: shell.UiView = .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .display_confirm = .{ .previous_mode = .windowed, .previous_resolution = .default, .remaining_sec = 10 },
+    };
+    inline for (.{ "confirm_display_keep", "confirm_display_revert", "settings_back" }, .{
+        UiEvent.confirm_display_mode, UiEvent.revert_display_mode, UiEvent.close_settings,
+    }) |button, expected| {
+        if (expected == .close_settings) view.display_confirm = null;
+        // Measure the destination, then recreate the stale previous-frame geometry.
+        ui.buildFrame(large, .{}, view);
+        const target = clay.getElementData(clay.ElementId.initStatic(button));
+        try testing.expect(target.found);
+        const box = target.bounding_box;
+        ui.buildFrame(small, .{}, view);
+        ui.buildFrame(large, .{
+            .mouse_pos = .{
+                .x = (box.x + box.width * 0.5) * large.scale,
+                .y = (box.y + box.height * 0.5) * large.scale,
+            },
+            .mouse_released = true,
+        }, view);
+        try testing.expectEqual(1, ui.eventsSlice().len);
+        try testing.expectEqual(expected, ui.eventsSlice()[0]);
+    }
+}
+
+test "Display resolution picker reflects compositor control and the actual scaled desktop surface" {
+    var ui = try UiShell.init(testing.allocator, .{ .width = 1280, .height = 720 }, ui_fonts.clayMeasureText);
+    defer ui.deinit();
+    const kb = ActionKeyNames.defaults();
+    const snap: RenderSnapshot = .{ .phase = .settings };
+    const cfg: ui_display.DisplayConfig = .{ .window_mode = .fullscreen, .ui_scale = .p200 };
+    const surface: shell.LayoutSurface = .{ .width = 2560, .height = 1440, .scale = 2 };
+    var view: shell.UiView = .{
+        .snapshot = &snap,
+        .bindings = &kb,
+        .display_config = cfg,
+        .display_draft = cfg,
+        .display_metrics = ui_display.resolveDisplayMetrics(2560, 1440, 1, cfg),
+        .monitor_resolution = .{ .width = 3840, .height = 2160 },
+        .fullscreen_native = true,
+    };
+    ui.buildFrame(surface, .{}, view);
+    try testing.expect(!clay.getElementData(clay.ElementId.initStatic("res_next")).found);
+    for (ui.renderCommands()) |*cmd| {
+        switch (cmd.payload()) {
+            .text => |td| if (std.mem.eql(u8, td.slice(), "2560x1440 (Desktop)")) break,
+            else => {},
+        }
+    } else return error.MissingDesktopSize;
+    view.fullscreen_native = false;
+    ui.buildFrame(surface, .{}, view);
+    try testing.expect(clay.getElementData(clay.ElementId.initStatic("res_next")).found);
+}

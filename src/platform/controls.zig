@@ -1,6 +1,7 @@
 //! Rebindable keyboard control table bridging physical Raylib keys to platform-agnostic
 //! Gravity Sniper Cosmic Golf actions. Supports conflict-swapping rebinds, reset-to-defaults,
 //! and interactive key capture for the Controls screen.
+const clay = @import("clay");
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const rl = @import("c.zig").rl;
@@ -183,11 +184,10 @@ pub fn pollGlobalShortcuts() GlobalShortcuts {
     };
 }
 
-/// Polls primary mouse pointer position and left-button state into `ui_input.UiInput`.
-pub fn pollUiInput(nav: NavInput) ui_input.UiInput {
-    const mouse = rl.GetMousePosition();
+/// Combine the frame pointer with the primary mouse button state.
+pub fn pollUiInput(nav: NavInput, mouse: clay.Vector2) ui_input.UiInput {
     return .{
-        .mouse_pos = .{ .x = mouse.x, .y = mouse.y },
+        .mouse_pos = mouse,
         .mouse_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT),
         .mouse_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT),
         .mouse_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_LEFT),
@@ -223,8 +223,7 @@ pub fn isPlaytestTogglePressed() bool {
 }
 
 /// Polls Raylib mouse, wheel, modifier, and shortcut state into platform-agnostic `EditorInput`.
-pub fn pollEditorInput() EditorInput {
-    const mouse = rl.GetMousePosition();
+pub fn pollEditorInput(mouse: clay.Vector2) EditorInput {
     const shift = rl.IsKeyDown(rl.KEY_LEFT_SHIFT) or rl.IsKeyDown(rl.KEY_RIGHT_SHIFT);
     const ctrl = rl.IsKeyDown(rl.KEY_LEFT_CONTROL) or rl.IsKeyDown(rl.KEY_RIGHT_CONTROL);
     const alt = rl.IsKeyDown(rl.KEY_LEFT_ALT) or rl.IsKeyDown(rl.KEY_RIGHT_ALT);
@@ -233,7 +232,7 @@ pub fn pollEditorInput() EditorInput {
     const y_pressed = rl.IsKeyPressed(rl.KEY_Y);
 
     return .{
-        .mouse_pos = .{ .x = mouse.x, .y = mouse.y },
+        .mouse_pos = mouse,
         .left_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT),
         .left_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT),
         .left_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_LEFT),

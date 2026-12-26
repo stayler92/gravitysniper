@@ -16,6 +16,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
     const active = view.display_config;
     const metrics = view.display_metrics;
     const mon_res = view.monitor_resolution;
+    const native = draft.window_mode.usesNativeResolution(view.fullscreen_native);
 
     {
         clay.openAuto(.{
@@ -53,12 +54,12 @@ pub fn build(ui: *UiShell, view: UiView) void {
             }
         }
 
-        // 2. Resolution (locked & muted in Borderless, never shifting row height)
+        // 2. Resolution (locked & muted when the compositor owns the resolution, never shifting row height)
         {
             root.openSettingRow("Resolution");
             defer root.closeSettingRow();
 
-            if (draft.window_mode == .borderless) {
+            if (native) {
                 clay.openAuto(.{
                     .layout = .{
                         .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(40) },
@@ -71,8 +72,14 @@ pub fn build(ui: *UiShell, view: UiView) void {
                 });
                 defer clay.close();
 
+                // A scaled compositor can expose a smaller surface than the
+                // monitor's video mode. Show the actual size once active.
+                const size: ui_display.Resolution = if (draft.window_mode == active.window_mode)
+                    .{ .width = metrics.surface_width, .height = metrics.surface_height }
+                else
+                    mon_res;
                 clay.text(
-                    ui.fmt("{d}x{d} (Native)", .{ mon_res.width, mon_res.height }),
+                    ui.fmt("{d}x{d} ({s})", .{ size.width, size.height, if (size.eql(mon_res)) "Native" else "Desktop" }),
                     theme.coloredText(theme.font.body, colors.text_muted),
                 );
             } else {
@@ -152,7 +159,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
         }
     }
 
-    const has_pending = !draft.modeOrResolutionEql(active);
+    const has_pending = draft.window_mode != active.window_mode or (!native and !draft.window_resolution.eql(active.window_resolution));
     {
         root.openInfoStrip();
         defer clay.close();

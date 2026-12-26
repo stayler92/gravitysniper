@@ -327,7 +327,7 @@ pub const UiShell = struct {
         clay.resetMeasureTextCache();
     }
 
-    /// Runs one complete Clay layout pass in logical UI space (`surface / surface.scale`),
+    /// Builds the frame in logical UI space (`surface / surface.scale`),
     /// dividing physical pointer coordinates by `surface.scale` so hitboxes, sliders, floating
     /// windows, and spatial focus stay aligned with `ClayUiPass`'s scaled output.
     pub fn buildFrame(
@@ -337,15 +337,25 @@ pub const UiShell = struct {
         view: UiView,
     ) void {
         const s: f32 = if (std.math.isFinite(surface.scale) and surface.scale > 1e-3) surface.scale else 1.0;
-        self.ui_scale = s;
-
         const logical_dims: clay.Dimensions = .{
             .width = @max(1.0, surface.width / s),
             .height = @max(1.0, surface.height / s),
         };
+        const resized = logical_dims.width != self.screen_dims.width or logical_dims.height != self.screen_dims.height or s != self.ui_scale;
+        self.ui_scale = s;
+        // Clay hit-tests the last completed layout. Refresh its boxes before
+        // processing clicks on a resized canvas. An active drag already owns
+        // the pointer and must not be advanced twice.
+        if (resized and self.active_drag_id == 0) {
+            self.layoutFrame(logical_dims, .{}, view);
+        }
+        self.layoutFrame(logical_dims, input, view);
+    }
+
+    fn layoutFrame(self: *UiShell, logical_dims: clay.Dimensions, input: UiInput, view: UiView) void {
         const logical_mouse: clay.Vector2 = .{
-            .x = input.mouse_pos.x / s,
-            .y = input.mouse_pos.y / s,
+            .x = input.mouse_pos.x / self.ui_scale,
+            .y = input.mouse_pos.y / self.ui_scale,
         };
 
         clay.setCurrentContext(self.ctx);

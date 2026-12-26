@@ -31,6 +31,10 @@ pub const WindowMode = enum {
 
     pub const all = [_]WindowMode{ .windowed, .borderless, .fullscreen };
 
+    pub fn usesNativeResolution(self: WindowMode, fullscreen_native: bool) bool {
+        return self == .borderless or (self == .fullscreen and fullscreen_native);
+    }
+
     pub fn label(self: WindowMode) []const u8 {
         return switch (self) {
             .windowed => "Windowed",

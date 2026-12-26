@@ -24,7 +24,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
     defer clay.close();
 
     if (view.display_confirm) |confirm| {
-        buildDisplayConfirmCard(ui, confirm);
+        buildDisplayConfirmCard(ui, confirm, view.fullscreen_native);
         return;
     }
 
@@ -76,7 +76,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
     }
 }
 
-fn buildDisplayConfirmCard(ui: *UiShell, confirm: contract.DisplayConfirmView) void {
+fn buildDisplayConfirmCard(ui: *UiShell, confirm: contract.DisplayConfirmView, fullscreen_native: bool) void {
     widgets.openCard("confirm_display_card", 460);
     defer clay.close();
 
@@ -94,15 +94,15 @@ fn buildDisplayConfirmCard(ui: *UiShell, confirm: contract.DisplayConfirmView) v
         defer clay.close();
 
         clay.textStatic("KEEP DISPLAY SETTINGS?", theme.strongText(theme.font.heading, colors.accent_gold));
-        clay.text(
-            ui.fmt("Reverting to {s} ({d}x{d}) in {d}s...", .{
+        const previous = if (confirm.previous_mode.usesNativeResolution(fullscreen_native))
+            confirm.previous_mode.label()
+        else
+            ui.fmt("{s} ({d}x{d})", .{
                 confirm.previous_mode.label(),
                 confirm.previous_resolution.width,
                 confirm.previous_resolution.height,
-                secs_left,
-            }),
-            theme.bodyText(),
-        );
+            });
+        clay.text(ui.fmt("Reverting to {s} in {d}s...", .{ previous, secs_left }), theme.bodyText());
         clay.textStatic("Press ESC or click Revert if the display looks wrong.", theme.mutedText());
     }
 

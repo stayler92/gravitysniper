@@ -136,6 +136,7 @@ pub const UiView = struct {
     display_config: ui_display.DisplayConfig = .{},
     display_draft: ui_display.DisplayConfig = .{},
     display_metrics: ui_display.DisplayMetrics = ui_display.resolveDisplayMetrics(1280, 800, 1.0, .{}),
+    fullscreen_native: bool = false,
     monitor_resolution: ui_display.Resolution = ui_display.Resolution.default,
     available_resolutions: []const ui_display.Resolution = &ui_display.STANDARD_RESOLUTIONS,
     display_confirm: ?DisplayConfirmView = null,
