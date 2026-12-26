@@ -1,14 +1,15 @@
 //! Clay UI shell owning the arena, per-frame string scratch buffer, pointer click state,
-//! keyboard focus/navigation state, `UiEvent` queue, `playfield_slot` lookup, and top-level
-//! screen router.
+//! keyboard focus/navigation state, `UiEvent` queue, `playfield_slot` lookup, and layered
+//! frame composition (`beginFrame` -> per-scene screen builds -> `endFrame`).
 //!
 //! ## Keyboard focus model
 //!
 //! Focusable widgets call `interact()` during the build pass, which registers them in
-//! declaration order and reports `focused` / `activated` / picker `delta` based on the focus
-//! at the *start* of the frame. After `endLayout()`, `resolveFocus()` validates the focus and
-//! applies Up/Down/Left/Right/Tab movement spatially using the fresh bounding boxes; the new
-//! focus takes effect on the next frame. Focus is remembered per `RunPhase`.
+//! declaration order (unless the layer is pointer-suppressed) and reports `focused` /
+//! `activated` / picker `delta` based on the focus at the *start* of the frame. After
+//! `endLayout()`, `resolve()` validates the focus and applies Up/Down/Left/Right/Tab movement
+//! spatially using the fresh bounding boxes; the new focus takes effect on the next frame.
+//! Focus is remembered per opaque `u32` focus-scope key.
 const std = @import("std");
 const app_build_options = @import("app_build_options");
 const clay = @import("clay");
@@ -31,6 +32,17 @@ const editor_screen = @import("screens/editor/root.zig");
 const types = gravity_sniper.types;
 const RenderSnapshot = gravity_sniper.RenderSnapshot;
 
+pub const screens = struct {
+    pub const hud = @import("screens/hud.zig");
+    pub const title = @import("screens/title.zig");
+    pub const practice_select = @import("screens/practice_select.zig");
+    pub const leaderboard = @import("screens/leaderboard.zig");
+    pub const pause = @import("screens/pause.zig");
+    pub const settings = @import("screens/settings/root.zig");
+    pub const summary = @import("screens/summary.zig");
+    pub const editor = @import("screens/editor/root.zig");
+};
+
 pub const GameAction = contract.GameAction;
 pub const ActionKeyNames = contract.ActionKeyNames;
 pub const NavInput = contract.NavInput;
@@ -42,6 +54,8 @@ pub const AudioVolumeChange = contract.AudioVolumeChange;
 pub const UiFeedback = contract.UiFeedback;
 pub const DisplayConfirmView = contract.DisplayConfirmView;
 pub const LayoutSurface = contract.LayoutSurface;
+pub const HintMode = contract.HintMode;
+pub const FloatingView = contract.FloatingView;
 pub const UiEvent = contract.UiEvent;
 pub const UiSpriteId = contract.UiSpriteId;
 pub const UiCustomPayload = contract.UiCustomPayload;
@@ -67,7 +81,7 @@ pub const UiShell = struct {
     ctx: *clay.Context,
     error_stats: *ErrorStats,
 
-    // Per-frame backing storage for dynamic Clay strings (valid until next `buildFrame`).
+    // Per-frame backing storage for dynamic Clay strings (valid until next `beginFrame`).
     text_scratch: [16384]u8 = undefined,
     text_used: usize = 0,
 
@@ -83,6 +97,7 @@ pub const UiShell = struct {
     mouse_pressed: bool = false,
     mouse_down: bool = false,
     mouse_released: bool = false,
+    wheel_y: f32 = 0,
 
     // Single exclusive pointer drag owner across sliders and floating windows (0 = none).
     active_drag_id: u32 = 0,
@@ -101,10 +116,12 @@ pub const UiShell = struct {
     // Keyboard navigation input for the current frame.
     nav: NavInput = .{},
 
-    // Spatial keyboard focus & per-screen focus memory.
+    // Spatial keyboard focus & per-scope focus memory.
     focus: FocusNavigator = .{},
+    frame_focus_start: FocusNavigator.FrameStart = .{ .prev_focused_id = 0, .scope_changed = false },
     // Read-only hover/focus transition tracking exposed via `feedback()`.
     last_hovered_id: u32 = 0,
+    prev_hovered_id: u32 = 0,
     frame_hovered_id: u32 = 0,
     last_feedback: UiFeedback = .{},
 
@@ -119,6 +136,7 @@ pub const UiShell = struct {
     playfield_found: bool = false,
     perf_window: FloatingWindowState = .{},
     gravity_window: FloatingWindowState = .{},
+    browser: editor_screen.BrowserState = .{},
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -265,8 +283,8 @@ pub const UiShell = struct {
         return !self.isPointerOccluded() and self.mouse_released and clay.pointerOver(id);
     }
 
-    /// Registers `id` for keyboard focus (unless `opts.focusable == false`) and reports its
-    /// hover / focus / activation (click or Enter while focused) / picker step for this frame.
+    /// Registers `id` for keyboard focus (unless `opts.focusable == false` or the current
+    /// layer is suppressed) and reports its hover / focus / activation / picker step.
     pub fn interact(self: *UiShell, id: clay.ElementId, opts: FocusOpts) Interaction {
         const pointer_ok = !self.isPointerOccluded();
         var result: Interaction = .{
@@ -276,7 +294,9 @@ pub const UiShell = struct {
         if (result.hovered) {
             self.frame_hovered_id = id.id;
         }
-        self.focus.registerAndEval(id, opts, self.nav, &result);
+        if (!self.pointer_suppressed) {
+            self.focus.registerAndEval(id, opts, self.nav, &result);
+        }
         return result;
     }
 
@@ -327,32 +347,40 @@ pub const UiShell = struct {
         clay.resetMeasureTextCache();
     }
 
-    /// Builds the frame in logical UI space (`surface / surface.scale`),
-    /// dividing physical pointer coordinates by `surface.scale` so hitboxes, sliders, floating
-    /// windows, and spatial focus stay aligned with `ClayUiPass`'s scaled output.
-    pub fn buildFrame(
+    fn resolveSurface(surface: LayoutSurface) struct { scale: f32, dims: clay.Dimensions } {
+        const s: f32 = if (std.math.isFinite(surface.scale) and surface.scale > 1e-3) surface.scale else 1.0;
+        return .{
+            .scale = s,
+            .dims = .{
+                .width = @max(1.0, surface.width / s),
+                .height = @max(1.0, surface.height / s),
+            },
+        };
+    }
+
+    /// Returns `true` when the logical canvas dimensions or UI scale changed since the last
+    /// completed layout and no pointer drag is currently active. Callers should execute a
+    /// zero-input refresh pass before the interactive pass so Clay hit-tests fresh boxes.
+    pub fn needsResizeRefresh(self: *const UiShell, surface: LayoutSurface) bool {
+        if (self.active_drag_id != 0) return false;
+        const resolved = resolveSurface(surface);
+        return resolved.dims.width != self.screen_dims.width or
+            resolved.dims.height != self.screen_dims.height or
+            resolved.scale != self.ui_scale;
+    }
+
+    /// Starts a layered Clay layout frame in logical UI space (`surface / surface.scale`).
+    /// Pair with per-scene screen builds (setting `setPointerSuppressed(!is_top)` for
+    /// underlying visible layers) and finish with `endFrame(floating)`.
+    pub fn beginFrame(
         self: *UiShell,
         surface: LayoutSurface,
         input: UiInput,
-        view: UiView,
+        focus_key: u32,
     ) void {
-        const s: f32 = if (std.math.isFinite(surface.scale) and surface.scale > 1e-3) surface.scale else 1.0;
-        const logical_dims: clay.Dimensions = .{
-            .width = @max(1.0, surface.width / s),
-            .height = @max(1.0, surface.height / s),
-        };
-        const resized = logical_dims.width != self.screen_dims.width or logical_dims.height != self.screen_dims.height or s != self.ui_scale;
-        self.ui_scale = s;
-        // Clay hit-tests the last completed layout. Refresh its boxes before
-        // processing clicks on a resized canvas. An active drag already owns
-        // the pointer and must not be advanced twice.
-        if (resized and self.active_drag_id == 0) {
-            self.layoutFrame(logical_dims, .{}, view);
-        }
-        self.layoutFrame(logical_dims, input, view);
-    }
-
-    fn layoutFrame(self: *UiShell, logical_dims: clay.Dimensions, input: UiInput, view: UiView) void {
+        const resolved = resolveSurface(surface);
+        self.ui_scale = resolved.scale;
+        const logical_dims = resolved.dims;
         const logical_mouse: clay.Vector2 = .{
             .x = input.mouse_pos.x / self.ui_scale,
             .y = input.mouse_pos.y / self.ui_scale,
@@ -379,36 +407,30 @@ pub const UiShell = struct {
         self.event_count = 0;
         self.editor_event_count = 0;
         self.mouse_released = input.mouse_released and !had_active_drag;
+        self.wheel_y = input.wheel_y;
         self.nav = input.nav;
-        const prev_hovered_id = self.last_hovered_id;
+        self.prev_hovered_id = self.last_hovered_id;
         self.frame_hovered_id = 0;
 
-        // Screen transition: remember the old screen's focus and restore the new screen's.
-        const phase = view.snapshot.phase;
-        const focus_start = self.focus.beginFrame(phase, self.nav.pointer_moved, had_active_drag);
+        self.frame_focus_start = self.focus.beginFrame(focus_key, self.nav.pointer_moved, had_active_drag);
 
         clay.beginLayout();
+    }
 
-        if (comptime app_build_options.enable_editor) {
-            if (view.editor) |ed_view| {
-                editor_screen.build(self, ed_view);
-            } else {
-                self.buildGameScreens(view, phase);
-            }
-        } else {
-            self.buildGameScreens(view, phase);
-        }
-
-        // Ensure floating tool windows are never suppressed by an underlying screen.
+    /// Finalizes a layered UI frame: builds optional global floating tool windows in reverse
+    /// z-order (`z=41 -> z=40`), ends Clay layout, updates `playfieldBox` and `wantsPointer`
+    /// bounds, resolves keyboard focus, and records `feedback()`.
+    pub fn endFrame(self: *UiShell, floating: FloatingView) void {
+        // Ensure floating tool windows are never suppressed by an underlying scene layer.
         self.pointer_suppressed = false;
 
         // Optional floating tool windows evaluated in reverse z-order (z=41 -> z=40) so
         // topmost windows exclusively claim drags and occlude pointer hits on lower windows.
-        if (view.show_gravity_window) {
-            gravity_window.build(self, view.snapshot.gravity, view.perf_metrics != null);
+        if (floating.show_gravity_window) {
+            gravity_window.build(self, floating.gravity, floating.perf_metrics != null);
             self.recordFloatingOccluder(clay.ElementId.initStatic(gravity_window.WINDOW_ID));
         }
-        if (view.perf_metrics) |pm| {
+        if (floating.perf_metrics) |pm| {
             perf_window.build(self, pm);
             self.recordFloatingOccluder(clay.ElementId.initStatic(perf_window.WINDOW_ID));
         }
@@ -423,8 +445,8 @@ pub const UiShell = struct {
 
         // Capture fresh floating window bounds after endLayout for `wantsPointer`.
         self.last_floating_occluder_count = 0;
-        if (view.show_gravity_window) self.recordCompletedFloating(clay.ElementId.initStatic(gravity_window.WINDOW_ID));
-        if (view.perf_metrics != null) self.recordCompletedFloating(clay.ElementId.initStatic(perf_window.WINDOW_ID));
+        if (floating.show_gravity_window) self.recordCompletedFloating(clay.ElementId.initStatic(gravity_window.WINDOW_ID));
+        if (floating.perf_metrics != null) self.recordCompletedFloating(clay.ElementId.initStatic(perf_window.WINDOW_ID));
 
         const pf_data = clay.getElementData(clay.ElementId.initStatic(hud.PLAYFIELD_SLOT_ID));
         self.playfield_found = pf_data.found;
@@ -435,26 +457,36 @@ pub const UiShell = struct {
         self.focus.resolve(self.nav);
 
         self.last_feedback = .{
-            .focus_changed = !focus_start.phase_changed and focus_start.prev_focused_id != 0 and self.focus.focused_id != 0 and self.focus.focused_id != focus_start.prev_focused_id,
-            .hover_changed = !focus_start.phase_changed and self.frame_hovered_id != 0 and self.frame_hovered_id != prev_hovered_id,
+            .focus_changed = !self.frame_focus_start.scope_changed and
+                self.frame_focus_start.prev_focused_id != 0 and
+                self.focus.focused_id != 0 and
+                self.focus.focused_id != self.frame_focus_start.prev_focused_id,
+            .hover_changed = !self.frame_focus_start.scope_changed and
+                self.frame_hovered_id != 0 and
+                self.frame_hovered_id != self.prev_hovered_id,
         };
         self.last_hovered_id = self.frame_hovered_id;
     }
 
-    fn buildGameScreens(self: *UiShell, view: UiView, phase: types.RunPhase) void {
-        // Base chrome (HUD bar + open playfield viewport slot + bottom hints).
-        hud.build(self, view);
-
-        // Route active modal overlay cleanly by phase.
-        switch (phase) {
-            .playing => {},
-            .title => title.build(self, view),
-            .practice_select => practice_select.build(self, view),
-            .leaderboard => leaderboard_screen.build(self, view),
-            .paused => pause.build(self, view),
-            .settings => settings_screen.build(self, view),
-            .hole_clear, .course_complete => summary.build(self, view),
+    /// Convenience helper that runs `beginFrame` -> `build_layers` -> `endFrame`, automatically
+    /// performing a zero-input layout refresh pass first when logical dimensions or UI scale changed.
+    pub fn runFrame(
+        self: *UiShell,
+        surface: LayoutSurface,
+        input: UiInput,
+        focus_key: u32,
+        floating: FloatingView,
+        ctx: anytype,
+        comptime build_layers: fn (*UiShell, @TypeOf(ctx)) void,
+    ) void {
+        if (self.needsResizeRefresh(surface)) {
+            self.beginFrame(surface, .{}, focus_key);
+            build_layers(self, ctx);
+            self.endFrame(floating);
         }
+        self.beginFrame(surface, input, focus_key);
+        build_layers(self, ctx);
+        self.endFrame(floating);
     }
 
     fn recordCompletedFloating(self: *UiShell, id: clay.ElementId) void {
@@ -473,7 +505,55 @@ pub const UiShell = struct {
 
 const testing = std.testing;
 
-test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and valid playfield_slot" {
+const TestScreen = enum(u32) {
+    title = 1,
+    practice_select = 2,
+    leaderboard = 3,
+    playing = 4,
+    hole_clear = 5,
+    course_complete = 6,
+    paused = 7,
+    settings = 8,
+
+    fn hintMode(self: TestScreen) HintMode {
+        return switch (self) {
+            .playing => .gameplay,
+            .title, .practice_select, .leaderboard => .menu,
+            .paused => .pause,
+            .settings => .settings,
+            .hole_clear, .course_complete => .summary,
+        };
+    }
+
+    fn buildLayers(self: TestScreen, ui: *UiShell, view: UiView) void {
+        const has_modal = self != .playing;
+        ui.setPointerSuppressed(has_modal and self != .title and self != .hole_clear and self != .course_complete);
+        hud.build(ui, view);
+        ui.setPointerSuppressed(false);
+        switch (self) {
+            .playing => {},
+            .title => title.build(ui, view),
+            .practice_select => practice_select.build(ui, view),
+            .leaderboard => leaderboard_screen.build(ui, view),
+            .paused => pause.build(ui, view),
+            .settings => settings_screen.build(ui, view),
+            .hole_clear, .course_complete => summary.build(ui, view),
+        }
+    }
+};
+
+fn runTestScreen(ui: *UiShell, surface: LayoutSurface, input: UiInput, screen: TestScreen, view_in: UiView) void {
+    var view = view_in;
+    view.hint_mode = screen.hintMode();
+    const Ctx = struct { screen: TestScreen, view: UiView };
+    ui.runFrame(surface, input, @intFromEnum(screen), view.floatingView(), Ctx{ .screen = screen, .view = view }, struct {
+        fn layers(u: *UiShell, c: Ctx) void {
+            c.screen.buildLayers(u, c.view);
+        }
+    }.layers);
+}
+
+test "UiShell - lays out every screen layer cleanly with zero Clay errors and valid playfield_slot" {
     var font_set = try ui_fonts.FontSet.initMonospace(testing.allocator, @fromBackingInt(@intCast(1)), 1.0);
     defer font_set.deinit(testing.allocator, null);
     ui_fonts.setActiveFonts(&font_set);
@@ -505,7 +585,7 @@ test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and
         .course_total_par = test_pack.totalPar(),
     };
 
-    const phases = [_]types.RunPhase{
+    const all_screens = [_]TestScreen{
         .title,
         .practice_select,
         .leaderboard,
@@ -516,21 +596,22 @@ test "UiShell - lays out every RunPhase screen cleanly with zero Clay errors and
         .settings,
     };
 
-    for (phases) |phase| {
-        snap.phase = phase;
-        ui.buildFrame(
-            .{ .width = 1280, .height = 720 },
-            .{},
-            .{
-                .snapshot = &snap,
-                .bindings = &kb,
-                .packs = &packs,
-                .leaderboard = &lb,
-                .settings_tab = if (phase == .settings) .display else .controls,
-                .capturing_action = if (phase == .settings) .fire else null,
-                .fps = 60,
-            },
-        );
+    for (all_screens) |scr| {
+        snap.phase = switch (scr) {
+            .hole_clear => .hole_clear,
+            .course_complete => .course_complete,
+            .playing, .paused => .playing,
+            else => .idle,
+        };
+        runTestScreen(&ui, .{ .width = 1280, .height = 720 }, .{}, scr, .{
+            .snapshot = &snap,
+            .bindings = &kb,
+            .packs = &packs,
+            .leaderboard = &lb,
+            .settings_tab = if (scr == .settings) .display else .controls,
+            .capturing_action = if (scr == .settings) .fire else null,
+            .fps = 60,
+        });
 
         try testing.expectEqual(@as(usize, 0), ui.errorCount());
         try testing.expect(ui.renderCommands().len > 0);
@@ -556,13 +637,13 @@ test "UiShell - pointer clicks emit UiEvents and window resizes reflow cleanly" 
     const packs = [_]gravity_sniper.CoursePack{test_pack};
 
     var snap: RenderSnapshot = .{
-        .phase = .title,
+        .phase = .idle,
         .pack_id = test_pack.id,
         .pack_name = test_pack.name,
         .hole_count = test_pack.holeCount(),
     };
 
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+    runTestScreen(&ui, .{ .width = 1280, .height = 800 }, .{}, .title, .{
         .snapshot = &snap,
         .bindings = &kb,
         .packs = &packs,
@@ -570,14 +651,10 @@ test "UiShell - pointer clicks emit UiEvents and window resizes reflow cleanly" 
     const start_box = clay.getElementData(clay.ElementId.initStatic("title_play_course")).bounding_box;
     try testing.expect(start_box.width > 100.0 and start_box.height >= 30.0);
 
-    ui.buildFrame(
-        .{ .width = 1280, .height = 800 },
-        .{
-            .mouse_pos = .{ .x = start_box.x + start_box.width * 0.5, .y = start_box.y + start_box.height * 0.5 },
-            .mouse_released = true,
-        },
-        .{ .snapshot = &snap, .bindings = &kb, .packs = &packs },
-    );
+    runTestScreen(&ui, .{ .width = 1280, .height = 800 }, .{
+        .mouse_pos = .{ .x = start_box.x + start_box.width * 0.5, .y = start_box.y + start_box.height * 0.5 },
+        .mouse_released = true,
+    }, .title, .{ .snapshot = &snap, .bindings = &kb, .packs = &packs });
     try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
     try testing.expectEqual(UiEvent.start_course, ui.eventsSlice()[0]);
 
@@ -586,7 +663,7 @@ test "UiShell - pointer clicks emit UiEvents and window resizes reflow cleanly" 
         .{ .width = 1920, .height = 1080 },
         .{ .width = 960, .height = 600 },
     }) |dims| {
-        ui.buildFrame(dims, .{}, .{ .snapshot = &snap, .bindings = &kb });
+        runTestScreen(&ui, dims, .{}, .playing, .{ .snapshot = &snap, .bindings = &kb });
         try testing.expectEqual(@as(usize, 0), ui.errorCount());
         const pf = ui.playfieldBox() orelse return error.MissingPlayfieldSlot;
         try testing.expect(pf.width > 0.0 and pf.height > 0.0);
@@ -602,6 +679,7 @@ const NavHarness = struct {
     kb: ActionKeyNames,
     pack: gravity_sniper.CoursePack,
     snap: RenderSnapshot,
+    screen: TestScreen = .title,
     lb_tab: u32 = 0,
     settings_tab: SettingsTab = .display,
 
@@ -613,7 +691,7 @@ const NavHarness = struct {
             .kb = ActionKeyNames.defaults(),
             .pack = pack,
             .snap = .{
-                .phase = .title,
+                .phase = .idle,
                 .pack_id = pack.id,
                 .pack_name = pack.name,
                 .hole_count = pack.holeCount(),
@@ -629,7 +707,7 @@ const NavHarness = struct {
 
     fn frame(self: *NavHarness, input: UiInput) []const UiEvent {
         const packs = [_]gravity_sniper.CoursePack{self.pack};
-        self.ui.buildFrame(.{ .width = 1280, .height = 800 }, input, .{
+        runTestScreen(&self.ui, .{ .width = 1280, .height = 800 }, input, self.screen, .{
             .snapshot = &self.snap,
             .bindings = &self.kb,
             .packs = &packs,
@@ -670,7 +748,7 @@ test "UiShell.wantsPointer detects pointer inside floating tool window and ignor
 
     var pm = perf.PerfMetrics.init();
     const kb = ActionKeyNames.defaults();
-    h.ui.buildFrame(.{ .width = 1280, .height = 800, .scale = 1.0 }, .{}, .{
+    runTestScreen(&h.ui, .{ .width = 1280, .height = 800, .scale = 1.0 }, .{}, .title, .{
         .snapshot = &h.snap,
         .bindings = &kb,
         .perf_metrics = &pm,
@@ -718,7 +796,8 @@ test "Nav - spatial up/down/left/right on title and mode-aware Pause/Summary but
     try h.expectFocus("title_quit");
 
     // Pause in Course Mode omits pause_replay; Pause in Practice Mode includes pause_replay.
-    h.snap.phase = .paused;
+    h.screen = .paused;
+    h.snap.phase = .playing;
     h.snap.play_mode = .course;
     _ = h.nav(.{});
     try testing.expect(!clay.getElementData(clay.ElementId.initStatic("pause_replay")).found);
@@ -733,6 +812,7 @@ test "Nav - hole_clear supports Next Hole in Course Mode and Replay Hole in Prac
     var h = try NavHarness.init();
     defer h.deinit();
 
+    h.screen = .hole_clear;
     h.snap.phase = .hole_clear;
     h.snap.play_mode = .course;
     _ = h.nav(.{});
@@ -752,7 +832,7 @@ test "Nav - hole_clear supports Next Hole in Course Mode and Replay Hole in Prac
     try testing.expectEqual(UiEvent.replay_hole, replay_evs[0]);
 }
 
-test "Nav - focus is remembered per screen" {
+test "Nav - focus is remembered per opaque focus scope" {
     var h = try NavHarness.init();
     defer h.deinit();
 
@@ -761,14 +841,14 @@ test "Nav - focus is remembered per screen" {
     _ = h.nav(.{});
     try h.expectFocus("title_practice");
 
-    h.snap.phase = .settings;
+    h.screen = .settings;
     h.settings_tab = .controls;
     _ = h.nav(.{});
     _ = h.nav(.{});
     try testing.expect(h.ui.isFocused(clay.ElementId.initStatic("settings_tab_display")) or
         h.ui.isFocused(clay.ElementId.initIndex("keybind_row", 0)));
 
-    h.snap.phase = .title;
+    h.screen = .title;
     _ = h.nav(.{});
     try h.expectFocus("title_practice");
 }
@@ -794,12 +874,14 @@ test "Nav - playing phase has no focusables and nav emits nothing" {
     var h = try NavHarness.init();
     defer h.deinit();
 
+    h.screen = .playing;
     h.snap.phase = .playing;
     try testing.expectEqual(@as(usize, 0), h.nav(.{ .activate = true, .down = true }).len);
     try testing.expectEqual(@as(usize, 0), h.ui.focus.count);
 }
 
 test {
+    _ = focus_mod;
     _ = summary;
     _ = editor_screen;
 }

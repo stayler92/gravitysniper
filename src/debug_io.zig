@@ -89,8 +89,7 @@ pub fn DebugSession(comptime Backend: type) type {
         proc_atlas: game_render.ProceduralAtlas,
         pipeline: PipelineType,
         ui: ui_shell.UiShell,
-        app: app_shell.AppState = .{},
-        game: Game,
+        host: app_shell.AppHost,
         vfx_state: game_render.VfxState,
         audio_backend: *zaudio.NullBackend,
         audio: game_audio.GameAudio(zaudio.NullBackend),
@@ -169,19 +168,20 @@ pub fn DebugSession(comptime Backend: type) type {
             );
             errdefer ui.deinit();
 
-            var game = try Game.init(allocator, .{});
-            errdefer game.deinit();
-
-            var app: app_shell.AppState = .{};
-            errdefer app.deinit(allocator);
+            var host = try app_shell.AppHost.init(allocator, .{
+                .content_store = files.content(),
+            });
+            errdefer host.deinit();
 
             if (comptime builtin.is_test) {
-                try app.catalog.addPack(allocator, try gravity_sniper.test_fixtures.createTestPack(allocator));
-                try app.catalog.addPack(allocator, try gravity_sniper.test_fixtures.createMiniPack(allocator, "mini_3", "Mini 3-Hole Pack", 2));
-                try app.selectPack(0, &game);
+                var cat: gravity_sniper.CourseCatalog = .empty;
+                errdefer cat.deinit(allocator);
+                try cat.addPack(allocator, try gravity_sniper.test_fixtures.createTestPack(allocator));
+                try cat.addPack(allocator, try gravity_sniper.test_fixtures.createMiniPack(allocator, "mini_3", "Mini 3-Hole Pack", 2));
+                try host.replaceCatalog(cat);
             } else {
                 const cat = try files.content().loadCatalog();
-                try app.replaceCatalog(allocator, cat, &game);
+                try host.replaceCatalog(cat);
             }
 
             const audio_backend = try allocator.create(zaudio.NullBackend);
@@ -202,8 +202,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 .proc_atlas = proc_atlas,
                 .pipeline = pipeline,
                 .ui = ui,
-                .app = app,
-                .game = game,
+                .host = host,
                 .vfx_state = game_render.VfxState.init(),
                 .audio_backend = audio_backend,
                 .audio = audio,
@@ -224,8 +223,7 @@ pub fn DebugSession(comptime Backend: type) type {
             self.audio.deinit();
             self.audio_backend.deinit();
             self.allocator.destroy(self.audio_backend);
-            self.app.deinit(self.allocator);
-            self.game.deinit();
+            self.host.deinit();
             self.ui.deinit();
             self.pipeline.deinit(&self.backend);
             self.proc_atlas.deinit(self.allocator);
@@ -422,7 +420,7 @@ pub fn DebugSession(comptime Backend: type) type {
         // ------------------------------------------------------------
 
         pub fn currentDisplayMetrics(self: *const Self) ui_display.DisplayMetrics {
-            return ui_display.resolveDisplayMetrics(self.width, self.height, self.dpi_scale, self.app.display);
+            return ui_display.resolveDisplayMetrics(self.width, self.height, self.dpi_scale, self.host.services.display);
         }
 
         fn syncFontsForScale(self: *Self, scale: f32) !void {
@@ -447,16 +445,17 @@ pub fn DebugSession(comptime Backend: type) type {
             ui_fonts.setActiveFonts(&self.fonts);
             var avail_res_buf: [ui_display.STANDARD_RESOLUTIONS.len]ui_display.Resolution = undefined;
             const avail_res = ui_display.filterResolutionsForMonitor(self.width, self.height, &avail_res_buf);
-            const key_names = self.app.bindings.keyNames();
-            self.ui.buildFrame(
+            const key_names = self.host.services.bindings.keyNames();
+            self.host.buildUi(
+                &self.ui,
                 .{
                     .width = @floatFromInt(self.width),
                     .height = @floatFromInt(self.height),
                     .scale = metrics.effective_ui_scale,
                 },
                 input,
-                self.app.buildUiView(.{
-                    .snapshot = self.game.renderSnapshot(),
+                .{
+                    .snapshot = self.host.activeSnapshot(),
                     .bindings = &key_names,
                     .display_metrics = metrics,
                     .monitor_resolution = .{ .width = self.width, .height = self.height },
@@ -464,7 +463,7 @@ pub fn DebugSession(comptime Backend: type) type {
                     .fps = 60,
                     .ui_time = self.vfx_state.elapsed_time,
                     .allow_gravity_window = true,
-                }),
+                },
             );
             self.ui_built = true;
         }
@@ -482,16 +481,18 @@ pub fn DebugSession(comptime Backend: type) type {
             try self.buildUiFrame(self.last_ui_input);
 
             const metrics = self.currentDisplayMetrics();
+            const overlay = self.host.activeEditorOverlay();
             try game_render.renderGameFrame(&self.pipeline, &self.backend, .{
                 .surface_width = self.width,
                 .surface_height = self.height,
                 .ui_scale = metrics.effective_ui_scale,
-                .render_scale = self.app.display.render_scale,
+                .render_scale = self.host.services.display.render_scale,
                 .playfield_box_physical = self.ui.playfieldBoxPhysical(),
-                .snapshot = self.game.renderSnapshot(),
+                .snapshot = self.host.activeSnapshot(),
                 .clay_commands = self.ui.renderCommands(),
                 .fonts = &self.fonts,
                 .vfx = &self.vfx_state,
+                .editor_overlay = if (overlay) |*ov| ov else null,
             });
             self.frames_rendered += 1;
         }
@@ -570,18 +571,19 @@ pub fn DebugSession(comptime Backend: type) type {
             if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.load_stage_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
 
+            const base_gravity = if (self.host.activeGameConst()) |g| g.gravityParams() else types.GravityParams.defaults;
             const maybe_gravity: ?types.GravityParams = if (root.get("gravity")) |gval|
-                if (gval == .null) null else debug_json.parseGravityParams(arena, gval, self.game.gravityParams(), false, &ferr) catch return .{ .err = ferr }
+                if (gval == .null) null else debug_json.parseGravityParams(arena, gval, base_gravity, false, &ferr) catch return .{ .err = ferr }
             else
                 null;
 
             const maybe_pack = debug_json.optString(arena, root, "pack", &ferr) catch return .{ .err = ferr };
             if (maybe_pack) |pack_id| {
-                const pack_idx = self.app.catalog.findById(pack_id) orelse return .{ .err = "unknown pack id" };
-                self.app.selectPack(pack_idx, &self.game) catch return .{ .err = "failed to select pack" };
+                const pack_idx = self.host.services.catalog.findById(pack_id) orelse return .{ .err = "unknown pack id" };
+                self.host.selectPack(pack_idx) catch return .{ .err = "failed to select pack" };
             }
 
-            if (!self.game.hasActivePack()) {
+            if (self.host.services.activePack() == null) {
                 return .{ .err = "no playable pack loaded" };
             }
 
@@ -596,23 +598,10 @@ pub fn DebugSession(comptime Backend: type) type {
             else
                 null;
 
-            if (mode == .course and hole_index == 1) {
-                self.game.startCourse() catch return .{ .err = "failed to start course" };
-            } else {
-                self.game.startPractice(hole_index) catch return .{ .err = "failed to load hole" };
-                if (mode == .course) {
-                    self.game.world.stores.run.getMut().play_mode = .course;
-                }
-            }
-            if (maybe_gravity) |g| self.game.setGravityParams(g);
+            self.host.jumpToStage(hole_index, mode, maybe_gravity, maybe_phase) catch return .{ .err = "failed to load stage" };
 
-            if (maybe_phase) |target_phase| {
-                self.game.world.stores.run.getMut().phase = target_phase;
-            }
-            self.game.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };
-
-            self.vfx_state.update(self.game.renderSnapshot(), 0.0);
-            const snap = self.game.renderSnapshot();
+            const snap = self.host.activeSnapshot();
+            self.vfx_state.update(snap, 0.0);
 
             jw.objectField("pack") catch return .{ .err = "write failed" };
             jw.write(snap.packIdSlice()) catch return .{ .err = "write failed" };
@@ -646,6 +635,7 @@ pub fn DebugSession(comptime Backend: type) type {
         fn cmdSetSniper(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
             if (debug_json.validateAllowedKeys(arena, root, null, &debug_json.set_sniper_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
+            const game = self.host.activeGame() orelse return .{ .err = "active scene has no simulation game" };
 
             const maybe_rad = debug_json.optF32(arena, root, "aim_rad", &ferr) catch return .{ .err = ferr };
             const maybe_deg = debug_json.optF32(arena, root, "aim_deg", &ferr) catch return .{ .err = ferr };
@@ -658,8 +648,8 @@ pub fn DebugSession(comptime Backend: type) type {
                 .aim_angle = aim_rad,
                 .power = debug_json.optF32(arena, root, "power", &ferr) catch return .{ .err = ferr },
             };
-            self.game.setSniperPose(pose) catch return .{ .err = "failed to update sniper pose" };
-            const snap = self.game.renderSnapshot();
+            game.setSniperPose(pose) catch return .{ .err = "failed to update sniper pose" };
+            const snap = game.renderSnapshot();
 
             jw.objectField("y") catch return .{ .err = "write failed" };
             jw.write(snap.sniper.pos.y) catch return .{ .err = "write failed" };
@@ -677,11 +667,12 @@ pub fn DebugSession(comptime Backend: type) type {
         fn cmdSetGravity(self: *Self, arena: std.mem.Allocator, root: std.json.ObjectMap, jw: *std.json.Stringify) DispatchOutcome {
             if (debug_json.validateAllowedKeys(arena, root, null, debug_json.set_gravity_fields)) |msg| return .{ .err = msg };
             var ferr: []const u8 = "invalid field";
-            const params = debug_json.parseGravityParams(arena, .{ .object = root }, self.game.gravityParams(), true, &ferr) catch
+            const game = self.host.activeGame() orelse return .{ .err = "active scene has no simulation game" };
+            const params = debug_json.parseGravityParams(arena, .{ .object = root }, game.gravityParams(), true, &ferr) catch
                 return .{ .err = ferr };
-            self.game.setGravityParams(params);
-            self.game.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };
-            const snap = self.game.renderSnapshot();
+            game.setGravityParams(params);
+            game.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };
+            const snap = game.renderSnapshot();
 
             jw.objectField("gravity") catch return .{ .err = "write failed" };
             jw.write(snap.gravity) catch return .{ .err = "write failed" };
@@ -706,28 +697,28 @@ pub fn DebugSession(comptime Backend: type) type {
 
             if (maybe_w) |w| {
                 self.width = @max(w, 1);
-                self.app.display.window_resolution.width = self.width;
-                self.app.display_draft.window_resolution.width = self.width;
+                self.host.services.display.window_resolution.width = self.width;
+                self.host.services.display_draft.window_resolution.width = self.width;
             }
             if (maybe_h) |h| {
                 self.height = @max(h, 1);
-                self.app.display.window_resolution.height = self.height;
-                self.app.display_draft.window_resolution.height = self.height;
+                self.host.services.display.window_resolution.height = self.height;
+                self.host.services.display_draft.window_resolution.height = self.height;
             }
             if (maybe_mode) |ms| {
                 const m = ui_display.WindowMode.parse(ms) orelse return .{ .err = "invalid window_mode" };
-                self.app.display.window_mode = m;
-                self.app.display_draft.window_mode = m;
+                self.host.services.display.window_mode = m;
+                self.host.services.display_draft.window_mode = m;
             }
             if (maybe_rs) |rss| {
                 const rs = ui_display.RenderScale.parse(rss) orelse return .{ .err = "invalid render_scale" };
-                self.app.display.render_scale = rs;
-                self.app.display_draft.render_scale = rs;
+                self.host.services.display.render_scale = rs;
+                self.host.services.display_draft.render_scale = rs;
             }
             if (maybe_sc) |scs| {
                 const sc = ui_display.UiScalePreset.parse(scs) orelse return .{ .err = "invalid ui_scale" };
-                self.app.display.ui_scale = sc;
-                self.app.display_draft.ui_scale = sc;
+                self.host.services.display.ui_scale = sc;
+                self.host.services.display_draft.ui_scale = sc;
             }
             if (maybe_dpi) |dpi| {
                 self.dpi_scale = std.math.clamp(dpi, 0.5, 6.0);
@@ -761,17 +752,22 @@ pub fn DebugSession(comptime Backend: type) type {
             var ferr: []const u8 = "invalid field";
 
             const do_render = (debug_json.optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
-            const ev = debug_json.parseUiEvent(arena, root, self.game.gravityParams(), &ferr) catch return .{ .err = ferr };
+            const base_gravity = if (self.host.activeGameConst()) |g| g.gravityParams() else types.GravityParams.defaults;
+            const ev = debug_json.parseUiEvent(arena, root, base_gravity, &ferr) catch return .{ .err = ferr };
             if (ev == .open_editor) {
                 return .{ .err = "open_editor is not supported in --debug-io sessions" };
             }
 
-            app_shell.handleUiEvent(self.allocator, &self.app, &self.game, ev) catch return .{ .err = "failed to handle ui_event" };
-            self.game.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };
-            self.vfx_state.update(self.game.renderSnapshot(), 0.0);
+            self.host.dispatchEvents(&.{ev}, &.{}) catch return .{ .err = "failed to handle ui_event" };
+            if (self.host.activeGame()) |g| {
+                g.refreshSnapshot(0.0) catch return .{ .err = "failed to refresh snapshot" };
+            }
+            const snap = self.host.activeSnapshot();
+            self.vfx_state.update(snap, 0.0);
             self.audio.update(.{
-                .snapshot = self.game.renderSnapshot(),
-                .audio_config = self.app.audio,
+                .snapshot = snap,
+                .directive = self.host.resolveAudioDirective(),
+                .audio_config = self.host.services.audio,
                 .ui_events = &.{ev},
                 .dt = 0.0,
             });
@@ -780,15 +776,15 @@ pub fn DebugSession(comptime Backend: type) type {
                 self.renderCurrentFrame(self.width, self.height) catch return .{ .err = "renderFrame failed" };
             }
 
-            const snap = self.game.renderSnapshot();
             jw.objectField("phase") catch return .{ .err = "write failed" };
             jw.write(@tagName(snap.phase)) catch return .{ .err = "write failed" };
+            debug_inspect.writeScenesJson(self, jw) catch return .{ .err = "write failed" };
             jw.objectField("show_perf") catch return .{ .err = "write failed" };
-            jw.write(self.app.show_perf) catch return .{ .err = "write failed" };
+            jw.write(self.host.services.show_perf) catch return .{ .err = "write failed" };
             jw.objectField("show_gravity") catch return .{ .err = "write failed" };
-            jw.write(self.app.show_gravity) catch return .{ .err = "write failed" };
+            jw.write(self.host.services.show_gravity) catch return .{ .err = "write failed" };
             jw.objectField("should_quit") catch return .{ .err = "write failed" };
-            jw.write(self.game.shouldQuit()) catch return .{ .err = "write failed" };
+            jw.write(self.host.shouldQuit()) catch return .{ .err = "write failed" };
             return .ok;
         }
 
@@ -836,15 +832,19 @@ pub fn DebugSession(comptime Backend: type) type {
             self.buildUiFrame(inp) catch return .{ .err = "buildUiFrame failed" };
 
             const events = self.ui.eventsSlice();
+            const editor_events = self.ui.editorEventsSlice();
             const dispatched_count = events.len;
-            if (dispatched_count > 0) {
-                app_shell.handleUiEvents(self.allocator, &self.app, &self.game, events) catch return .{ .err = "handleUiEvents failed" };
-                self.game.refreshSnapshot(0.0) catch return .{ .err = "refreshSnapshot failed" };
-                self.vfx_state.update(self.game.renderSnapshot(), 0.0);
+            if (dispatched_count > 0 or editor_events.len > 0) {
+                self.host.dispatchEvents(events, editor_events) catch return .{ .err = "dispatchEvents failed" };
+                if (self.host.activeGame()) |g| {
+                    g.refreshSnapshot(0.0) catch return .{ .err = "refreshSnapshot failed" };
+                }
+                self.vfx_state.update(self.host.activeSnapshot(), 0.0);
             }
             self.audio.update(.{
-                .snapshot = self.game.renderSnapshot(),
-                .audio_config = self.app.audio,
+                .snapshot = self.host.activeSnapshot(),
+                .directive = self.host.resolveAudioDirective(),
+                .audio_config = self.host.services.audio,
                 .ui_events = events,
                 .ui_feedback = self.ui.feedback(),
                 .dt = 0.0,
@@ -857,7 +857,8 @@ pub fn DebugSession(comptime Backend: type) type {
             jw.objectField("dispatched_events") catch return .{ .err = "write failed" };
             jw.write(dispatched_count) catch return .{ .err = "write failed" };
             jw.objectField("phase") catch return .{ .err = "write failed" };
-            jw.write(@tagName(self.game.runState().phase)) catch return .{ .err = "write failed" };
+            jw.write(@tagName(self.host.activeSnapshot().phase)) catch return .{ .err = "write failed" };
+            debug_inspect.writeScenesJson(self, jw) catch return .{ .err = "write failed" };
             jw.objectField("focused_id") catch return .{ .err = "write failed" };
             jw.write(self.ui.focus.focused_id) catch return .{ .err = "write failed" };
             jw.objectField("clay_error_count") catch return .{ .err = "write failed" };
@@ -866,12 +867,13 @@ pub fn DebugSession(comptime Backend: type) type {
         }
 
         fn stepOneTick(self: *Self, sim_input: gravity_sniper.components.SimInput) !void {
-            self.game.setInput(sim_input);
-            _ = try self.game.stepTick();
-            self.vfx_state.update(self.game.renderSnapshot(), types.FIXED_DT);
+            _ = try self.host.stepGameplayTick(sim_input);
+            const snap = self.host.activeSnapshot();
+            self.vfx_state.update(snap, types.FIXED_DT);
             self.audio.update(.{
-                .snapshot = self.game.renderSnapshot(),
-                .audio_config = self.app.audio,
+                .snapshot = snap,
+                .directive = self.host.resolveAudioDirective(),
+                .audio_config = self.host.services.audio,
                 .dt = types.FIXED_DT,
             });
         }
@@ -892,13 +894,13 @@ pub fn DebugSession(comptime Backend: type) type {
             while (i < ticks) : (i += 1) {
                 self.stepOneTick(if (i == 0) inp else held_inp) catch return .{ .err = "stepTick failed" };
             }
-            self.game.setInput(.{});
+            if (self.host.activeGame()) |g| g.setInput(.{});
 
             if (do_render) {
                 self.renderCurrentFrame(self.width, self.height) catch return .{ .err = "renderFrame failed" };
             }
 
-            const snap = self.game.renderSnapshot();
+            const snap = self.host.activeSnapshot();
             jw.objectField("ticks_elapsed") catch return .{ .err = "write failed" };
             jw.write(ticks) catch return .{ .err = "write failed" };
             jw.objectField("tick") catch return .{ .err = "write failed" };
@@ -938,7 +940,7 @@ pub fn DebugSession(comptime Backend: type) type {
             held_inp.fire = false;
             held_inp.abort_shot = false;
 
-            const start_shots = self.game.runState().strokes_this_hole;
+            const start_shots = self.host.activeSnapshot().strokes_this_hole;
             var elapsed: u32 = 0;
             var reached = false;
 
@@ -946,7 +948,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 self.stepOneTick(if (elapsed == 0) inp else held_inp) catch return .{ .err = "stepTick failed" };
                 elapsed += 1;
 
-                const snap = self.game.renderSnapshot();
+                const snap = self.host.activeSnapshot();
                 const outcome_hit = if (target_outcome) |want| blk: {
                     if (want == .in_flight) break :blk snap.projectile.active;
                     const shot_finished = !snap.projectile.active and
@@ -962,13 +964,13 @@ pub fn DebugSession(comptime Backend: type) type {
                     break;
                 }
             }
-            self.game.setInput(.{});
+            if (self.host.activeGame()) |g| g.setInput(.{});
 
             if (do_render) {
                 self.renderCurrentFrame(self.width, self.height) catch return .{ .err = "renderFrame failed" };
             }
 
-            const snap = self.game.renderSnapshot();
+            const snap = self.host.activeSnapshot();
             jw.objectField("reached") catch return .{ .err = "write failed" };
             jw.write(reached) catch return .{ .err = "write failed" };
             jw.objectField("ticks_elapsed") catch return .{ .err = "write failed" };
@@ -991,16 +993,17 @@ pub fn DebugSession(comptime Backend: type) type {
             var ferr: []const u8 = "invalid field";
             const name = debug_json.reqString(arena, root, "name", &ferr) catch return .{ .err = ferr };
             if (name.len == 0) return .{ .err = "snapshot name cannot be empty" };
+            const game = self.host.activeGame() orelse return .{ .err = "active scene has no simulation game" };
 
             if (self.snapshots.getPtr(name)) |existing| {
-                existing.capture(self.allocator, &self.game) catch return .{ .err = "failed to capture snapshot" };
+                existing.capture(self.allocator, game) catch return .{ .err = "failed to capture snapshot" };
             } else {
                 const owned_name = self.allocator.dupe(u8, name) catch return .{ .err = "out of memory" };
                 errdefer self.allocator.free(owned_name);
 
                 var snap: Game.Snapshot = .empty;
                 errdefer snap.deinit(self.allocator);
-                snap.capture(self.allocator, &self.game) catch return .{ .err = "failed to capture snapshot" };
+                snap.capture(self.allocator, game) catch return .{ .err = "failed to capture snapshot" };
 
                 self.snapshots.put(self.allocator, owned_name, snap) catch return .{ .err = "out of memory" };
             }
@@ -1008,7 +1011,7 @@ pub fn DebugSession(comptime Backend: type) type {
             jw.objectField("name") catch return .{ .err = "write failed" };
             jw.write(name) catch return .{ .err = "write failed" };
             jw.objectField("tick") catch return .{ .err = "write failed" };
-            jw.write(self.game.stageClock().tick) catch return .{ .err = "write failed" };
+            jw.write(game.stageClock().tick) catch return .{ .err = "write failed" };
             jw.objectField("snapshot_count") catch return .{ .err = "write failed" };
             jw.write(self.snapshots.count()) catch return .{ .err = "write failed" };
             return .ok;
@@ -1019,15 +1022,16 @@ pub fn DebugSession(comptime Backend: type) type {
             var ferr: []const u8 = "invalid field";
             const name = debug_json.reqString(arena, root, "name", &ferr) catch return .{ .err = ferr };
             const snap = self.snapshots.getPtr(name) orelse return .{ .err = "unknown snapshot name" };
+            const game = self.host.activeGame() orelse return .{ .err = "active scene has no simulation game" };
 
-            snap.restore(&self.game) catch return .{ .err = "failed to restore snapshot" };
-            if (self.app.catalog.findById(self.game.activePack().idSlice())) |idx| {
-                self.app.selected_pack_index = idx;
-                self.app.leaderboard_tab = 0;
+            snap.restore(game) catch return .{ .err = "failed to restore snapshot" };
+            if (self.host.services.catalog.findById(game.activePack().idSlice())) |idx| {
+                self.host.services.selected_pack_index = idx;
+                self.host.services.leaderboard_tab = 0;
             }
-            self.vfx_state.update(self.game.renderSnapshot(), 0.0);
+            self.vfx_state.update(game.renderSnapshot(), 0.0);
 
-            const rs = self.game.renderSnapshot();
+            const rs = game.renderSnapshot();
             jw.objectField("name") catch return .{ .err = "write failed" };
             jw.write(name) catch return .{ .err = "write failed" };
             jw.objectField("pack") catch return .{ .err = "write failed" };
@@ -1050,6 +1054,7 @@ pub fn DebugSession(comptime Backend: type) type {
 
             jw.objectField("target") catch return .{ .err = "write failed" };
             jw.write(target) catch return .{ .err = "write failed" };
+            debug_inspect.writeScenesJson(self, jw) catch return .{ .err = "write failed" };
 
             if (std.mem.eql(u8, target, "snapshot")) {
                 debug_inspect.writeSnapshotJson(self, jw) catch return .{ .err = "write failed" };
@@ -1067,7 +1072,10 @@ pub fn DebugSession(comptime Backend: type) type {
                 debug_inspect.writeRenderJson(self, jw) catch return .{ .err = "write failed" };
                 return .ok;
             } else if (std.mem.eql(u8, target, "world")) {
-                debug_inspect.writeWorldJson(self, jw) catch return .{ .err = "write failed" };
+                debug_inspect.writeWorldJson(self, jw) catch |err| switch (err) {
+                    error.NoActiveGame => return .{ .err = "active scene has no simulation game" },
+                    else => return .{ .err = "write failed" },
+                };
                 return .ok;
             } else {
                 return .{ .err = "invalid inspect target (expected snapshot|ui|render|world)" };
@@ -1320,7 +1328,7 @@ test "DebugSession(NullBackend) - load_stage, set_sniper, step_until cutoff, sna
         try testing.expect(p.value.object.get("ok").?.bool);
         try testing.expectEqual(@as(i64, 20), p.value.object.get("tick").?.integer);
     }
-    const default_proj_y = session.game.renderSnapshot().projectile.pos.y;
+    const default_proj_y = session.host.activeSnapshot().projectile.pos.y;
 
     // Restore "pre_shot", switch to hyper gravity, fire and step 20 ticks -> trajectory diverges
     {
@@ -1338,19 +1346,19 @@ test "DebugSession(NullBackend) - load_stage, set_sniper, step_until cutoff, sna
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
     }
-    const hyper_proj_y = session.game.renderSnapshot().projectile.pos.y;
-    if (session.game.renderSnapshot().well_count > 0) {
+    const hyper_proj_y = session.host.activeSnapshot().projectile.pos.y;
+    if (session.host.activeSnapshot().well_count > 0) {
         try testing.expect(@abs(hyper_proj_y - default_proj_y) > 0.01);
     }
 
     // Missing snapshot returns ok=false without crashing or mutating tick
-    const tick_before = session.game.stageClock().tick;
+    const tick_before = session.host.activeSnapshot().tick;
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"snapshot_restore\",\"name\":\"missing_snap\"}");
         defer p.deinit();
         try testing.expect(!p.value.object.get("ok").?.bool);
     }
-    try testing.expectEqual(tick_before, session.game.stageClock().tick);
+    try testing.expectEqual(tick_before, session.host.activeSnapshot().tick);
 }
 
 test "DebugSession(NullBackend) - ui_event, ui_input, and inspect(snapshot|ui|render|world)" {
@@ -1619,9 +1627,9 @@ test "DebugSession(NullBackend) - multi-pack load_stage, ui_event pack switching
         try testing.expectEqual(@as(i64, 2), obj.get("hole").?.integer);
         try testing.expectEqualStrings("course", obj.get("mode").?.string);
     }
-    try testing.expectEqual(@as(usize, 1), session.app.selected_pack_index);
-    try testing.expectEqualStrings("mini_3", session.game.activePack().idSlice());
-    try testing.expectEqual(@as(u32, 3), session.game.activePack().holeCount());
+    try testing.expectEqual(@as(usize, 1), session.host.services.selected_pack_index);
+    try testing.expectEqualStrings("mini_3", session.host.activeGameConst().?.activePack().idSlice());
+    try testing.expectEqual(@as(u32, 3), session.host.activeGameConst().?.activePack().holeCount());
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"snapshot\"}");
         defer p.deinit();
@@ -1637,7 +1645,7 @@ test "DebugSession(NullBackend) - multi-pack load_stage, ui_event pack switching
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
     }
-    try testing.expectEqual(@as(usize, 0), session.app.selected_pack_index);
+    try testing.expectEqual(@as(usize, 0), session.host.services.selected_pack_index);
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"snapshot\"}");
         defer p.deinit();
@@ -1652,7 +1660,7 @@ test "DebugSession(NullBackend) - multi-pack load_stage, ui_event pack switching
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
     }
-    try testing.expectEqual(@as(usize, 1), session.app.selected_pack_index);
+    try testing.expectEqual(@as(usize, 1), session.host.services.selected_pack_index);
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"snapshot\"}");
         defer p.deinit();
@@ -1681,8 +1689,8 @@ test "DebugSession(NullBackend) - multi-pack load_stage, ui_event pack switching
         try testing.expect(p.value.object.get("ok").?.bool);
         try testing.expectEqualStrings("mini_3", p.value.object.get("pack").?.string);
     }
-    try testing.expectEqual(@as(usize, 1), session.app.selected_pack_index);
-    try testing.expectEqual(@as(u32, 3), session.game.activePack().holeCount());
+    try testing.expectEqual(@as(usize, 1), session.host.services.selected_pack_index);
+    try testing.expectEqual(@as(u32, 3), session.host.activeGameConst().?.activePack().holeCount());
 
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"snapshot_restore\",\"name\":\"test_course_snap\"}");
@@ -1692,9 +1700,9 @@ test "DebugSession(NullBackend) - multi-pack load_stage, ui_event pack switching
         try testing.expectEqualStrings("test_course", obj.get("pack").?.string);
         try testing.expectEqual(@as(i64, 4), obj.get("hole").?.integer);
     }
-    try testing.expectEqualStrings("test_course", session.game.activePack().idSlice());
-    try testing.expectEqual(@as(u32, 10), session.game.activePack().holeCount());
-    try testing.expectEqual(@as(usize, 0), session.app.selected_pack_index);
+    try testing.expectEqualStrings("test_course", session.host.activeGameConst().?.activePack().idSlice());
+    try testing.expectEqual(@as(u32, 10), session.host.activeGameConst().?.activePack().holeCount());
+    try testing.expectEqual(@as(usize, 0), session.host.services.selected_pack_index);
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"snapshot\"}");
         defer p.deinit();
@@ -1702,5 +1710,56 @@ test "DebugSession(NullBackend) - multi-pack load_stage, ui_event pack switching
         try testing.expectEqualStrings("test_course", snap.get("pack_id").?.string);
         try testing.expectEqual(@as(i64, 10), snap.get("hole_count").?.integer);
         try testing.expectEqual(@as(i64, 4), snap.get("hole_index").?.integer);
+    }
+}
+
+test "DebugSession(NullBackend) - drives AppHost scene stack parity and exposes active scenes in inspect" {
+    const allocator = testing.allocator;
+    var session = try DebugSession(zrend.NullBackend).init(allocator, testing.io, .{});
+    defer session.deinit();
+
+    // Initial stack is ["title"].
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"snapshot\"}");
+        defer p.deinit();
+        const scenes = p.value.object.get("scenes").?.array.items;
+        try testing.expectEqual(@as(usize, 1), scenes.len);
+        try testing.expectEqualStrings("title", scenes[0].string);
+    }
+
+    // Start course -> Pause -> Settings -> inspect reports ["gameplay", "pause", "settings"].
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"ui_event\",\"event\":\"start_course\"}");
+        defer p.deinit();
+        try testing.expect(p.value.object.get("ok").?.bool);
+    }
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"ui_event\",\"event\":\"toggle_pause\"}");
+        defer p.deinit();
+        try testing.expect(p.value.object.get("ok").?.bool);
+    }
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"ui_event\",\"event\":\"open_settings\",\"render\":true}");
+        defer p.deinit();
+        try testing.expect(p.value.object.get("ok").?.bool);
+    }
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"inspect\",\"target\":\"snapshot\"}");
+        defer p.deinit();
+        const scenes = p.value.object.get("scenes").?.array.items;
+        try testing.expectEqual(@as(usize, 3), scenes.len);
+        try testing.expectEqualStrings("gameplay", scenes[0].string);
+        try testing.expectEqualStrings("pause", scenes[1].string);
+        try testing.expectEqualStrings("settings", scenes[2].string);
+    }
+
+    // Close settings -> pops cleanly back to ["gameplay", "pause"].
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"ui_event\",\"event\":\"close_settings\"}");
+        defer p.deinit();
+        const scenes = p.value.object.get("scenes").?.array.items;
+        try testing.expectEqual(@as(usize, 2), scenes.len);
+        try testing.expectEqualStrings("gameplay", scenes[0].string);
+        try testing.expectEqualStrings("pause", scenes[1].string);
     }
 }

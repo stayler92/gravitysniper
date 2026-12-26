@@ -5,8 +5,17 @@ const gravity_sniper = @import("gravity_sniper");
 const components = gravity_sniper.components;
 const world_mod = gravity_sniper.world;
 
+pub fn writeScenesJson(session: anytype, jw: *std.json.Stringify) !void {
+    try jw.objectField("scenes");
+    try jw.beginArray();
+    for (session.host.stack.slice()) |*scene| {
+        try jw.write(@tagName(std.meta.activeTag(scene.*)));
+    }
+    try jw.endArray();
+}
+
 pub fn writeSnapshotJson(session: anytype, jw: *std.json.Stringify) !void {
-    const s = session.game.renderSnapshot();
+    const s = session.host.activeSnapshot();
     try jw.objectField("snapshot");
     try jw.beginObject();
     try jw.objectField("tick");
@@ -130,9 +139,9 @@ pub fn writeUiJson(session: anytype, jw: *std.json.Stringify) !void {
     try jw.objectField("logical_height");
     try jw.write(m.logical_height);
     try jw.objectField("window_mode");
-    try jw.write(session.app.display.window_mode.asKey());
+    try jw.write(session.host.services.display.window_mode.asKey());
     try jw.objectField("render_scale");
-    try jw.write(session.app.display.render_scale.asKey());
+    try jw.write(session.host.services.display.render_scale.asKey());
     try jw.objectField("playfield_found");
     try jw.write(session.ui.playfield_found);
     try jw.objectField("playfield_box");
@@ -154,9 +163,9 @@ pub fn writeUiJson(session: anytype, jw: *std.json.Stringify) !void {
     try jw.objectField("render_command_count");
     try jw.write(session.ui.last_commands.len);
     try jw.objectField("show_perf");
-    try jw.write(session.app.show_perf);
+    try jw.write(session.host.services.show_perf);
     try jw.objectField("show_gravity");
-    try jw.write(session.app.show_gravity);
+    try jw.write(session.host.services.show_gravity);
     try jw.objectField("perf_window");
     try jw.write(session.ui.perf_window);
     try jw.objectField("gravity_window");
@@ -204,6 +213,7 @@ pub fn writeRenderJson(session: anytype, jw: *std.json.Stringify) !void {
 }
 
 pub fn writeWorldJson(session: anytype, jw: *std.json.Stringify) !void {
+    const game = session.host.activeGameConst() orelse return error.NoActiveGame;
     try jw.objectField("world");
     try jw.beginObject();
 
@@ -212,7 +222,7 @@ pub fn writeWorldJson(session: anytype, jw: *std.json.Stringify) !void {
     try jw.beginObject();
     inline for (stores_info.field_names, stores_info.field_types) |fname, FType| {
         if (comptime FType.store_kind == .entity_store) {
-            const store = &@field(session.game.world.stores, fname);
+            const store = &@field(game.world.stores, fname);
             try jw.objectField(fname);
             try jw.beginObject();
             try jw.objectField("count");
@@ -245,10 +255,10 @@ pub fn writeWorldJson(session: anytype, jw: *std.json.Stringify) !void {
     try jw.objectField("singletons");
     try jw.beginObject();
     try jw.objectField("sim_config");
-    try jw.write(session.game.world.stores.sim_config.get().*);
+    try jw.write(game.world.stores.sim_config.get().*);
     try jw.objectField("clock");
-    try jw.write(session.game.world.stores.clock.get().*);
-    const rs = session.game.world.stores.run.get();
+    try jw.write(game.world.stores.clock.get().*);
+    const rs = game.world.stores.run.get();
     try jw.objectField("run");
     try jw.beginObject();
     try jw.objectField("phase");
@@ -267,17 +277,17 @@ pub fn writeWorldJson(session: anytype, jw: *std.json.Stringify) !void {
     try jw.write(@tagName(rs.last_outcome));
     try jw.endObject();
     try jw.objectField("input");
-    try jw.write(session.game.world.stores.input.get().*);
+    try jw.write(game.world.stores.input.get().*);
     try jw.objectField("preview_count");
-    try jw.write(session.game.world.stores.preview.get().count);
+    try jw.write(game.world.stores.preview.get().count);
     try jw.objectField("active_trail_count");
-    try jw.write(session.game.world.stores.active_trail.get().count);
+    try jw.write(game.world.stores.active_trail.get().count);
     try jw.objectField("ghost_count");
-    try jw.write(session.game.world.stores.ghost_trails.get().count);
+    try jw.write(game.world.stores.ghost_trails.get().count);
     try jw.objectField("render_event_count");
-    try jw.write(session.game.world.stores.render_events.get().count);
+    try jw.write(game.world.stores.render_events.get().count);
     try jw.objectField("hit_event_count");
-    try jw.write(session.game.world.stores.hits.get().len());
+    try jw.write(game.world.stores.hits.get().len());
     try jw.endObject();
 
     try jw.endObject();

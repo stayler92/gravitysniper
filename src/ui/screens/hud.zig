@@ -125,21 +125,21 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
     });
     defer clay.close();
 
-    switch (snap.phase) {
-        .playing => {
+    switch (view.hint_mode) {
+        .gameplay => {
             widgets.keyHint(ui.fmt("{s}/{s}", .{ kb.keyName(.aim_ccw), kb.keyName(.aim_cw) }), "Aim");
             widgets.keyHint(ui.fmt("{s}/{s}", .{ kb.keyName(.power_down), kb.keyName(.power_up) }), "Power");
             widgets.keyHint(kb.keyName(.fire), "Fire");
             widgets.keyHint(kb.keyName(.abort_shot), "Abort");
             widgets.keyHint(kb.keyName(.pause), "Pause");
         },
-        .title, .practice_select, .leaderboard => {
+        .menu => {
             widgets.keyHint("UP/DOWN", "Navigate");
             widgets.keyHint("LEFT/RIGHT", "Switch");
             widgets.keyHint("ENTER", "Select");
             widgets.keyHint("ESC", "Back");
         },
-        .paused => {
+        .pause => {
             widgets.keyHint("UP/DOWN", "Navigate");
             widgets.keyHint("ENTER", "Select");
             widgets.keyHint("ESC", "Resume");
@@ -158,7 +158,7 @@ fn buildBottomBar(ui: *UiShell, view: UiView, snap: *const gravity_sniper.Render
                 widgets.keyHint("ESC", "Back");
             }
         },
-        .hole_clear, .course_complete => {
+        .summary => {
             widgets.keyHint("UP/DOWN", "Navigate");
             widgets.keyHint("ENTER", "Select");
         },

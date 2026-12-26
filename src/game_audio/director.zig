@@ -2,9 +2,9 @@
 //!
 //! Consumes read-only `RenderSnapshot` state idempotently via `last_seen_seq`,
 //! drives spatialized procedural Tron SFX, modulates a continuous stereo-panned
-//! projectile flight hum, manages `RunPhase` music crossfades and pause ducking,
-//! routes typed `UiEvent` + read-only `UiFeedback` to `.ui` cues, and syncs
-//! `AudioConfig` live onto the `zaudio` bus hierarchy.
+//! projectile flight hum, manages scene-stack music crossfades and bus ducking via
+//! `AudioSceneDirective`, routes typed `UiEvent` + read-only `UiFeedback` to `.ui`
+//! cues, and syncs `AudioConfig` live onto the `zaudio` bus hierarchy.
 
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
@@ -46,9 +46,25 @@ pub const InitOptions = struct {
     music_paths: MusicTrackPaths = .{},
 };
 
+/// High-level background music track mood declared by active scenes.
+pub const MusicMood = enum {
+    title,
+    play,
+};
+
+/// Scene-stack presentation directive controlling background music track selection
+/// and music-bus ducking independently of headless simulation `RunPhase`.
+pub const AudioSceneDirective = struct {
+    /// Non-null selects `.bgm_title` or `.bgm_play`; `null` preserves the active track.
+    music_mood: ?MusicMood = null,
+    /// When `true`, smoothly ducks the `.music` bus and silences active flight hum.
+    duck_music: bool = false,
+};
+
 /// Cohesive per-frame input context for `GameAudio.update`.
 pub const AudioFrameInput = struct {
     snapshot: *const RenderSnapshot,
+    directive: AudioSceneDirective = .{},
     audio_config: ui_audio.AudioConfig = .{},
     ui_events: []const ui_contract.UiEvent = &.{},
     ui_feedback: ui_contract.UiFeedback = .{},
@@ -151,9 +167,9 @@ pub fn GameAudio(comptime Backend: type) type {
         /// Advances the audio director for one presentation frame (strictly read-only on `RenderSnapshot`).
         pub fn update(self: *Self, input: AudioFrameInput) void {
             self.syncAudioConfig(input.audio_config);
-            self.processPhaseMusicAndStingers(input.snapshot.phase);
+            self.processSceneMusicAndStingers(input.directive, input.snapshot.phase);
             self.processSimEvents(input.snapshot);
-            self.updateFlightHum(input.snapshot);
+            self.updateFlightHum(input.directive, input.snapshot);
             self.processUiCues(input.ui_events, input.ui_feedback);
             self.engine.update(input.dt);
         }
@@ -167,15 +183,18 @@ pub fn GameAudio(comptime Backend: type) type {
         }
 
         // ------------------------------------------------------------------
-        // Phase music, crossfades, ducking, and stingers
+        // Scene-stack music, crossfades, ducking, and simulation stingers
         // ------------------------------------------------------------------
 
-        fn processPhaseMusicAndStingers(self: *Self, phase: types.RunPhase) void {
-            const desired_stream: StreamId = switch (phase) {
-                .title, .practice_select, .leaderboard => .bgm_title,
-                .settings => self.active_music orelse .bgm_title,
-                .playing, .paused, .hole_clear, .course_complete => .bgm_play,
-            };
+        fn processSceneMusicAndStingers(
+            self: *Self,
+            directive: AudioSceneDirective,
+            phase: types.RunPhase,
+        ) void {
+            const desired_stream: StreamId = if (directive.music_mood) |mood| switch (mood) {
+                .title => .bgm_title,
+                .play => .bgm_play,
+            } else self.active_music orelse .bgm_title;
 
             if (self.active_music == null) {
                 self.engine.playStream(desired_stream, .{ .fade_in_sec = 0.5 });
@@ -185,10 +204,9 @@ pub fn GameAudio(comptime Backend: type) type {
                 self.active_music = desired_stream;
             }
 
-            const should_duck = (phase == .paused or phase == .settings);
-            if (should_duck != self.music_ducked) {
-                self.engine.duckBus(.music, if (should_duck) 0.35 else 1.0, 0.25);
-                self.music_ducked = should_duck;
+            if (directive.duck_music != self.music_ducked) {
+                self.engine.duckBus(.music, if (directive.duck_music) 0.35 else 1.0, 0.25);
+                self.music_ducked = directive.duck_music;
             }
 
             const phase_changed = self.last_phase == null or self.last_phase.? != phase;
@@ -266,8 +284,8 @@ pub fn GameAudio(comptime Backend: type) type {
         // Continuous looping projectile flight hum
         // ------------------------------------------------------------------
 
-        fn updateFlightHum(self: *Self, snapshot: *const RenderSnapshot) void {
-            const active = snapshot.phase == .playing and snapshot.projectile.active;
+        fn updateFlightHum(self: *Self, directive: AudioSceneDirective, snapshot: *const RenderSnapshot) void {
+            const active = !directive.duck_music and snapshot.phase == .playing and snapshot.projectile.active;
             if (!active) {
                 if (self.flight_voice.isValid()) {
                     self.engine.stopVoice(self.flight_voice);
@@ -370,16 +388,20 @@ test "GameAudio consumes RenderSnapshot events idempotently with spatial pan and
     try testing.expectEqual(@as(usize, 4), nb.played_history.items.len);
 }
 
-test "GameAudio drives flight hum modulation, pause ducking, music crossfade, stingers, UI cues, and AudioConfig" {
+test "GameAudio drives flight hum modulation, directive ducking, music crossfade, stingers, UI cues, and AudioConfig" {
     var nb = zaudio.NullBackend.init(testing.allocator);
     defer nb.deinit();
 
     var audio = try GameAudio(zaudio.NullBackend).init(testing.allocator, &nb, .{});
     defer audio.deinit();
 
-    // 1. Title phase starts bgm_title
-    var snap: RenderSnapshot = .{ .phase = .title };
-    audio.update(.{ .snapshot = &snap, .dt = 0.05 });
+    // 1. Title directive starts bgm_title
+    var snap: RenderSnapshot = .{ .phase = .idle };
+    audio.update(.{
+        .snapshot = &snap,
+        .directive = .{ .music_mood = .title, .duck_music = false },
+        .dt = 0.05,
+    });
     try testing.expectEqual(@as(?StreamId, .bgm_title), audio.activeMusicStream());
     try testing.expect(audio.engine.isStreamPlaying(.bgm_title));
     try testing.expect(nb.total_procedural_pumps >= 1);
@@ -394,7 +416,11 @@ test "GameAudio drives flight hum modulation, pause ducking, music crossfade, st
     snap.wells[0] = .{ .pos = .{ .x = 600.0, .y = 360.0 }, .core_radius = 24.0, .mass = 2400.0 };
     snap.well_count = 1;
 
-    audio.update(.{ .snapshot = &snap, .dt = 0.05 });
+    audio.update(.{
+        .snapshot = &snap,
+        .directive = .{ .music_mood = .play, .duck_music = false },
+        .dt = 0.05,
+    });
     try testing.expectEqual(@as(?StreamId, .bgm_play), audio.activeMusicStream());
     try testing.expect(audio.isFlightHumActive());
     const hum_far_pitch = nb.last_played_voice_params.?.pitch;
@@ -404,39 +430,73 @@ test "GameAudio drives flight hum modulation, pause ducking, music crossfade, st
     // Move projectile right next to the gravity well on the right -> pitch rises, pan shifts right
     snap.projectile.pos = .{ .x = 640.0, .y = 360.0 };
     snap.projectile.vel = .{ .x = 780.0, .y = 0.0 };
-    audio.update(.{ .snapshot = &snap, .dt = 0.05 });
+    audio.update(.{
+        .snapshot = &snap,
+        .directive = .{ .music_mood = .play, .duck_music = false },
+        .dt = 0.05,
+    });
     try testing.expect(nb.last_updated_voice_params.?.pitch > hum_far_pitch + 0.25);
     try testing.expect(nb.last_updated_voice_params.?.pan > 0.0);
 
-    // 3. Pause stops flight hum and ducks .music smoothly toward 0.35
-    snap.phase = .paused;
-    audio.update(.{ .snapshot = &snap, .dt = 0.25 });
+    // 3. Pause overlay directive keeps bgm_play, stops flight hum, and ducks .music smoothly toward 0.35
+    audio.update(.{
+        .snapshot = &snap,
+        .directive = .{ .music_mood = .play, .duck_music = true },
+        .dt = 0.25,
+    });
+    try testing.expectEqual(@as(?StreamId, .bgm_play), audio.activeMusicStream());
     try testing.expect(!audio.isFlightHumActive());
     try testing.expectApproxEqAbs(@as(f32, 0.35), audio.engine.busDuckGain(.music), 1e-4);
 
     // Resume restores .music duck gain smoothly to 1.0 without altering user music volume
-    snap.phase = .playing;
     snap.projectile.active = false;
-    audio.update(.{ .snapshot = &snap, .dt = 0.25 });
+    audio.update(.{
+        .snapshot = &snap,
+        .directive = .{ .music_mood = .play, .duck_music = false },
+        .dt = 0.25,
+    });
     try testing.expectApproxEqAbs(@as(f32, 1.0), audio.engine.busDuckGain(.music), 1e-4);
 
-    // 4. Stingers fire once on .hole_clear and .course_complete transitions
+    // 4. Settings-over-Editor directive (title mood inherited + duck_music = true) crossfades & ducks
+    snap.phase = .idle;
+    audio.update(.{
+        .snapshot = &snap,
+        .directive = .{ .music_mood = .title, .duck_music = false },
+        .dt = 0.25,
+    });
+    try testing.expectEqual(@as(?StreamId, .bgm_title), audio.activeMusicStream());
+    audio.update(.{
+        .snapshot = &snap,
+        .directive = .{ .music_mood = null, .duck_music = true },
+        .dt = 0.25,
+    });
+    try testing.expectEqual(@as(?StreamId, .bgm_title), audio.activeMusicStream());
+    try testing.expectApproxEqAbs(@as(f32, 0.35), audio.engine.busDuckGain(.music), 1e-4);
+    audio.update(.{
+        .snapshot = &snap,
+        .directive = .{ .music_mood = .title, .duck_music = false },
+        .dt = 0.25,
+    });
+    try testing.expectApproxEqAbs(@as(f32, 1.0), audio.engine.busDuckGain(.music), 1e-4);
+
+    // 5. Stingers fire once on .hole_clear and .course_complete transitions
     nb.clearHistory();
     snap.phase = .hole_clear;
-    audio.update(.{ .snapshot = &snap, .dt = 0.016 });
-    audio.update(.{ .snapshot = &snap, .dt = 0.016 });
+    audio.update(.{ .snapshot = &snap, .directive = .{ .music_mood = .play }, .dt = 0.016 });
+    audio.update(.{ .snapshot = &snap, .directive = .{ .music_mood = .play }, .dt = 0.016 });
     try testing.expectEqual(@as(usize, 1), nb.played_history.items.len);
     try testing.expectEqual(audio.engine.resources.soundHandle(.stinger_hole_clear), nb.played_history.items[0].sound);
 
     snap.phase = .course_complete;
-    audio.update(.{ .snapshot = &snap, .dt = 0.016 });
+    audio.update(.{ .snapshot = &snap, .directive = .{ .music_mood = .play }, .dt = 0.016 });
     try testing.expectEqual(@as(usize, 2), nb.played_history.items.len);
     try testing.expectEqual(audio.engine.resources.soundHandle(.stinger_course_complete), nb.played_history.items[1].sound);
 
-    // 5. UI feedback and UI events route to .ui cues, and AudioConfig updates bus gains/mutes
+    // 6. UI feedback and UI events route to .ui cues, and AudioConfig updates bus gains/mutes
     nb.clearHistory();
     audio.update(.{
         .snapshot = &snap,
+        .directive = .{ .music_mood = .play },
         .audio_config = .{ .master_volume = 50, .music_volume = 40, .sfx_volume = 80, .sfx_muted = true },
         .ui_feedback = .{ .focus_changed = true },
         .dt = 0.05,
@@ -448,6 +508,7 @@ test "GameAudio drives flight hum modulation, pause ducking, music crossfade, st
 
     audio.update(.{
         .snapshot = &snap,
+        .directive = .{ .music_mood = .play },
         .audio_config = .{ .master_volume = 50, .music_volume = 40, .sfx_volume = 80, .sfx_muted = false },
         .ui_events = &.{.open_settings},
         .dt = 0.05,
@@ -456,6 +517,7 @@ test "GameAudio drives flight hum modulation, pause ducking, music crossfade, st
 
     audio.update(.{
         .snapshot = &snap,
+        .directive = .{ .music_mood = .play },
         .audio_config = .{ .master_volume = 50, .music_volume = 40, .sfx_volume = 80, .sfx_muted = false },
         .ui_events = &.{.close_settings},
         .dt = 0.05,
@@ -479,8 +541,8 @@ test "GameAudio loads file music tracks when configured and falls back to proced
         try testing.expectEqual(ActiveStreamSource.file, audio.streamSourceKind(.bgm_title));
         try testing.expectEqual(ActiveStreamSource.file, audio.streamSourceKind(.bgm_play));
 
-        const snap: RenderSnapshot = .{ .phase = .title };
-        audio.update(.{ .snapshot = &snap, .dt = 0.05 });
+        const snap: RenderSnapshot = .{ .phase = .idle };
+        audio.update(.{ .snapshot = &snap, .directive = .{ .music_mood = .title }, .dt = 0.05 });
         try testing.expect(audio.engine.isStreamPlaying(.bgm_title));
         try testing.expectEqual(@as(u32, 0), nb.total_procedural_pumps);
     }
@@ -502,8 +564,8 @@ test "GameAudio loads file music tracks when configured and falls back to proced
         try testing.expectEqual(ActiveStreamSource.procedural, audio.streamSourceKind(.bgm_title));
         try testing.expectEqual(ActiveStreamSource.file, audio.streamSourceKind(.bgm_play));
 
-        const snap: RenderSnapshot = .{ .phase = .title };
-        audio.update(.{ .snapshot = &snap, .dt = 0.05 });
+        const snap: RenderSnapshot = .{ .phase = .idle };
+        audio.update(.{ .snapshot = &snap, .directive = .{ .music_mood = .title }, .dt = 0.05 });
         try testing.expect(audio.engine.isStreamPlaying(.bgm_title));
         try testing.expect(nb.total_procedural_pumps >= 1);
     }

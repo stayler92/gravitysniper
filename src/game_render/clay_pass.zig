@@ -418,13 +418,18 @@ test "ClayUiPass renders title screen cards, borders, FontAtlas text, and custom
 
     const kb = ui_shell.ActionKeyNames.defaults();
     const snap: gravity_sniper.RenderSnapshot = .{
-        .phase = .title,
+        .phase = .idle,
     };
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+    const view: ui_shell.UiView = .{
         .snapshot = &snap,
         .bindings = &kb,
         .ui_time = 0.5,
-    });
+        .hint_mode = .menu,
+    };
+    ui.beginFrame(.{ .width = 1280, .height = 800 }, .{}, 1);
+    ui_shell.screens.hud.build(&ui, view);
+    ui_shell.screens.title.build(&ui, view);
+    ui.endFrame(view.floatingView());
 
     // Confirm the title screen emitted a semantic `.title_emblem` sprite payload!
     try testing.expect(ui.custom_used >= 1);
@@ -490,12 +495,15 @@ test "ClayUiPass renders floating performance window graph and CPU phase bar wit
     const snap: gravity_sniper.RenderSnapshot = .{
         .phase = .playing,
     };
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+    const view: ui_shell.UiView = .{
         .snapshot = &snap,
         .bindings = &kb,
         .fps = 120,
         .perf_metrics = &pm,
-    });
+    };
+    ui.beginFrame(.{ .width = 1280, .height = 800 }, .{}, 2);
+    ui_shell.screens.hud.build(&ui, view);
+    ui.endFrame(view.floatingView());
 
     // Perf window emits 2 custom payloads: live frame-time graph + stacked CPU phase bar.
     try testing.expectEqual(@as(usize, 2), ui.custom_used);
@@ -544,11 +552,14 @@ test "ClayUiPass renders floating gravity settings window sliders cleanly" {
     const snap: gravity_sniper.RenderSnapshot = .{
         .phase = .playing,
     };
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+    const view: ui_shell.UiView = .{
         .snapshot = &snap,
         .bindings = &kb,
         .show_gravity_window = true,
-    });
+    };
+    ui.beginFrame(.{ .width = 1280, .height = 800 }, .{}, 2);
+    ui_shell.screens.hud.build(&ui, view);
+    ui.endFrame(view.floatingView());
 
     // Gravity pop-out emits 5 custom `.slider` payloads.
     try testing.expectEqual(@as(usize, 5), ui.custom_used);

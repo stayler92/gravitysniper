@@ -1,14 +1,11 @@
-//! 2D spatial keyboard focus navigation and per-`RunPhase` focus memory for Clay UI.
+//! 2D spatial keyboard focus navigation and per-scope focus memory for Clay UI.
 //!
 //! Widgets register themselves during layout via `registerAndEval`; after `clay.endLayout()`,
 //! `resolve` validates focus and computes Up/Down/Left/Right/Tab transitions spatially using
 //! the freshly computed bounding boxes.
 const std = @import("std");
 const clay = @import("clay");
-const gravity_sniper = @import("gravity_sniper");
 const contract = @import("contract.zig");
-
-const types = gravity_sniper.types;
 
 pub const FocusOpts = contract.FocusOpts;
 pub const Interaction = contract.Interaction;
@@ -21,35 +18,69 @@ pub const Focusable = struct {
 };
 
 pub const MAX_FOCUSABLES = 48;
+pub const MAX_FOCUS_SCOPES = 16;
+
+const ScopeEntry = struct {
+    key: u32 = 0,
+    focused_id: u32 = 0,
+};
 
 pub const FocusNavigator = struct {
     focusables: [MAX_FOCUSABLES]Focusable = undefined,
     count: usize = 0,
     /// `ElementId.id` of the focused widget (`0` = none).
     focused_id: u32 = 0,
-    /// Remembered focus per screen (`RunPhase`).
-    memory: std.EnumArray(types.RunPhase, u32) = std.EnumArray(types.RunPhase, u32).initFill(0),
-    last_phase: ?types.RunPhase = null,
+    /// Remembered focus per opaque focus scope key (e.g., active scene or sub-overlay).
+    memory: [MAX_FOCUS_SCOPES]ScopeEntry = @splat(.{}),
+    memory_count: usize = 0,
+    last_scope: ?u32 = null,
 
     pub const FrameStart = struct {
         prev_focused_id: u32,
-        phase_changed: bool,
+        scope_changed: bool,
     };
 
-    /// Syncs phase focus memory and optional pointer-hover focus transfer before layout,
+    fn saveScope(self: *FocusNavigator, key: u32, focused_id: u32) void {
+        for (self.memory[0..self.memory_count]) |*entry| {
+            if (entry.key == key) {
+                entry.focused_id = focused_id;
+                return;
+            }
+        }
+        if (self.memory_count < MAX_FOCUS_SCOPES) {
+            self.memory[self.memory_count] = .{ .key = key, .focused_id = focused_id };
+            self.memory_count += 1;
+        } else {
+            // Bounded FIFO eviction when more than MAX_FOCUS_SCOPES distinct keys are visited.
+            var i: usize = 1;
+            while (i < MAX_FOCUS_SCOPES) : (i += 1) {
+                self.memory[i - 1] = self.memory[i];
+            }
+            self.memory[MAX_FOCUS_SCOPES - 1] = .{ .key = key, .focused_id = focused_id };
+        }
+    }
+
+    fn loadScope(self: *const FocusNavigator, key: u32) u32 {
+        for (self.memory[0..self.memory_count]) |entry| {
+            if (entry.key == key) return entry.focused_id;
+        }
+        return 0;
+    }
+
+    /// Syncs scope focus memory and optional pointer-hover focus transfer before layout,
     /// then resets the per-frame focusable registration list.
     pub fn beginFrame(
         self: *FocusNavigator,
-        phase: types.RunPhase,
+        scope_key: u32,
         pointer_moved: bool,
         had_active_drag: bool,
     ) FrameStart {
         const prev_focused_id = self.focused_id;
-        const phase_changed = self.last_phase == null or self.last_phase.? != phase;
-        if (phase_changed) {
-            if (self.last_phase) |lp| self.memory.set(lp, self.focused_id);
-            self.focused_id = self.memory.get(phase);
-            self.last_phase = phase;
+        const scope_changed = self.last_scope == null or self.last_scope.? != scope_key;
+        if (scope_changed) {
+            if (self.last_scope) |ls| self.saveScope(ls, self.focused_id);
+            self.focused_id = self.loadScope(scope_key);
+            self.last_scope = scope_key;
         } else if (pointer_moved and !had_active_drag) {
             // Mouse movement over a focusable moves keyboard focus to it (single highlight).
             for (self.focusables[0..self.count]) |f| {
@@ -62,7 +93,7 @@ pub const FocusNavigator = struct {
         self.count = 0;
         return .{
             .prev_focused_id = prev_focused_id,
-            .phase_changed = phase_changed,
+            .scope_changed = scope_changed,
         };
     }
 
@@ -253,3 +284,62 @@ pub const FocusNavigator = struct {
         return best orelse cur;
     }
 };
+
+// ====================================================================
+// TESTS
+// ====================================================================
+
+const testing = std.testing;
+
+test "FocusNavigator saves and restores focus across multiple opaque u32 scopes" {
+    var nav: FocusNavigator = .{};
+
+    const scope_title: u32 = 100;
+    const scope_pause: u32 = 200;
+    const scope_settings: u32 = 300;
+
+    const id_a = clay.ElementId.initStatic("focus_scope_a");
+    const id_b = clay.ElementId.initStatic("focus_scope_b");
+    const id_c = clay.ElementId.initStatic("focus_scope_c");
+    const id_d = clay.ElementId.initStatic("focus_scope_d");
+
+    // 1. Enter Title scope -> defaults to preferred control (`id_a`), then Tab advances to `id_b`.
+    const f0 = nav.beginFrame(scope_title, false, false);
+    try testing.expect(f0.scope_changed);
+    var r: Interaction = .{};
+    nav.registerAndEval(id_a, .{ .preferred = true }, .{}, &r);
+    nav.registerAndEval(id_b, .{}, .{}, &r);
+    nav.resolve(.{});
+    try testing.expect(nav.isFocused(id_a));
+
+    _ = nav.beginFrame(scope_title, false, false);
+    nav.registerAndEval(id_a, .{ .preferred = true }, .{}, &r);
+    nav.registerAndEval(id_b, .{}, .{}, &r);
+    nav.resolve(.{ .next = true });
+    try testing.expect(nav.isFocused(id_b));
+
+    // 2. Switch to Pause scope -> selects `id_c`.
+    const f1 = nav.beginFrame(scope_pause, false, false);
+    try testing.expect(f1.scope_changed);
+    try testing.expectEqual(@as(u32, 0), nav.focused_id);
+    nav.registerAndEval(id_c, .{ .preferred = true }, .{}, &r);
+    nav.resolve(.{});
+    try testing.expect(nav.isFocused(id_c));
+
+    // 3. Push Settings scope -> selects `id_d`.
+    const f2 = nav.beginFrame(scope_settings, false, false);
+    try testing.expect(f2.scope_changed);
+    nav.registerAndEval(id_d, .{ .preferred = true }, .{}, &r);
+    nav.resolve(.{});
+    try testing.expect(nav.isFocused(id_d));
+
+    // 4. Pop back to Pause -> restores `id_c` immediately before resolve.
+    const f3 = nav.beginFrame(scope_pause, false, false);
+    try testing.expect(f3.scope_changed);
+    try testing.expect(nav.isFocused(id_c));
+
+    // 5. Return to Title -> restores `id_b` immediately before resolve.
+    const f4 = nav.beginFrame(scope_title, false, false);
+    try testing.expect(f4.scope_changed);
+    try testing.expect(nav.isFocused(id_b));
+}

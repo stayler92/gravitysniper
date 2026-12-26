@@ -238,12 +238,17 @@ test "buildCourseComplete matches snap.pack_id instead of selected_pack_index" {
     snap.hole_pars[0] = 2;
 
     const kb = shell.ActionKeyNames.defaults();
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
+    const view: UiView = .{
         .snapshot = &snap,
         .bindings = &kb,
         .packs = &packs,
         .selected_pack_index = 1, // Deliberately points at Beta Pack while snap played Alpha Pack
-    });
+        .hint_mode = .summary,
+    };
+    ui.beginFrame(.{ .width = 1280, .height = 800 }, .{}, 1);
+    shell.screens.hud.build(&ui, view);
+    build(&ui, view);
+    ui.endFrame(view.floatingView());
 
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
 

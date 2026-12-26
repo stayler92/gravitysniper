@@ -48,11 +48,27 @@ pub const DisplayConfirmView = struct {
     previous_resolution: ui_display.Resolution,
 };
 
-/// Physical surface dimensions and logical UI scale factor passed to `UiShell.buildFrame`.
+/// Physical surface dimensions and logical UI scale factor passed to `UiShell.beginFrame`.
 pub const LayoutSurface = struct {
     width: f32,
     height: f32,
     scale: f32 = 1.0,
+};
+
+/// Context-sensitive bottom-bar key hint preset selected by the active top scene.
+pub const HintMode = enum {
+    gameplay,
+    menu,
+    pause,
+    settings,
+    summary,
+};
+
+/// Global floating tool-window state passed to `UiShell.endFrame`.
+pub const FloatingView = struct {
+    gravity: types.GravityParams = .{},
+    show_gravity_window: bool = false,
+    perf_metrics: ?*const perf.PerfMetrics = null,
 };
 
 pub const UiEvent = union(enum) {
@@ -142,6 +158,8 @@ pub const UiView = struct {
     display_confirm: ?DisplayConfirmView = null,
     fps: i32 = 60,
     ui_time: f32 = 0.0,
+    /// Context-sensitive key hints displayed in the HUD bottom bar.
+    hint_mode: HintMode = .gameplay,
     /// When non-null, renders the draggable floating performance metrics window.
     perf_metrics: ?*const perf.PerfMetrics = null,
     /// Debug/test-only floating gravity window (not exposed on Cosmic Golf gameplay HUD).
@@ -153,6 +171,14 @@ pub const UiView = struct {
         if (self.packs.len == 0) return null;
         const idx = @min(self.selected_pack_index, self.packs.len - 1);
         return &self.packs[idx];
+    }
+
+    pub fn floatingView(self: UiView) FloatingView {
+        return .{
+            .gravity = self.snapshot.gravity,
+            .show_gravity_window = self.show_gravity_window,
+            .perf_metrics = self.perf_metrics,
+        };
     }
 };
 

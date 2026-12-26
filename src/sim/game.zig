@@ -96,7 +96,6 @@ pub const Game = struct {
     clock: ecs.FixedClock,
     snapshot: RenderSnapshot = .{},
     active_pack: course.CoursePack = .empty,
-    quit_requested: bool = false,
 
     pub fn init(allocator: std.mem.Allocator, config: Config) !Game {
         var world = GameWorld.init(allocator);
@@ -117,7 +116,7 @@ pub const Game = struct {
         };
 
         const rs = game.world.stores.run.getMut();
-        rs.phase = .title;
+        rs.phase = .idle;
         rs.play_mode = .course;
         try game.refreshSnapshot(0.0);
         return game;
@@ -208,14 +207,6 @@ pub const Game = struct {
         return &self.snapshot;
     }
 
-    pub fn shouldQuit(self: *const Game) bool {
-        return self.quit_requested;
-    }
-
-    pub fn requestQuit(self: *Game) void {
-        self.quit_requested = true;
-    }
-
     pub fn gravityParams(self: *const Game) types.GravityParams {
         return self.simConfig().gravity;
     }
@@ -244,6 +235,11 @@ pub const Game = struct {
         dst.* = input;
         dst.fire = prev_fire or input.fire;
         dst.abort_shot = prev_abort or input.abort_shot;
+    }
+
+    /// Clears all held and latched simulation inputs (e.g., when a scene suspends).
+    pub fn clearInput(self: *Game) void {
+        self.world.stores.input.getMut().* = .{};
     }
 
     /// Starts a ranked Course Mode run from Hole 1 of the active pack with universal default gravity.
@@ -387,45 +383,6 @@ pub const Game = struct {
         }
         self.recomputePreviewNow();
         try self.refreshSnapshot(0.0);
-    }
-
-    pub fn openPracticeSelect(self: *Game) void {
-        self.world.stores.run.getMut().phase = .practice_select;
-    }
-
-    pub fn openLeaderboard(self: *Game) void {
-        self.world.stores.run.getMut().phase = .leaderboard;
-    }
-
-    pub fn togglePause(self: *Game) void {
-        const rs = self.world.stores.run.getMut();
-        if (rs.phase == .playing) {
-            rs.phase = .paused;
-        } else if (rs.phase == .paused) {
-            rs.phase = .playing;
-        }
-    }
-
-    pub fn openSettings(self: *Game) void {
-        const rs = self.world.stores.run.getMut();
-        if (rs.phase == .title or rs.phase == .paused) {
-            rs.phase_before_settings = rs.phase;
-            rs.phase = .settings;
-        } else if (rs.phase == .playing) {
-            rs.phase_before_settings = .paused;
-            rs.phase = .settings;
-        }
-    }
-
-    pub fn closeSettings(self: *Game) void {
-        const rs = self.world.stores.run.getMut();
-        if (rs.phase == .settings) {
-            rs.phase = rs.phase_before_settings;
-        }
-    }
-
-    pub fn returnToTitle(self: *Game) void {
-        self.world.stores.run.getMut().phase = .title;
     }
 
     const LoadHoleOpts = struct {
@@ -863,27 +820,26 @@ test "Game - live ECS reflector bounce and wormhole warp emit RenderEvents" {
     try testing.expectEqual(types.RunPhase.hole_clear, game.runState().phase);
 }
 
-test "Game - openSettings and closeSettings preserve return phase across title, playing, and paused" {
+test "Game - initializes in idle preview phase and ignores gameplay input until started" {
     var game = try initTestGame(testing.allocator);
     defer game.deinit();
 
-    try testing.expectEqual(types.RunPhase.title, game.runState().phase);
-    game.openSettings();
-    try testing.expectEqual(types.RunPhase.settings, game.runState().phase);
-    game.closeSettings();
-    try testing.expectEqual(types.RunPhase.title, game.runState().phase);
+    try testing.expectEqual(types.RunPhase.idle, game.runState().phase);
+    try testing.expectEqual(types.RunPhase.idle, game.renderSnapshot().phase);
 
+    // Stepping while idle does not advance stage_time or fire shots.
+    game.setInput(.{ .aim_ccw = true, .fire = true });
+    _ = try game.stepFrame(types.FIXED_DT);
+    try testing.expectEqual(types.RunPhase.idle, game.runState().phase);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), game.stageClock().stage_time, 1e-6);
+    try testing.expect(!game.renderSnapshot().projectile.active);
+
+    // clearInput clears both held and latched inputs.
+    game.clearInput();
     try game.startCourse();
     try testing.expectEqual(types.RunPhase.playing, game.runState().phase);
-    game.openSettings();
-    try testing.expectEqual(types.RunPhase.settings, game.runState().phase);
-    game.closeSettings();
-    try testing.expectEqual(types.RunPhase.paused, game.runState().phase);
-
-    game.openSettings();
-    try testing.expectEqual(types.RunPhase.settings, game.runState().phase);
-    game.closeSettings();
-    try testing.expectEqual(types.RunPhase.paused, game.runState().phase);
+    _ = try game.stepFrame(types.FIXED_DT);
+    try testing.expect(!game.renderSnapshot().projectile.active);
 }
 
 test "Game - syncPreviewSpec updates snapshot entities silently without emitting stage_loaded" {

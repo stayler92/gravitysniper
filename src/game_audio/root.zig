@@ -19,6 +19,8 @@ pub const ProceduralSoundBank = sound_bank.ProceduralSoundBank;
 pub const MusicTrackPaths = director.MusicTrackPaths;
 pub const ActiveStreamSource = director.ActiveStreamSource;
 pub const InitOptions = director.InitOptions;
+pub const MusicMood = director.MusicMood;
+pub const AudioSceneDirective = director.AudioSceneDirective;
 pub const AudioFrameInput = director.AudioFrameInput;
 pub const GameAudio = director.GameAudio;
 

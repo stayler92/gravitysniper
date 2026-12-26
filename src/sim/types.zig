@@ -211,14 +211,10 @@ pub const PlayMode = enum(u8) {
 };
 
 pub const RunPhase = enum(u8) {
-    title,
-    practice_select,
-    leaderboard,
+    idle,
     playing,
     hole_clear,
     course_complete,
-    paused,
-    settings,
 };
 
 pub const SpeedZoneKind = enum(u8) {

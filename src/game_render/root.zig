@@ -474,14 +474,21 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
             zrend.backend.uniformFieldCount(PresentUniforms),
     );
 
-    // 1. Render `.title` frame (Hole 1 backdrop + Cosmic Golf title modal).
+    // 1. Render Title scene frame (Hole 1 backdrop + Cosmic Golf title modal).
     vfx_state.update(game.renderSnapshot(), types.FIXED_DT);
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
-        .snapshot = game.renderSnapshot(),
-        .bindings = &kb,
-        .packs = &packs,
-        .ui_time = vfx_state.elapsed_time,
-    });
+    {
+        const view: ui_shell.UiView = .{
+            .snapshot = game.renderSnapshot(),
+            .bindings = &kb,
+            .packs = &packs,
+            .ui_time = vfx_state.elapsed_time,
+            .hint_mode = .menu,
+        };
+        ui.beginFrame(.{ .width = 1280, .height = 800 }, .{}, 1);
+        ui_shell.screens.hud.build(&ui, view);
+        ui_shell.screens.title.build(&ui, view);
+        ui.endFrame(view.floatingView());
+    }
     const title_ctx: FrameCtx = .{
         .snapshot = game.renderSnapshot(),
         .playfield_slot = toZrendRect(ui.playfieldBoxPhysical()),
@@ -521,11 +528,17 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     vfx_state.update(game.renderSnapshot(), types.FIXED_DT);
     try testing.expect(vfx_state.activeEffectCount() > 0);
 
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
-        .snapshot = game.renderSnapshot(),
-        .bindings = &kb,
-        .ui_time = vfx_state.elapsed_time,
-    });
+    {
+        const view: ui_shell.UiView = .{
+            .snapshot = game.renderSnapshot(),
+            .bindings = &kb,
+            .ui_time = vfx_state.elapsed_time,
+            .hint_mode = .gameplay,
+        };
+        ui.beginFrame(.{ .width = 1280, .height = 800 }, .{}, 2);
+        ui_shell.screens.hud.build(&ui, view);
+        ui.endFrame(view.floatingView());
+    }
     const play_ctx: FrameCtx = .{
         .snapshot = game.renderSnapshot(),
         .playfield_slot = toZrendRect(ui.playfieldBoxPhysical()),
@@ -550,11 +563,18 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     try testing.expectEqual(types.RunPhase.hole_clear, game.runState().phase);
     try testing.expect(vfx_state.activeEffectCount() > 0 and vfx_state.activeEffectCount() <= 6);
 
-    ui.buildFrame(.{ .width = 1280, .height = 800 }, .{}, .{
-        .snapshot = game.renderSnapshot(),
-        .bindings = &kb,
-        .ui_time = vfx_state.elapsed_time,
-    });
+    {
+        const view: ui_shell.UiView = .{
+            .snapshot = game.renderSnapshot(),
+            .bindings = &kb,
+            .ui_time = vfx_state.elapsed_time,
+            .hint_mode = .summary,
+        };
+        ui.beginFrame(.{ .width = 1280, .height = 800 }, .{}, 3);
+        ui_shell.screens.hud.build(&ui, view);
+        ui_shell.screens.summary.build(&ui, view);
+        ui.endFrame(view.floatingView());
+    }
     const clear_ctx: FrameCtx = .{
         .snapshot = game.renderSnapshot(),
         .playfield_slot = toZrendRect(ui.playfieldBoxPhysical()),
@@ -623,20 +643,30 @@ test "GamePipeline renders across varied swapchain sizes, decoupled .scene + blo
         ui_fonts.setActiveFonts(&font_set);
         defer ui_fonts.setActiveFonts(null);
 
-        ui.buildFrame(
-            .{
-                .width = @floatFromInt(c.surf_w),
-                .height = @floatFromInt(c.surf_h),
-                .scale = metrics.effective_ui_scale,
-            },
-            .{},
-            .{
+        {
+            const view: ui_shell.UiView = .{
                 .snapshot = game.renderSnapshot(),
                 .bindings = &kb,
                 .ui_time = 0.25,
                 .show_gravity_window = true,
-            },
-        );
+            };
+            ui.runFrame(
+                .{
+                    .width = @floatFromInt(c.surf_w),
+                    .height = @floatFromInt(c.surf_h),
+                    .scale = metrics.effective_ui_scale,
+                },
+                .{},
+                2,
+                view.floatingView(),
+                view,
+                struct {
+                    fn layers(u: *ui_shell.UiShell, v: ui_shell.UiView) void {
+                        ui_shell.screens.hud.build(u, v);
+                    }
+                }.layers,
+            );
+        }
         try testing.expectEqual(@as(usize, 0), ui.errorCount());
 
         const slot = toZrendRect(ui.playfieldBoxPhysical()) orelse return error.MissingPlayfieldSlot;

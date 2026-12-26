@@ -90,7 +90,7 @@ pub const RenderSnapshot = struct {
     tick: u64 = 0,
     stage_time: f32 = 0.0,
 
-    phase: RunPhase = .title,
+    phase: RunPhase = .idle,
     play_mode: PlayMode = .course,
     pack_id: types.PackId = types.PackId.empty,
     pack_name: types.PackName = types.PackName.fromSlice("No Pack Loaded"),
