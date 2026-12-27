@@ -13,14 +13,12 @@ const toolbar = @import("toolbar.zig");
 const sidebar = @import("sidebar.zig");
 const inspector = @import("inspector.zig");
 const status_bar = @import("status_bar.zig");
-const browser = @import("browser.zig");
 const menu = @import("menu.zig");
 
 const UiShell = shell.UiShell;
 const EditorView = contract.EditorView;
 const colors = theme.colors;
 
-pub const BrowserState = if (app_build_options.enable_editor) browser.State else struct {};
 pub const ChromeState = if (app_build_options.enable_editor) chrome.State else struct {};
 pub const RouteContext = chrome.RouteContext;
 pub const RoutedInput = chrome.RoutedInput;
@@ -114,13 +112,12 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     // 3. Bottom Status Bar
     status_bar.build(ui, view);
 
-    // 4. Optional Editor Modal Overlay (Menu or File Browser)
+    // Editor menu and destructive action confirmations.
     ui.setPointerSuppressed(externally_suppressed);
-    if (local_overlay != .browser) ui.browser = .{};
     switch (local_overlay) {
         .none => {},
         .menu => menu.build(ui, view),
-        .browser => browser.build(ui, view),
+        .unsaved, .deletion => menu.confirm(ui, view),
     }
 
     // Finalize coalesced inspector slider Undo/Redo transaction on drag release
@@ -196,7 +193,7 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     const snap: gravity_sniper.RenderSnapshot = .{};
     const kb = shell.ActionKeyNames.defaults();
 
-    const sample_levels = [_]contract.BrowserLevelItem{
+    const sample_levels = [_]contract.ExplorerItem{
         .{ .path = "01_black_hole/bh_01_first_pull.level.json", .id = "bh_01_first_pull", .name = "First Pull", .par = 2, .valid = true },
     };
 
@@ -218,7 +215,7 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
         .playtest_cleared = false,
         .active_file_path = "01_black_hole/bh_01_first_pull.level.json",
         .overlay = .none,
-        .browser_levels = &sample_levels,
+        .entries = &sample_levels,
         .pinned_shot = .{},
         .pinned_outcome = .in_flight,
         .pinned_bounces = 0,
@@ -312,23 +309,6 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     ed_view.solver_summary = .unchecked;
     ed_view.solver_progress_pct = 0;
 
-    // 6. File Browser modal lays out cleanly and clicking a file emits `.open_level`
-    ed_view.overlay = .browser;
-    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
-    try testing.expectEqual(@as(usize, 0), ui.errorCount());
-    const open_btn = clay.getElementData(clay.ElementId.initIndex("ed_br_open", 0));
-    try testing.expect(open_btn.found);
-    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
-        .mouse_pos = .{
-            .x = open_btn.bounding_box.x + open_btn.bounding_box.width * 0.5,
-            .y = open_btn.bounding_box.y + open_btn.bounding_box.height * 0.5,
-        },
-        .mouse_released = true,
-    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
-    try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
-    try testing.expect(ui.editorEventsSlice()[0] == .open_level);
-    ed_view.overlay = .none;
-
     // 7. Floating F3 Perf window on top of Editor mode emits `.toggle_perf` on close click
     const perf_mod = @import("../../perf.zig");
     const perf_win = @import("../perf_window.zig");
@@ -353,128 +333,6 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     }, ed_view, false);
     try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
     try testing.expect(ui.eventsSlice()[0] == .toggle_perf);
-}
-
-test "editor browser modal blocks click-through to underlying toolbar, palette, and inspector" {
-    if (comptime !app_build_options.enable_editor) return;
-
-    const ui_fonts = @import("../../fonts.zig");
-    const zrend = @import("zrend");
-    const zlevel = @import("zlevel_editor");
-    const gravity_sniper = @import("gravity_sniper");
-    const alloc = testing.allocator;
-
-    var nb = zrend.NullBackend.init(alloc);
-    defer nb.deinit();
-    const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
-    defer nb.destroyTexture(font_tex);
-
-    var font_set = try ui_fonts.FontSet.initMonospace(alloc, font_tex, 1.0);
-    defer font_set.deinit(alloc, null);
-    ui_fonts.setActiveFonts(&font_set);
-    defer ui_fonts.setActiveFonts(null);
-
-    var ui = try UiShell.init(alloc, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
-    defer ui.deinit();
-
-    const hole10 = gravity_sniper.test_fixtures.holeByIndex(10);
-    var lvl = try gravity_sniper.level_adapter.holeSpecToLevel(alloc, &hole10);
-    defer lvl.deinit(alloc);
-
-    const snap: gravity_sniper.RenderSnapshot = .{};
-    const kb = shell.ActionKeyNames.defaults();
-
-    const sample_levels = [_]contract.BrowserLevelItem{
-        .{ .path = "01_black_hole/bh_01_first_pull.level.json", .id = "bh_01_first_pull", .name = "First Pull", .par = 2, .valid = true },
-    };
-
-    const ed_view: EditorView = .{
-        .submode = .edit,
-        .level = &lvl,
-        .schema = &gravity_sniper.level_adapter.SCHEMA,
-        .tool = .select,
-        .selected_id = lvl.entities.items[0].id,
-        .selected_ids = &.{lvl.entities.items[0].id},
-        .camera = zlevel.core.Camera.initForBounds(lvl.bounds),
-        .preview_time = 0.0,
-        .preview_playing = false,
-        .cursor_world = .{},
-        .is_dirty = false,
-        .can_undo = false,
-        .can_redo = false,
-        .playtest_strokes = 0,
-        .playtest_par = 4,
-        .playtest_cleared = false,
-        .active_file_path = "01_black_hole/bh_01_first_pull.level.json",
-        .overlay = .browser,
-        .browser_levels = &sample_levels,
-        .pinned_shot = .{},
-        .pinned_outcome = .in_flight,
-        .pinned_bounces = 0,
-        .pinned_warps = 0,
-        .solver_summary = .unchecked,
-        .solver_progress_pct = 0,
-        .validation_errors = 0,
-        .status_text = "Ready",
-        .status_is_error = false,
-        .inspector_dragging = false,
-    };
-
-    // Frame 1: lay out editor workspace with browser modal open
-    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
-    try testing.expectEqual(@as(usize, 0), ui.errorCount());
-
-    const pt_btn = clay.getElementData(clay.ElementId.initStatic("ed_playtest"));
-    const sel_btn = clay.getElementData(clay.ElementId.initStatic("ed_tool_select"));
-    const pos_y_slider = clay.getElementData(clay.ElementId.initStatic("ed_pos_y"));
-    const open_btn = clay.getElementData(clay.ElementId.initIndex("ed_br_open", 0));
-    try testing.expect(pt_btn.found);
-    try testing.expect(sel_btn.found);
-    try testing.expect(pos_y_slider.found);
-    try testing.expect(open_btn.found);
-
-    // Clicking directly over underlying toolbar PLAYTEST emits no events
-    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
-        .mouse_pos = .{
-            .x = pt_btn.bounding_box.x + pt_btn.bounding_box.width * 0.5,
-            .y = pt_btn.bounding_box.y + pt_btn.bounding_box.height * 0.5,
-        },
-        .mouse_released = true,
-    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
-    try testing.expectEqual(@as(usize, 0), ui.editorEventsSlice().len);
-
-    // Clicking directly over underlying palette Select emits no events
-    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
-        .mouse_pos = .{
-            .x = sel_btn.bounding_box.x + sel_btn.bounding_box.width * 0.5,
-            .y = sel_btn.bounding_box.y + sel_btn.bounding_box.height * 0.5,
-        },
-        .mouse_released = true,
-    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
-    try testing.expectEqual(@as(usize, 0), ui.editorEventsSlice().len);
-
-    // Pressing directly over underlying inspector slider cannot start dragging or emit events
-    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
-        .mouse_pos = .{
-            .x = pos_y_slider.bounding_box.x + pos_y_slider.bounding_box.width * 0.5,
-            .y = pos_y_slider.bounding_box.y + pos_y_slider.bounding_box.height * 0.5,
-        },
-        .mouse_pressed = true,
-        .mouse_down = true,
-    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
-    try testing.expect(!ui.isAnyDragging());
-    try testing.expectEqual(@as(usize, 0), ui.editorEventsSlice().len);
-
-    // Clicking inside the browser modal still emits `.open_level` cleanly
-    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
-        .mouse_pos = .{
-            .x = open_btn.bounding_box.x + open_btn.bounding_box.width * 0.5,
-            .y = open_btn.bounding_box.y + open_btn.bounding_box.height * 0.5,
-        },
-        .mouse_released = true,
-    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
-    try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
-    try testing.expect(ui.editorEventsSlice()[0] == .open_level);
 }
 
 test "editor menu modal blocks workspace click-through, supports keyboard focus, emits actions, and yields to Settings" {
@@ -560,10 +418,11 @@ test "editor menu modal blocks workspace click-through, supports keyboard focus,
     try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
     try testing.expect(ui.editorEventsSlice()[0] == .close_menu);
 
-    // Clicking Save, Files, Main Menu emit EditorEvents; Settings and Quit emit UiEvents
+    // Settings is a scene event. All document transitions go through the host.
     const ed_clicks = .{
         .{ "ed_menu_save", std.meta.Tag(contract.EditorEvent).save_level },
-        .{ "ed_menu_files", std.meta.Tag(contract.EditorEvent).toggle_browser },
+        .{ "ed_menu_files", std.meta.Tag(contract.EditorEvent).close_menu },
+        .{ "ed_menu_quit", std.meta.Tag(contract.EditorEvent).quit_editor },
         .{ "ed_menu_title", std.meta.Tag(contract.EditorEvent).exit_editor },
     };
     inline for (ed_clicks) |pair| {
@@ -578,7 +437,6 @@ test "editor menu modal blocks workspace click-through, supports keyboard focus,
 
     const ui_clicks = .{
         .{ "ed_menu_settings", std.meta.Tag(shell.UiEvent).open_settings },
-        .{ "ed_menu_quit", std.meta.Tag(shell.UiEvent).quit_game },
     };
     inline for (ui_clicks) |pair| {
         const box = clay.getElementData(clay.ElementId.initStatic(pair[0])).bounding_box;

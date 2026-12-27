@@ -110,8 +110,8 @@ test "maximum height Explorer, motion inspector and both floating windows fit th
     const ed = w.editor();
     const target = ed.editor.level.entities.items[2].id;
     try ed.handleEvents(&.{ .{ .select_entity = target }, .{ .set_selected_motion_kind = .patrol } });
-    const files: [150]host.BrowserLevelItem = @splat(.{ .name = "Duplicate", .id = "one", .path = "levels/a.level.json" });
-    ed.library.levels = &files;
+    const files: [150]host.ExplorerItem = @splat(.{ .name = "Duplicate", .id = "one", .path = "levels/a.level.json" });
+    ed.library.entries = &files;
     w.surface = .{ .width = 7680, .height = 4320 };
     w.app.services.show_perf = true;
     w.app.services.show_gravity = true;
@@ -200,7 +200,7 @@ test "Explorer refresh and open use original duplicate-name indices and ignore i
     try w.click(explorer.rowId(13));
     try t.expectEqualStrings("folder13/same.level.json", ed.active_file_path.?);
     try t.expectEqual(13, w.ui.editorEventsSlice()[0].open_level);
-    ed.library.levels = ed.library.levels[0..1];
+    ed.library.entries = ed.library.entries[0..1];
     try w.frame(.{});
     try t.expectEqual(0, w.ui.chrome.explorer_list.offset);
     try w.click(explorer.rowId(0));
@@ -371,10 +371,10 @@ test "menu and shortcut operations share clipboard, undo history, view and start
     try t.expectEqual(snap, ed.editor.camera.grid_snap);
     try w.click(file);
     try w.click(menus.rowId(.save));
-    try t.expect(ed.active_file_path != null and ed.library.levels.len == 1);
+    try t.expect(ed.active_file_path != null and ed.library.entries.len == 1);
     try w.click(file);
     try w.click(menus.rowId(.new_level));
-    try t.expect(ed.active_file_path == null and ed.library.levels.len == 1 and !ed.editor.canUndo());
+    try t.expect(ed.active_file_path == null and ed.library.entries.len == 1 and !ed.editor.canUndo());
 }
 
 test "narrow toolbar keeps preview bounds, live seek and history across motion removal and undo" {

@@ -26,6 +26,7 @@ pub const ListOptions = struct {
     }
 };
 pub const ReadOptions = struct { max_bytes: usize = 16 * 1024 * 1024 };
+pub const Removal = enum { empty_only, recursive };
 pub const WriteOptions = struct { exclusive: bool = false };
 
 pub fn freeList(a: Allocator, entries: []ListEntry) void {
@@ -43,6 +44,9 @@ pub fn verifyBackend(comptime T: type) void {
     require(T, "stat", fn (*T, Io, []const u8) anyerror!?EntryMeta);
     require(T, "openRead", fn (*T, Io, Allocator, []const u8) anyerror!ReadStream);
     require(T, "openWrite", fn (*T, Io, Allocator, []const u8, WriteOptions) anyerror!WriteStream);
+    require(T, "createDir", fn (*T, Io, []const u8) anyerror!void);
+    require(T, "rename", fn (*T, Io, []const u8, []const u8) anyerror!void);
+    require(T, "deleteDir", fn (*T, Io, []const u8, Removal) anyerror!void);
     require(T, "delete", fn (*T, Io, []const u8) anyerror!void);
     require(T, "list", fn (*T, Io, Allocator, []const u8, ListOptions) anyerror![]ListEntry);
 }
@@ -67,6 +71,15 @@ pub fn backend(impl: anytype) Backend {
         fn openWrite(p: *anyopaque, io: Io, a: Allocator, k: []const u8, o: WriteOptions) anyerror!WriteStream {
             return cast(p).openWrite(io, a, k, o);
         }
+        fn createDir(p: *anyopaque, io: Io, k: []const u8) anyerror!void {
+            return cast(p).createDir(io, k);
+        }
+        fn rename(p: *anyopaque, io: Io, k: []const u8, dest: []const u8) anyerror!void {
+            return cast(p).rename(io, k, dest);
+        }
+        fn deleteDir(p: *anyopaque, io: Io, k: []const u8, mode: Removal) anyerror!void {
+            return cast(p).deleteDir(io, k, mode);
+        }
         fn delete(p: *anyopaque, io: Io, k: []const u8) anyerror!void {
             return cast(p).delete(io, k);
         }
@@ -79,6 +92,9 @@ pub fn backend(impl: anytype) Backend {
         .stat = Adapter.stat,
         .openRead = Adapter.openRead,
         .openWrite = Adapter.openWrite,
+        .createDir = Adapter.createDir,
+        .rename = Adapter.rename,
+        .deleteDir = Adapter.deleteDir,
         .delete = Adapter.delete,
         .list = Adapter.list,
     } };
@@ -106,6 +122,9 @@ pub const Backend = struct {
         stat: *const fn (*anyopaque, Io, []const u8) anyerror!?EntryMeta,
         openRead: *const fn (*anyopaque, Io, Allocator, []const u8) anyerror!ReadStream,
         openWrite: *const fn (*anyopaque, Io, Allocator, []const u8, WriteOptions) anyerror!WriteStream,
+        createDir: *const fn (*anyopaque, Io, []const u8) anyerror!void,
+        rename: *const fn (*anyopaque, Io, []const u8, []const u8) anyerror!void,
+        deleteDir: *const fn (*anyopaque, Io, []const u8, Removal) anyerror!void,
         delete: *const fn (*anyopaque, Io, []const u8) anyerror!void,
         list: *const fn (*anyopaque, Io, Allocator, []const u8, ListOptions) anyerror![]ListEntry,
     };
@@ -139,6 +158,21 @@ pub const Backend = struct {
         return self.vtable.openWrite(self.ptr, io, a, k.value, opts);
     }
 
+    pub fn createDir(self: Backend, io: Io, k: []const u8) !void {
+        try checkKey(k);
+        if (!self.capabilities().writable) return error.ReadOnly;
+        return self.vtable.createDir(self.ptr, io, k);
+    }
+    pub fn rename(self: Backend, io: Io, k: []const u8, dest: []const u8) !void {
+        try checkMove(k, dest);
+        if (!self.capabilities().writable) return error.ReadOnly;
+        return self.vtable.rename(self.ptr, io, k, dest);
+    }
+    pub fn deleteDir(self: Backend, io: Io, k: []const u8, mode: Removal) !void {
+        try checkKey(k);
+        if (!self.capabilities().writable) return error.ReadOnly;
+        return self.vtable.deleteDir(self.ptr, io, k, mode);
+    }
     pub fn delete(self: Backend, io: Io, raw: []const u8) !void {
         const k = try Key.init(std.heap.page_allocator, raw);
         defer k.deinit();
@@ -199,6 +233,15 @@ pub const Backend = struct {
     }
 };
 
+pub fn checkKey(key: []const u8) !void {
+    if (key.len == 0 or !path.isCanonical(key)) return error.InvalidPath;
+}
+pub fn checkMove(src: []const u8, dest: []const u8) !void {
+    try checkKey(src);
+    try checkKey(dest);
+    if (childOf(src, dest)) return error.InvalidPath;
+    if (std.mem.eql(u8, src, dest)) return error.PathAlreadyExists;
+}
 pub fn childOf(prefix: []const u8, key: []const u8) bool {
     return prefix.len == 0 or (key.len > prefix.len and key[prefix.len] == '/' and std.mem.startsWith(u8, key, prefix));
 }

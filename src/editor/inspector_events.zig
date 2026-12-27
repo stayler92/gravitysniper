@@ -12,6 +12,15 @@ pub const EditorEvent = editor_contract.EditorEvent;
 /// Returns `true` if handled, or `false` if `EditorHost` should handle it.
 pub fn applyInspectorEvent(editor: *zlevel.core.Editor, ev: EditorEvent) !bool {
     switch (ev) {
+        .metadata => |edit| {
+            try editor.beginEditTransaction();
+            errdefer _ = editor.history.rollbackTransaction(editor.allocator, &editor.level);
+            switch (edit.field) {
+                .name => try editor.level.setName(editor.allocator, edit.value),
+                .id => try editor.level.setId(editor.allocator, edit.value),
+            }
+            _ = try editor.commitEditTransaction();
+        },
         .inspector_drag_state => |dragging| {
             if (dragging) {
                 if (!editor.history.hasActiveTransaction()) {

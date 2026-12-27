@@ -20,7 +20,8 @@ pub const SubMode = enum {
 pub const EditorOverlay = enum {
     none,
     menu,
-    browser,
+    unsaved,
+    deletion,
 };
 
 pub const PinnedShot = struct {
@@ -39,14 +40,27 @@ pub const SolverSummary = enum {
     unsolvable_stale,
 };
 
-pub const BrowserLevelItem = struct {
+pub const ExplorerItem = struct {
     path: []const u8,
-    id: []const u8,
+    folder: bool = false,
+    diagnostic: []const u8 = "",
+    id: []const u8 = "",
     name: []const u8,
     par: u32 = 3,
     valid: bool = true,
 };
 
+pub const FileAction = enum { open, new_level, new_folder, rename, copy, cut, paste, duplicate, delete, move, save_as };
+pub const FileCommand = struct {
+    action: FileAction,
+    generation: u64,
+    path: []const u8 = "",
+    value: []const u8 = "",
+};
+pub const Metadata = struct { field: enum { name, id }, value: []const u8 };
+pub const Response = enum { save, discard, cancel, delete };
+pub const DeletePreview = struct { path: []const u8, folder: bool, count: usize, dirty: bool };
+pub const TreeChange = struct { serial: u64 = 0, from: []const u8 = "", to: []const u8 = "", folder: bool = false };
 pub const EditorView = if (!ENABLED) struct {} else struct {
     const zlevel = @import("zlevel_editor");
 
@@ -81,7 +95,13 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
 
     active_file_path: ?[]const u8 = null,
     overlay: EditorOverlay = .none,
-    browser_levels: []const BrowserLevelItem = &.{},
+    generation: u64 = 0,
+    has_file_clipboard: bool = false,
+    naming_save: bool = false,
+    field_error: ?[]const u8 = null,
+    deletion: ?DeletePreview = null,
+    tree_change: TreeChange = .{},
+    entries: []const ExplorerItem = &.{},
 
     pinned_shot: PinnedShot,
     pinned_outcome: types.ShotOutcome,
@@ -110,17 +130,15 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
 pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
     const zlevel = @import("zlevel_editor");
 
-    // Lifecycle & file browser management
     exit_editor,
-    load_starter,
+    quit_editor,
     open_menu,
     close_menu,
-    toggle_browser,
-    close_browser,
     refresh_library,
-    open_level: usize,
+    file: FileCommand,
+    respond: Response,
     save_level,
-    create_level,
+    metadata: Metadata,
 
     // Tier 1: Playtest
     enter_playtest,

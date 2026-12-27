@@ -2,15 +2,15 @@
 
 ## 1. Storage and discovery
 
-- [ ] 1.1 Verify the upstream independent library and chrome contracts, including Ctrl+N and Ctrl+O, and reconcile the level-authoring delta against their merged baseline.
-- [ ] 1.2 Extend zstorage verification, dispatch, Schema, Vfs and EmbedBackend for exclusive directory creation, no-replace rename and explicit recursive deletion.
-- [ ] 1.3 Implement rooted filesystem operations and explicit memory directories with staged subtree moves. Run shared backend tests for depth, empty parents, retained readers, collisions, cycles, permissions, links and mount boundaries.
-- [ ] 1.4 Extend Store and EditorLibrary with directory inventory, normalized paths, generation checks, diagnostics and ID lookup. Test hidden entries, malformed levels, duplicate IDs and failed refresh.
+- [x] 1.1 Verify the upstream independent library and chrome contracts, including Ctrl+N and Ctrl+O, and reconcile the level-authoring delta against their merged baseline.
+- [x] 1.2 Extend zstorage verification, dispatch, Schema, Vfs and EmbedBackend for exclusive directory creation, no-replace rename and explicit recursive deletion.
+- [x] 1.3 Implement rooted filesystem operations and explicit memory directories with staged subtree moves. Run shared backend tests for depth, empty parents, retained readers, collisions, cycles, permissions, links and mount boundaries.
+- [x] 1.4 Extend Store and EditorLibrary with directory inventory, normalized paths, generation checks, diagnostics and ID lookup. Test hidden entries, malformed levels, duplicate IDs and failed refresh.
 
 ## 2. Text capture and inspector
 
-- [ ] 2.1 Add bounded UiInput text frames and editing keys, route platform character polling once and test repeats, overflow and player-name isolation.
-- [ ] 2.2 Implement TextField in widgets.zig and shell capture with caret, error retention, commit and cancellation. Test synthetic UTF-8 edits and dismissal.
+- [x] 2.1 Add bounded UiInput text frames and editing keys, route platform character polling once and test repeats, overflow and player-name isolation.
+- [x] 2.2 Implement TextField in widgets.zig and shell capture with caret, error retention, commit and cancellation. Test synthetic UTF-8 edits and dismissal.
 - [ ] 2.3 Extend chrome input arbitration in desktop, scene and debug replay paths. Verify global, canvas and tree shortcuts stay suppressed on acquisition and release.
 - [ ] 2.4 Bind Level Name and Level ID to typed inspector commits. Test validation, duplicate rejection, undo, dirty tracking and saved round trips.
 

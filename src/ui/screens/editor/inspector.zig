@@ -206,7 +206,11 @@ fn buildPinnedShotSection(ui: *UiShell, view: EditorView) void {
 
 fn buildLevelInspector(ui: *UiShell, view: EditorView) void {
     if (!ew.sectionHeader(ui, .level_settings, "LEVEL SETTINGS", colors.accent_cyan)) return;
-    ew.fitText(ui, ui.fmt("{s} ({s})", .{ view.level.name, view.level.id }), TEXT_WIDTH, theme.bodyText(), .middle);
+    clay.textStatic("Level Name", theme.mutedText());
+    if (widgets.TextField.draw(ui, clay.ElementId.initStatic("ed_name"), view.level.name) == .commit) ui.emitEditor(.{ .metadata = .{ .field = .name, .value = ui.field.text() } });
+    clay.textStatic("Level ID", theme.mutedText());
+    if (widgets.TextField.draw(ui, clay.ElementId.initStatic("ed_id"), view.level.id) == .commit) ui.emitEditor(.{ .metadata = .{ .field = .id, .value = ui.field.text() } });
+    clay.textStatic("Clears stay under the old ID.", theme.coloredText(theme.font.small, colors.accent_gold));
     if (view.active_file_path) |fp| {
         ew.fitText(ui, fp, TEXT_WIDTH, theme.coloredText(theme.font.small, colors.accent_gold), .middle);
     } else {

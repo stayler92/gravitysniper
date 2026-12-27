@@ -102,6 +102,7 @@ test "canvas workflow: digits draw, group copies across holes, save, reopen and 
     try rig.drag(.{ .x = 280.0, .y = 480.0 }, .{ .x = 760.0, .y = 640.0 });
     try testing.expectEqual(@as(usize, 3), host.buildUiView().selected_ids.len);
     try rig.key(.{ .key_save = true });
+    try host.handleEvent(.{ .file = .{ .action = .save_as, .value = "canvas", .generation = host.library.generation } });
     const path = try testing.allocator.dupe(u8, host.active_file_path.?);
     defer testing.allocator.free(path);
     var saved = try host.editor.level.clone(testing.allocator);

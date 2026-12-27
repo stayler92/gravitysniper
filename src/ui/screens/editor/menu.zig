@@ -61,7 +61,8 @@ pub fn build(ui: *UiShell, view: EditorView) void {
         ui.emitEditor(.save_level);
     }
     if (widgets.fullButton(ui, "ed_menu_files", "Files", .secondary, .{})) {
-        ui.emitEditor(.toggle_browser);
+        @import("commands.zig").Command.open_explorer.run(ui);
+        ui.emitEditor(.close_menu);
     }
     if (widgets.fullButton(ui, "ed_menu_settings", "Settings", .secondary, .{})) {
         ui.emit(.open_settings);
@@ -70,6 +71,26 @@ pub fn build(ui: *UiShell, view: EditorView) void {
         ui.emitEditor(.exit_editor);
     }
     if (widgets.fullButton(ui, "ed_menu_quit", "Quit", .danger, .{})) {
-        ui.emit(.quit_game);
+        ui.emitEditor(.quit_editor);
     }
+}
+
+pub fn confirm(ui: *UiShell, view: EditorView) void {
+    widgets.openModalBackdrop("ed_confirm_backdrop");
+    defer clay.close();
+    widgets.openCard("ed_confirm", 410);
+    defer clay.close();
+    if (view.deletion) |d| {
+        clay.text(ui.fmt("Delete \"{s}\"?", .{std.fs.path.basenamePosix(d.path)}), theme.strongText(theme.font.body, colors.accent_coral));
+        if (d.folder) clay.text(ui.fmt("{d} files including hidden and nested files.", .{d.count}), theme.bodyText());
+        if (d.dirty) clay.textStatic("Unsaved changes to the open level will be lost.", theme.coloredText(theme.font.small, colors.accent_coral));
+        clay.textStatic("Published campaign paths may need manual repair.", theme.mutedText());
+    } else {
+        clay.text(ui.fmt("Unsaved changes in {s}", .{std.fs.path.basenamePosix(view.active_file_path orelse "Untitled")}), theme.strongText(theme.font.body, colors.accent_gold));
+        if (widgets.fullButton(ui, "ed_confirm_save", "Save", .primary, .{})) ui.emitEditor(.{ .respond = .save });
+        if (widgets.fullButton(ui, "ed_confirm_discard", "Don't Save", .secondary, .{})) ui.emitEditor(.{ .respond = .discard });
+    }
+    if (view.status_is_error) clay.text(ui.fmt("{s}", .{view.status_text}), theme.coloredText(theme.font.small, colors.accent_coral));
+    if (widgets.fullButton(ui, "ed_confirm_cancel", "Cancel", .secondary, .{ .preferred = true })) ui.emitEditor(.{ .respond = .cancel });
+    if (view.deletion != null and widgets.fullButton(ui, "ed_confirm_delete", "Delete", .danger, .{})) ui.emitEditor(.{ .respond = .delete });
 }

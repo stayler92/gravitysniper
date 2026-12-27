@@ -44,8 +44,19 @@ pub const DiscoveredLevel = struct {
 
 pub const DiscoveryResult = struct {
     arena: std.heap.ArenaAllocator,
+    inventory: []const z.ListEntry = &.{},
+    complete: bool = true,
+
     levels: std.ArrayList(DiscoveredLevel) = .empty,
     warnings: std.ArrayList([]const u8) = .empty,
+
+    pub fn containsId(self: *const DiscoveryResult, id: []const u8, except: ?[]const u8) bool {
+        for (self.levels.items) |file| {
+            if (except) |key| if (std.mem.eql(u8, key, file.path)) continue;
+            if (std.mem.eql(u8, id, file.id)) return true;
+        }
+        return false;
+    }
 
     pub fn deinit(self: *DiscoveryResult) void {
         self.arena.deinit();
@@ -168,23 +179,36 @@ pub const Store = struct {
         return catalog;
     }
 
+    pub fn requireDir(self: Store, key: []const u8) !void {
+        if (!z.path.isCanonical(key)) return error.InvalidPath;
+        if ((try self.backend.stat(self.io, key) orelse return error.FileNotFound).kind != .dir) return error.NotDir;
+    }
+    pub fn createDir(self: Store, key: []const u8) !void {
+        try self.backend.createDir(self.io, key);
+    }
+    pub fn move(self: Store, key: []const u8, dest: []const u8) !void {
+        try self.backend.rename(self.io, key, dest);
+    }
+    pub fn remove(self: Store, key: []const u8, folder: bool) !void {
+        if (folder) try self.backend.deleteDir(self.io, key, .recursive) else try self.backend.delete(self.io, key);
+    }
+    pub fn inventory(self: Store, a: std.mem.Allocator, key: []const u8) ![]z.ListEntry {
+        return self.backend.list(self.io, a, key, .{ .recursive = true });
+    }
+
     /// Keep malformed files visible with diagnostics, without inventing an ID.
-    pub fn discoverLevels(self: Store) std.mem.Allocator.Error!DiscoveryResult {
+    pub fn discoverLevels(self: Store) !DiscoveryResult {
         const a = self.allocator;
         var result: DiscoveryResult = .{ .arena = .init(a) };
         errdefer result.deinit();
         const owned = result.arena.allocator();
-        const entries = self.backend.list(self.io, a, "", .{ .recursive = true }) catch |err| {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            try result.warn("Cannot list levels: {s}", .{@errorName(err)});
-            return result;
-        };
-        defer z.freeList(a, entries);
-        for (entries) |entry| {
+        result.inventory = try self.inventory(owned, "");
+        for (result.inventory) |entry| {
             if (!isLevelFile(entry)) continue;
-            const path = try owned.dupe(u8, entry.key);
+            const path = entry.key;
             var level = self.loadLevelJson(path) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
+                if (err == error.IoError) result.complete = false;
                 try result.levels.append(owned, .{ .path = path, .name = z.path.basename(path), .error_msg = @errorName(err) });
                 continue;
             };

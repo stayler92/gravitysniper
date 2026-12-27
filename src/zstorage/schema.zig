@@ -52,6 +52,19 @@ pub fn Schema(comptime mounts: anytype) type {
             checkWrite(dest);
             try (try self.mountBackend(src)).copy(io, a, key, try self.mountBackend(dest), target);
         }
+        pub fn createDir(self: Self, io: Io, comptime tag: Mount, key: []const u8) !void {
+            checkWrite(tag);
+            try (try self.mountBackend(tag)).createDir(io, key);
+        }
+        pub fn deleteDir(self: Self, io: Io, comptime tag: Mount, key: []const u8, mode: z.Removal) !void {
+            checkWrite(tag);
+            try (try self.mountBackend(tag)).deleteDir(io, key, mode);
+        }
+        pub fn rename(self: Self, io: Io, comptime src: Mount, key: []const u8, comptime dest: Mount, target: []const u8) !void {
+            checkWrite(src);
+            checkWrite(dest);
+            try self.vfs.rename(io, @tagName(src), key, @tagName(dest), target);
+        }
         pub fn delete(self: Self, io: Io, comptime tag: Mount, key: []const u8) !void {
             checkWrite(tag);
             try (try self.mountBackend(tag)).delete(io, key);
@@ -80,4 +93,28 @@ test "typed writable overlay and read-only view" {
     defer t.allocator.free(bytes);
     try t.expectEqualStrings("base", bytes);
     try t.expectEqual(4, (try view.stat(t.io, .save, "x")).?.size);
+}
+
+test "typed operations reject other mounts and read-only layers" {
+    const t = std.testing;
+    var mem = z.MemoryBackend.init(t.allocator);
+    defer mem.deinit();
+    var embed = z.EmbedBackend.init(&.{});
+    var fs = z.Vfs.init(t.allocator);
+    defer fs.deinit();
+    const S = Schema(.{ .a = .read_write, .b = .read_write, .c = .read_write });
+    const view: S = .{ .vfs = &fs };
+    try view.mount(.a, z.backend(&mem), .read_write);
+    try view.mount(.b, z.backend(&mem), .read_write);
+    try view.mount(.c, z.backend(&mem), .read_only);
+    try view.createDir(t.io, .a, "a");
+    try t.expectError(error.CrossMount, view.rename(t.io, .a, "a", .b, "b"));
+    try t.expectError(error.ReadOnly, view.rename(t.io, .a, "a", .c, "b"));
+    for ([_]z.Backend{ try view.mountBackend(.c), z.backend(&embed) }) |b| {
+        try t.expectError(error.ReadOnly, b.createDir(t.io, "b"));
+        try t.expectError(error.ReadOnly, b.rename(t.io, "a", "b"));
+        try t.expectError(error.ReadOnly, b.deleteDir(t.io, "a", .recursive));
+    }
+    try view.rename(t.io, .a, "a", .a, "b");
+    try view.deleteDir(t.io, .a, "b", .empty_only);
 }

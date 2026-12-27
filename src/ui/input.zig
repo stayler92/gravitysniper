@@ -85,8 +85,36 @@ pub const NavInput = struct {
     pointer_moved: bool = false,
 };
 
+pub const TextFrame = struct {
+    bytes: [128]u8 = undefined,
+    len: usize = 0,
+    left: bool = false,
+    right: bool = false,
+    home: bool = false,
+    end: bool = false,
+    backspace: bool = false,
+    delete: bool = false,
+    enter: bool = false,
+    escape: bool = false,
+
+    pub fn append(self: *TextFrame, scalar: u21) void {
+        if (scalar < 32 or scalar == 127) return;
+        var buf: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(scalar, &buf) catch return;
+        if (self.len + n > self.bytes.len) return;
+        @memcpy(self.bytes[self.len..][0..n], buf[0..n]);
+        self.len += n;
+    }
+    pub fn insert(self: *TextFrame, utf8: []const u8) void {
+        const view = std.unicode.Utf8View.init(utf8) catch return;
+        var it = view.iterator();
+        while (it.nextCodepoint()) |cp| self.append(cp);
+    }
+};
+
 /// All per-frame input consumed by `UiShell.buildFrame`.
 pub const UiInput = struct {
+    text: TextFrame = .{},
     mouse_pos: clay.Vector2 = .{ .x = 0, .y = 0 },
     mouse_pressed: bool = false,
     mouse_down: bool = false,
@@ -117,6 +145,7 @@ pub const EditorInput = struct {
     alt_down: bool = false,
     space_down: bool = false,
 
+    key_rename: bool = false,
     key_escape: bool = false,
     key_delete: bool = false,
     key_undo: bool = false,

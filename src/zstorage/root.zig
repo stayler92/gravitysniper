@@ -9,6 +9,7 @@ pub const EntryMeta = @import("backend.zig").EntryMeta;
 pub const ListEntry = @import("backend.zig").ListEntry;
 pub const ListOptions = @import("backend.zig").ListOptions;
 pub const ReadOptions = @import("backend.zig").ReadOptions;
+pub const Removal = @import("backend.zig").Removal;
 pub const WriteOptions = @import("backend.zig").WriteOptions;
 pub const freeList = @import("backend.zig").freeList;
 pub const verifyBackend = @import("backend.zig").verifyBackend;

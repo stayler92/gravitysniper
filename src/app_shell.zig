@@ -321,6 +321,12 @@ pub const AppHost = struct {
 
         for (ui_events) |ev| {
             if (ev == .quit_game) {
+                if (comptime app_build_options.enable_editor) {
+                    if (self.isEditorTop()) {
+                        try self.stack.topMut().?.editor.host.handleEvent(.quit_editor);
+                        continue;
+                    }
+                }
                 try self.cmds.quit();
             } else {
                 var handled = false;
@@ -632,9 +638,9 @@ test "editor scene forwards file events and reloads only published levels on exi
     try host.replaceCatalog(try store.loadCatalog());
     try testing.expectEqual(3, host.services.activePack().?.totalPar());
     try host.dispatchEvents(&.{.open_editor}, &.{});
-    try host.dispatchEvents(&.{}, &.{ .{ .open_level = 0 }, .{ .set_par = 6 }, .save_level });
+    try host.dispatchEvents(&.{}, &.{ .{ .file = .{ .action = .open, .generation = host.activeEditorView().?.generation, .path = "nested/a.level.json" } }, .{ .set_par = 6 }, .save_level });
     try testing.expectEqual(3, host.services.activePack().?.totalPar());
-    try host.dispatchEvents(&.{}, &.{ .create_level, .exit_editor });
+    try host.dispatchEvents(&.{}, &.{ .{ .file = .{ .action = .new_level, .generation = host.activeEditorView().?.generation, .value = "new" } }, .exit_editor });
     try testing.expectEqual(SceneId.title, host.topSceneId().?);
     try testing.expectEqual(1, host.services.activePack().?.holeCount());
     try testing.expectEqual(6, host.services.activePack().?.totalPar());

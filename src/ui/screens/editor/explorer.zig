@@ -32,7 +32,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
         }
     }
 
-    const levels = view.browser_levels;
+    const levels = view.entries;
     const window = ui.chrome.explorer_list.open(
         ui,
         clay.ElementId.initStatic("ed_ex_list"),
@@ -50,7 +50,7 @@ pub fn rowId(idx: usize) clay.ElementId {
     return clay.ElementId.initIndex("ed_ex_row", @intCast(idx));
 }
 
-fn buildRow(ui: *UiShell, view: EditorView, level: *const contract.BrowserLevelItem, idx: usize) void {
+fn buildRow(ui: *UiShell, view: EditorView, level: *const contract.ExplorerItem, idx: usize) void {
     const id = rowId(idx);
     const it = ui.interact(id, .{ .focusable = false });
     const open = if (view.active_file_path) |path| std.mem.eql(u8, path, level.path) else false;

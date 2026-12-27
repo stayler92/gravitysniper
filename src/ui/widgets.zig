@@ -901,3 +901,130 @@ test "stepEnum - clamps at both ends" {
     try std.testing.expectEqual(E.c, stepEnum(E, .c, 1));
     try std.testing.expectEqual(E.b, stepEnum(E, .c, -1));
 }
+
+/// One owned single-line draft per shell. A submit remains focused until the
+/// owner acknowledges it on the following frame, possibly with an error.
+pub const TextField = struct {
+    const Frame = @import("input.zig").TextFrame;
+    pub const Result = enum { none, changed, commit, cancel };
+    id: u32 = 0,
+    bytes: [512]u8 = undefined,
+    len: usize = 0,
+    caret: usize = 0,
+    submitted: bool = false,
+    message: []const u8 = "",
+
+    pub fn text(self: *const TextField) []const u8 {
+        return self.bytes[0..self.len];
+    }
+    pub fn focus(self: *TextField, id: u32, value: []const u8) void {
+        if (value.len > self.bytes.len or !std.unicode.utf8ValidateSlice(value)) return;
+        self.* = .{ .id = id, .caret = value.len, .len = value.len };
+        @memcpy(self.bytes[0..value.len], value);
+    }
+    pub fn acknowledge(self: *TextField, err: ?[]const u8) void {
+        if (!self.submitted) return;
+        self.submitted = false;
+        if (err) |msg| self.message = msg else self.* = .{};
+    }
+    fn previous(self: *const TextField) usize {
+        var i = self.caret -| 1;
+        while (i > 0 and self.bytes[i] & 0xc0 == 0x80) i -= 1;
+        return i;
+    }
+    fn next(self: *const TextField) usize {
+        var i = @min(self.caret + 1, self.len);
+        while (i < self.len and self.bytes[i] & 0xc0 == 0x80) i += 1;
+        return i;
+    }
+    pub fn edit(self: *TextField, frame: Frame, outside: bool) Result {
+        if (outside or frame.escape) {
+            self.* = .{};
+            return .cancel;
+        }
+        if (frame.home) self.caret = 0;
+        if (frame.end) self.caret = self.len;
+        if (frame.left) self.caret = self.previous();
+        if (frame.right) self.caret = self.next();
+        const start = if (frame.backspace) self.previous() else self.caret;
+        const end = if (frame.delete) self.next() else self.caret;
+        @memmove(self.bytes[start..][0 .. self.len - end], self.bytes[end..self.len]);
+        self.len -= end - start;
+        self.caret = start;
+        var n = @min(frame.len, self.bytes.len - self.len);
+        while (n > 0 and n < frame.len and frame.bytes[n] & 0xc0 == 0x80) n -= 1;
+        @memmove(self.bytes[self.caret + n ..][0 .. self.len - self.caret], self.bytes[self.caret..self.len]);
+        @memcpy(self.bytes[self.caret..][0..n], frame.bytes[0..n]);
+        self.len += n;
+        self.caret += n;
+        if (frame.enter) {
+            self.submitted = true;
+            return .commit;
+        }
+        if (n != 0 or start != end) {
+            self.message = "";
+            return .changed;
+        }
+        return .none;
+    }
+
+    pub fn draw(ui: *UiShell, id: clay.ElementId, value: []const u8) Result {
+        const field = &ui.field;
+        const over = clay.pointerOver(id);
+        if (field.id == 0 and ui.mouse_pressed and over and !ui.isPointerOccluded() and !ui.isAnyDragging()) field.focus(id.id, value);
+        const focused = field.id == id.id;
+        const result: Result = if (focused) field.edit(ui.text_input, ui.mouse_pressed and !over) else .none;
+        const active = field.id == id.id;
+        const err = active and field.message.len > 0;
+        clay.open(id, .{
+            .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(24) }, .padding = clay.Padding.axes(5, 2), .child_alignment = .{ .y = .center } },
+            .background_color = colors.surface,
+            .border = .{ .color = if (err) colors.accent_coral else if (active) colors.accent_cyan else colors.border_subtle, .width = clay.BorderWidth.outside(1) },
+            .clip = .{ .horizontal = true },
+        });
+        defer clay.close();
+        var style = theme.coloredText(theme.font.small, colors.text_primary);
+        style.wrap_mode = .none;
+        if (active) {
+            const width = @max(35, clay.getElementData(id).bounding_box.width - 16);
+            var start: usize = 0;
+            while (start < field.caret and @import("fonts.zig").clayMeasureText(field.bytes[start..field.caret], &style).width > width) {
+                start += 1;
+                while (start < field.caret and field.bytes[start] & 0xc0 == 0x80) start += 1;
+            }
+            clay.text(ui.fmt("{s}|{s}", .{ field.bytes[start..field.caret], field.bytes[field.caret..field.len] }), style);
+            if (err) {
+                clay.openAuto(.{ .floating = .{ .attach_to = .parent, .attach_points = .{ .element = .left_top, .parent = .left_bottom }, .z_index = 46, .clip_to = .none }, .background_color = colors.card_bg, .layout = .{ .padding = clay.Padding.all(4) } });
+                clay.text(field.message, theme.coloredText(theme.font.small, colors.accent_coral));
+                clay.close();
+            }
+        } else clay.text(ui.fmt("{s}", .{value}), style);
+        return result;
+    }
+};
+
+test "TextField scalar edits, repeats, overflow, validation and dismissal" {
+    const t = std.testing;
+    var f: TextField = .{};
+    f.focus(1, "aé界");
+    _ = f.edit(.{ .left = true }, false);
+    _ = f.edit(.{ .backspace = true }, false);
+    try t.expectEqualStrings("a界", f.text());
+    _ = f.edit(.{ .home = true }, false);
+    _ = f.edit(.{ .right = true }, false);
+    _ = f.edit(.{ .delete = true }, false);
+    try t.expectEqualStrings("a", f.text());
+    var frame: TextField.Frame = .{};
+    frame.insert("🚀");
+    for (0..150) |_| _ = f.edit(frame, false);
+    try t.expectEqual(509, f.len);
+    for (0..130) |_| _ = f.edit(.{ .left = true }, false);
+    try t.expectEqual(0, f.caret);
+    try t.expectEqual(.commit, f.edit(.{ .end = true, .enter = true }, false));
+    f.acknowledge("Invalid");
+    try t.expect(f.id == 1 and f.caret == 509 and f.message.len > 0);
+    try t.expectEqual(.cancel, f.edit(.{ .escape = true }, false));
+    f.focus(2, "draft");
+    try t.expectEqual(.cancel, f.edit(.{}, true));
+    try t.expectEqual(0, f.id);
+}

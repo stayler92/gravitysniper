@@ -108,8 +108,8 @@ pub const EditorScene = if (!app_build_options.enable_editor) struct {
     }
 
     pub fn handleUiEvent(
-        _: *EditorScene,
-        ctx: *AppContext,
+        self: *EditorScene,
+        _: *AppContext,
         cmds: anytype,
         ev: ui_contract.UiEvent,
     ) !bool {
@@ -119,8 +119,7 @@ pub const EditorScene = if (!app_build_options.enable_editor) struct {
                 return true;
             },
             .return_to_title => {
-                ctx.services.capturing_action = null;
-                try cmds.reset(.title);
+                try self.host.handleEvent(.exit_editor);
                 return true;
             },
             else => return false,
@@ -137,6 +136,7 @@ pub const EditorScene = if (!app_build_options.enable_editor) struct {
             try self.host.handleEvents(events);
         }
         if (try self.host.consumeExit()) |reload_catalog| {
+            if (self.host.quit_requested) return cmds.quit();
             if (reload_catalog) {
                 try ctx.services.reloadCatalogFromStore();
             }
@@ -153,7 +153,7 @@ pub const EditorScene = if (!app_build_options.enable_editor) struct {
     }
 
     pub fn focusSubKey(self: *const EditorScene) u32 {
-        return if (self.host.submode == .edit and self.host.overlay == .menu) 1 else 0;
+        return if (self.host.submode == .edit and self.host.overlay != .none) @backingInt(self.host.overlay) else 0;
     }
 
     pub fn hintMode(_: *const EditorScene) ui_contract.HintMode {
@@ -162,7 +162,7 @@ pub const EditorScene = if (!app_build_options.enable_editor) struct {
 
     pub fn navInputMode(self: *const EditorScene, services: *const AppServices) services_mod.NavInputMode {
         if (services.capturing_action != null) return .none;
-        if (self.host.submode == .edit and self.host.overlay == .menu) return .menu;
+        if (self.host.submode == .edit and self.host.overlay != .none) return .menu;
         return .none;
     }
 

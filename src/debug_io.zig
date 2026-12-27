@@ -515,7 +515,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 .{ .name = "set_gravity", .params = "{ preset? | gravity_g?, softening_radius?, min_accel?, max_accel?, mass_scale? }", .fields = debug_json.set_gravity_fields, .description = "Update runtime GravityParams for physics testing" },
                 .{ .name = "set_display", .params = "{ width?, height?, window_mode?, render_scale?, ui_scale?, dpi_scale?, render? }", .fields = &debug_json.set_display_fields, .description = "Update display surface size, window mode, internal .scene render scale, and UI scale" },
                 .{ .name = "ui_event", .params = "{ event, pack?, pack_delta?, hole?, tab?, settings_tab?, action?, gravity?, window_mode?, width?, height?, render_scale?, ui_scale?, audio_channel?, volume?, render? }", .fields = &debug_json.ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
-                .{ .name = "ui_input", .params = "{ width?, height?, mouse_x?, mouse_y?, mouse_pressed?, mouse_down?, mouse_released?, wheel_y?, nav?, editor_keys?, render? }", .fields = &debug_json.ui_input_fields, .description = "Inject synthetic pointer/navigation input into UiShell, stepping the Level Editor one frame when it is active" },
+                .{ .name = "ui_input", .params = "{ width?, height?, mouse_x?, mouse_y?, mouse_pressed?, mouse_down?, mouse_released?, wheel_y?, nav?, editor_keys?, text?, editing?, right_pressed?, render? }", .fields = &debug_json.ui_input_fields, .description = "Inject synthetic pointer/navigation input into UiShell, stepping the Level Editor one frame when it is active" },
                 .{ .name = "step", .params = "{ ticks?, input?, render? }", .fields = &debug_json.step_fields, .description = "Advance fixed simulation ticks with optional SimInput" },
                 .{ .name = "step_until", .params = "{ outcome?, phase?, projectile_inactive?, max_ticks?, input?, render? }", .fields = &debug_json.step_until_fields, .description = "Step fixed ticks until stop condition or bounded max_ticks" },
                 .{ .name = "snapshot_save", .params = "{ name }", .fields = &debug_json.snapshot_save_fields, .description = "Capture a named in-session Game.Snapshot (zecs World.Snapshot)" },
@@ -805,7 +805,17 @@ pub fn DebugSession(comptime Backend: type) type {
                 .mouse_released = (debug_json.optBool(arena, root, "mouse_released", &ferr) catch return .{ .err = ferr }) orelse false,
                 .wheel_y = (debug_json.optF32(arena, root, "wheel_y", &ferr) catch return .{ .err = ferr }) orelse 0.0,
             };
-            const editor_keys = debug_json.parseEditorKeys(arena, root.get("editor_keys"), &ferr) catch return .{ .err = ferr };
+            if (debug_json.optString(arena, root, "text", &ferr) catch return .{ .err = ferr }) |str| inp.text.insert(str);
+            if (root.get("editing")) |value| {
+                if (value != .object) return .{ .err = "editing must be an object" };
+                const fields = &.{ "left", "right", "home", "end", "backspace", "delete", "enter", "escape" };
+                if (debug_json.validateAllowedKeys(arena, value.object, "editing", fields)) |msg| return .{ .err = msg };
+                inline for (fields) |name| @field(inp.text, name) = (debug_json.optBool(arena, value.object, name, &ferr) catch return .{ .err = ferr }) orelse false;
+            }
+            var editor_keys = debug_json.parseEditorKeys(arena, root.get("editor_keys"), &ferr) catch return .{ .err = ferr };
+            editor_keys.right_pressed = (debug_json.optBool(arena, root, "right_pressed", &ferr) catch return .{ .err = ferr }) orelse false;
+            inp.text.escape = inp.text.escape or editor_keys.key_escape;
+            inp.text.delete = inp.text.delete or editor_keys.key_delete;
             if (root.get("nav")) |nval| {
                 if (nval != .null) {
                     const nobj = switch (nval) {

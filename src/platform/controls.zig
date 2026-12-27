@@ -161,14 +161,14 @@ pub const KeyBindings = struct {
 
     /// Polls the relevant keyboard input for the current desktop game frame into a
     /// platform-agnostic `GameInputSnapshot` consumed by `app_shell.handleGameInput`.
-    pub fn pollGameInput(self: *const KeyBindings, capturing: bool, typing_name: bool) GameInputSnapshot {
+    pub fn pollGameInput(self: *const KeyBindings, capturing: bool, text: TextInput) GameInputSnapshot {
         if (capturing) {
             return .{ .capture = pollCaptureKey() };
         }
         return .{
             .pause_pressed = self.isPressed(.pause) or rl.IsKeyPressed(rl.KEY_ESCAPE),
             .sim_input = self.pollSimInput(),
-            .text_input = if (typing_name) pollTextInput() else .{},
+            .text_input = text,
         };
     }
 };
@@ -185,8 +185,9 @@ pub fn pollGlobalShortcuts() GlobalShortcuts {
 }
 
 /// Combine the frame pointer with the primary mouse button state.
-pub fn pollUiInput(nav: NavInput, mouse: clay.Vector2) ui_input.UiInput {
+pub fn pollUiInput(nav: NavInput, mouse: clay.Vector2, text: ui_input.TextFrame) ui_input.UiInput {
     return .{
+        .text = text,
         .mouse_pos = mouse,
         .mouse_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT),
         .mouse_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT),
@@ -196,21 +197,47 @@ pub fn pollUiInput(nav: NavInput, mouse: clay.Vector2) ui_input.UiInput {
     };
 }
 
-/// Polls ASCII character entry, backspace, and Enter submission for player name entry.
-pub fn pollTextInput() TextInput {
-    var out: TextInput = .{
-        .backspace = rl.IsKeyPressed(rl.KEY_BACKSPACE),
-        .submit = rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER),
-    };
+pub const Characters = struct {
+    player: TextInput = .{},
+    ui: ui_input.TextFrame = .{},
+
+    fn push(self: *Characters, player: bool, ch: c_int) void {
+        if (player) {
+            if (ch < 128 and self.player.chars_len < self.player.chars_buf.len) {
+                self.player.chars_buf[self.player.chars_len] = @intCast(ch);
+                self.player.chars_len += 1;
+            }
+        } else if (ch <= 0x10ffff) self.ui.append(@intCast(ch));
+    }
+};
+
+/// Drain Raylib once, even on frames without a focused consumer.
+pub fn pollCharacters(player: bool) Characters {
+    var out: Characters = .{};
+    if (player) {
+        out.player.backspace = rl.IsKeyPressed(rl.KEY_BACKSPACE);
+        out.player.submit = isEnterPressed();
+    } else {
+        out.ui = .{ .left = navKey(rl.KEY_LEFT), .right = navKey(rl.KEY_RIGHT), .home = navKey(rl.KEY_HOME), .end = navKey(rl.KEY_END), .backspace = navKey(rl.KEY_BACKSPACE), .delete = navKey(rl.KEY_DELETE), .enter = isEnterPressed(), .escape = rl.IsKeyPressed(rl.KEY_ESCAPE) };
+    }
     while (true) {
         const ch = rl.GetCharPressed();
         if (ch <= 0) break;
-        if (ch < 128 and out.chars_len < out.chars_buf.len) {
-            out.chars_buf[out.chars_len] = @intCast(ch);
-            out.chars_len += 1;
-        }
+        out.push(player, ch);
     }
     return out;
+}
+
+test "character queue routes ASCII player names separately and never splits scalars" {
+    var frame: Characters = .{};
+    frame.push(true, 'A');
+    frame.push(true, 'é');
+    try std.testing.expectEqualStrings("A", frame.player.chars());
+    try std.testing.expectEqual(0, frame.ui.len);
+    for (0..127) |_| frame.push(false, 'x');
+    frame.push(false, 'é');
+    try std.testing.expectEqual(127, frame.ui.len);
+    try std.testing.expectEqualStrings("A", frame.player.chars());
 }
 
 /// Polls whether Enter / KP-Enter was pressed (used to submit text input).
@@ -274,6 +301,7 @@ fn mapEditorKeys(keyboard: anytype) EditorInput {
         .alt_down = alt,
         .space_down = keyboard.down(rl.KEY_SPACE),
 
+        .key_rename = bare and keyboard.pressed(rl.KEY_F2),
         .key_escape = keyboard.pressed(rl.KEY_ESCAPE),
         .key_delete = bare and (keyboard.pressed(rl.KEY_DELETE) or keyboard.pressed(rl.KEY_BACKSPACE)),
         .key_undo = ctrl_only and z_pressed,

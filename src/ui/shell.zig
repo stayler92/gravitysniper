@@ -99,6 +99,10 @@ pub const UiShell = struct {
     mouse_released: bool = false,
     wheel_y: f32 = 0,
 
+    text_input: @import("input.zig").TextFrame = .{},
+    field: @import("widgets.zig").TextField = .{},
+    keyboard_claimed: bool = false,
+
     // Single exclusive pointer drag owner across sliders and floating windows (0 = none).
     active_drag_id: u32 = 0,
     drag_alive_this_frame: bool = false,
@@ -136,7 +140,6 @@ pub const UiShell = struct {
     playfield_found: bool = false,
     perf_window: FloatingWindowState = .{},
     gravity_window: FloatingWindowState = .{},
-    browser: editor_screen.BrowserState = .{},
     /// Editor workspace layout for the current editor session.
     chrome: editor_screen.ChromeState = .{},
 
@@ -205,6 +208,10 @@ pub const UiShell = struct {
             self.editor_events[self.editor_event_count] = ev;
             self.editor_event_count += 1;
         }
+    }
+
+    pub fn capturesKeyboard(self: *const UiShell) bool {
+        return self.field.id != 0 or self.keyboard_claimed;
     }
 
     pub fn isDraggingElement(self: *const UiShell, id: clay.ElementId) bool {
@@ -410,7 +417,8 @@ pub const UiShell = struct {
         self.editor_event_count = 0;
         self.mouse_released = input.mouse_released and !had_active_drag;
         self.wheel_y = input.wheel_y;
-        self.nav = input.nav;
+        self.text_input = input.text;
+        self.nav = if (self.field.id != 0) .{} else input.nav;
         self.prev_hovered_id = self.last_hovered_id;
         self.frame_hovered_id = 0;
 

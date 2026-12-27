@@ -19,7 +19,7 @@ const editor_contract = @import("../ui/editor_contract.zig");
 const zstorage = @import("zstorage");
 const content_storage = @import("../platform/content_storage.zig");
 const reference_clear_storage = @import("../platform/reference_clear_storage.zig");
-const content_authoring = @import("content_authoring.zig");
+const FileActions = @import("file_actions.zig");
 const inspector_events = @import("inspector_events.zig");
 const library_mod = @import("library.zig");
 const solver_worker = @import("solver_worker.zig");
@@ -36,7 +36,7 @@ pub const SubMode = editor_contract.SubMode;
 pub const EditorOverlay = editor_contract.EditorOverlay;
 pub const PinnedShot = editor_contract.PinnedShot;
 pub const SolverSummary = editor_contract.SolverSummary;
-pub const BrowserLevelItem = editor_contract.BrowserLevelItem;
+pub const ExplorerItem = editor_contract.ExplorerItem;
 pub const EditorView = editor_contract.EditorView;
 pub const EditorEvent = editor_contract.EditorEvent;
 pub const EditorLibrary = library_mod.EditorLibrary;
@@ -186,6 +186,8 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     library: EditorLibrary = .{},
     catalog_dirty: bool = false,
     exit_requested: bool = false,
+    quit_requested: bool = false,
+    files: FileActions = .{},
 
     // Tier 1: Playtest committed-shot recording for verified reference clears
     playtest_recorder: PlaytestRecorder = .{},
@@ -240,6 +242,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     pub fn deinit(self: *EditorHost) void {
         self.solver.deinit();
         if (self.active_file_path) |p| self.allocator.free(p);
+        self.files.deinit(self.allocator);
         self.library.deinit();
         self.gizmos.deinit(self.allocator);
         self.preview_game.deinit();
@@ -255,48 +258,6 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     fn warnIfSharedId(self: *EditorHost) void {
         const path = self.active_file_path orelse return;
         if (self.library.duplicateWarning(path)) |warning| self.setStatus(false, "{s}", .{warning});
-    }
-
-    pub fn saveCurrentLevel(self: *EditorHost) !void {
-        if (self.active_file_path) |path| {
-            self.store.saveLevelJson(path, &self.editor.level, .{}) catch |err| {
-                self.setStatus(true, "Save failed ({s}): {s}", .{ path, @errorName(err) });
-                return;
-            };
-        } else {
-            self.active_file_path = content_authoring.saveNewLevel(self.store, &self.editor.level) catch |err| {
-                self.setStatus(true, "Create level failed: {s}", .{@errorName(err)});
-                return;
-            };
-        }
-        self.editor.markSaved();
-        self.catalog_dirty = true;
-        self.setStatus(false, "Saved {s}", .{self.active_file_path.?});
-        try self.refreshLibrary();
-    }
-
-    pub fn openLevel(self: *EditorHost, idx: usize) !void {
-        if (idx >= self.library.levels.len) return;
-        const path = self.library.levels[idx].path;
-        var level = self.store.loadLevelJson(path) catch |err| {
-            self.setStatus(true, "Load failed ({s}): {s}", .{ path, @errorName(err) });
-            return;
-        };
-        defer level.deinit(self.allocator);
-        try self.applyLoadedLevel(&level, path);
-    }
-
-    pub fn createLevel(self: *EditorHost) !void {
-        var starter = try adapter.createStarterLevel(self.allocator);
-        defer starter.deinit(self.allocator);
-        const path = content_authoring.saveNewLevel(self.store, &starter) catch |err| {
-            self.setStatus(true, "Create level failed: {s}", .{@errorName(err)});
-            return;
-        };
-        defer self.allocator.free(path);
-        self.catalog_dirty = true;
-        try self.applyLoadedLevel(&starter, path);
-        try self.refreshLibrary();
     }
 
     pub fn statusText(self: *const EditorHost) []const u8 {
@@ -354,7 +315,13 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .playtest_clear_saved = self.playtest_recorder.saved_for_attempt,
             .active_file_path = self.active_file_path,
             .overlay = self.overlay,
-            .browser_levels = self.library.levels,
+            .generation = self.library.generation,
+            .entries = self.library.entries,
+            .has_file_clipboard = self.files.clipboard != null,
+            .naming_save = self.files.naming_save,
+            .field_error = self.files.field_error,
+            .deletion = if (self.files.deletion) |d| d.view else null,
+            .tree_change = self.files.change,
             .pinned_shot = self.pinned_shot,
             .pinned_outcome = self.pinned_sim.outcome,
             .pinned_bounces = self.pinned_sim.bounces_total,
@@ -371,41 +338,33 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     /// Dispatches typed `EditorEvent` intents emitted by the Clay UI layer and syncs preview state.
     pub fn handleEvents(self: *EditorHost, events: []const EditorEvent) !void {
         if (events.len == 0) return;
-        // Open indices refer to the list displayed when the batch was emitted.
+        // Resolve path intents against their displayed generation before explicit refresh.
         var refresh = false;
         for (events) |ev| {
             if (ev == .refresh_library) {
                 refresh = true;
             } else try self.handleEvent(ev);
         }
-        if (refresh) try self.refreshLibrary();
+        if (refresh) try self.handleEvent(.refresh_library);
         try self.syncPreview();
     }
 
     pub fn handleEvent(self: *EditorHost, ev: EditorEvent) !void {
+        if (self.exit_requested) return;
+        if (self.files.naming_save and ev != .respond and !(ev == .file and ev.file.action == .save_as)) return;
+        if ((self.overlay == .unsaved or self.overlay == .deletion) and ev != .respond) return;
         switch (ev) {
-            .exit_editor => self.requestExit(),
-            .load_starter => try self.loadStarter(),
+            .file, .metadata, .save_level, .respond, .exit_editor, .quit_editor, .refresh_library => {
+                self.files.field_error = null;
+                self.documentEvent(ev) catch |err| {
+                    if (ev == .file or ev == .metadata) self.files.field_error = @errorName(err);
+                    self.setStatus(true, "{s} failed: {s}", .{ if (ev == .file) @tagName(ev.file.action) else @tagName(ev), @errorName(err) });
+                };
+            },
             .open_menu => try self.openMenu(),
-            .close_menu => {
-                if (self.overlay == .menu) self.overlay = .none;
+            .close_menu => if (self.overlay == .menu) {
+                self.overlay = .none;
             },
-            .toggle_browser => {
-                if (self.overlay == .browser) {
-                    self.overlay = .none;
-                } else {
-                    try self.commitInspectorDragIfOpen();
-                    self.overlay = .browser;
-                    try self.refreshLibrary();
-                }
-            },
-            .close_browser => {
-                if (self.overlay == .browser) self.overlay = .none;
-            },
-            .refresh_library => try self.refreshLibrary(),
-            .open_level => |idx| try self.openLevel(idx),
-            .save_level => try self.saveCurrentLevel(),
-            .create_level => try self.createLevel(),
 
             .enter_playtest => try self.enterPlaytest(),
             .exit_playtest => try self.exitPlaytest(),
@@ -447,6 +406,19 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         }
     }
 
+    fn documentEvent(self: *EditorHost, ev: EditorEvent) !void {
+        switch (ev) {
+            .file => |cmd| try self.files.file(self, cmd),
+            .metadata => |edit| try FileActions.metadata(self, edit),
+            .save_level => try self.files.save(self, null),
+            .respond => |choice| try self.files.respond(self, choice),
+            .exit_editor => try self.files.request(self, .exit),
+            .quit_editor => try self.files.request(self, .quit),
+            .refresh_library => try self.refreshLibrary(),
+            else => unreachable,
+        }
+    }
+
     // ------------------------------------------------------------------------
     // Level Management (New / Load HoleSpec / Disk File Lifecycle)
     // ------------------------------------------------------------------------
@@ -473,7 +445,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         return false;
     }
 
-    fn commitInspectorDragIfOpen(self: *EditorHost) !void {
+    pub fn commitInspectorDragIfOpen(self: *EditorHost) !void {
         if (self.editor.history.hasActiveTransaction() and self.editor.drag == .none) {
             _ = try self.editor.commitEditTransaction();
         }
@@ -483,12 +455,6 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         if (self.submode != .edit) return;
         try self.commitInspectorDragIfOpen();
         self.overlay = .menu;
-    }
-
-    pub fn requestExit(self: *EditorHost) void {
-        self.solver.cancel();
-        self.overlay = .none;
-        self.exit_requested = true;
     }
 
     pub fn applyLoadedLevel(
@@ -508,6 +474,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         if (self.active_file_path) |old| self.allocator.free(old);
         self.active_file_path = path;
         self.solver_status = .unchecked;
+        self.pinned_shot = .{};
         self.pinned_shot_dirty = true;
         self.setStatus(false, "Loaded {s}", .{self.active_file_path orelse loaded.name});
         self.warnIfSharedId();
@@ -846,19 +813,17 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     ) !void {
         const was_capturing = self.editor.isCapturing();
         self.canvas_captured = was_capturing;
-        if (self.overlay != .none) {
+        if (self.overlay != .none or self.files.naming_save) {
             if (input.key_escape) {
-                self.overlay = .none;
+                self.files.cancel(self);
             }
             self.pollSolver();
             return;
         }
         // Saving or playtesting mid-gesture would capture an uncommitted document.
         if (input.key_save and !was_capturing) {
-            try self.saveCurrentLevel();
-        }
-        if (input.key_new_level and !was_capturing) {
-            try self.loadStarter();
+            try self.handleEvent(.save_level);
+            return;
         }
         if (input.key_toggle_playtest and !was_capturing) {
             try self.togglePlaytest();
@@ -1144,21 +1109,20 @@ test "EditorHost direct storage lifecycle: open, save, refresh and create leave 
 
     var host = try EditorHost.init(store);
     defer host.deinit();
-    try testing.expectEqual(2, host.library.levels.len);
-    try testing.expect(!host.library.levels[1].valid);
-    try host.handleEvents(&.{.{ .open_level = 1 }});
+    try testing.expectEqual(3, host.library.entries.len);
+    try testing.expect(!host.library.entries[2].valid);
+    try host.handleEvents(&.{.{ .file = .{ .action = .open, .generation = host.library.generation, .path = "broken.level.json" } }});
     try testing.expect(host.status_is_error);
     try testing.expect(std.mem.indexOf(u8, host.statusText(), "InvalidJson") != null);
 
-    // Ctrl+S via updateEdit saves unsaved level directly in a single write with matching id,
-    //    and a concurrent toggle_browser event in the same frame cannot clobber the save!
+    // Ctrl+S starts first-save naming without publishing until confirmation.
     try host.handleEvents(&.{.{ .set_par = 5 }});
     try testing.expect(host.editor.isDirty());
     try testing.expect(host.active_file_path == null);
 
     try host.updateEdit(.{ .key_save = true }, .{ .x = 0, .y = 0, .w = 800, .h = 600 }, false, types.FIXED_DT);
-    try host.handleEvents(&.{.toggle_browser});
-    try testing.expectEqual(EditorOverlay.browser, host.overlay);
+    try testing.expect(host.files.naming_save);
+    try host.handleEvents(&.{.{ .file = .{ .action = .save_as, .generation = host.library.generation, .value = "custom_01" } }});
     try testing.expect(!host.editor.isDirty());
     try testing.expect(host.catalog_dirty);
     try testing.expect(host.active_file_path != null);
@@ -1172,17 +1136,17 @@ test "EditorHost direct storage lifecycle: open, save, refresh and create leave 
 
     // Refresh changes the sort order, but the open event targets the displayed row.
     try store.saveLevelJson("0.level.json", &saved_level, .{});
-    try host.handleEvents(&.{ .refresh_library, .{ .open_level = 0 } });
+    try host.handleEvents(&.{ .refresh_library, .{ .file = .{ .action = .open, .generation = host.library.generation, .path = nested } } });
     try testing.expectEqualStrings(nested, host.active_file_path.?);
     try host.handleEvents(&.{ .{ .set_par = 6 }, .save_level, .refresh_library });
     try testing.expect(!host.editor.isDirty());
-    try testing.expectEqual(6, host.library.levels[1].par);
+    try testing.expectEqual(6, host.library.entries[1].par);
     try testing.expectEqualStrings(nested, host.active_file_path.?);
-    try host.handleEvents(&.{.create_level});
+    try host.handleEvents(&.{.{ .file = .{ .action = .new_level, .generation = host.library.generation, .value = "custom_02" } }});
     try testing.expectEqualStrings("custom_02", host.editor.level.id);
-    try host.handleEvents(&.{ .refresh_library, .{ .open_level = 1 } });
+    try host.handleEvents(&.{ .refresh_library, .{ .file = .{ .action = .open, .generation = host.library.generation, .path = nested } } });
     try testing.expectEqual(6, host.editor.level.getIntMeta("par", 0));
-    try host.handleEvents(&.{.{ .open_level = 3 }});
+    try host.handleEvents(&.{.{ .file = .{ .action = .open, .generation = host.library.generation, .path = "custom_01.level.json" } }});
     for ([_][]const u8{ "0.level.json", "custom_01.level.json", "shared solution" }) |part| {
         try testing.expect(std.mem.indexOf(u8, host.statusText(), part) != null);
     }
@@ -1396,10 +1360,7 @@ test "EditorHost Escape unwinds drag -> place tool -> selection -> menu, and tog
     try testing.expectEqual(SubMode.edit, host.submode);
     try testing.expectEqual(EditorOverlay.menu, host.overlay);
 
-    // 6. Opening Files from menu switches to `.browser`; Escape closes browser back to `.none`
-    try host.handleEvents(&.{.toggle_browser});
-    try testing.expectEqual(EditorOverlay.browser, host.overlay);
-    try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
+    try host.handleEvents(&.{.close_menu});
     try testing.expectEqual(EditorOverlay.none, host.overlay);
 
     // 7. Re-open menu via Escape, then dismiss via Escape (Resume)
@@ -1516,7 +1477,7 @@ test "EditorHost PlaytestRecorder: unpublished single/multi-shot saves preserve 
     host.pinned_shot.enabled = false;
 
     // 1. Open Hole 1, clear in 1 shot, save via EditorEvent.save_reference_clear.
-    try host.handleEvents(&.{.{ .open_level = 0 }});
+    try host.handleEvents(&.{.{ .file = .{ .action = .open, .generation = host.library.generation, .path = h1_path } }});
     try host.enterPlaytest();
     try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
@@ -1536,7 +1497,7 @@ test "EditorHost PlaytestRecorder: unpublished single/multi-shot saves preserve 
     try host.exitPlaytest();
 
     // 2. Open Hole 2, clear in 2 shots (straight + angled down), save and verify both entries + sibling preserved.
-    try host.handleEvents(&.{.{ .open_level = 1 }});
+    try host.handleEvents(&.{.{ .file = .{ .action = .open, .generation = host.library.generation, .path = h2_path } }});
     try host.enterPlaytest();
     try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
@@ -1626,7 +1587,7 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
     defer host.deinit();
     host.pinned_shot.enabled = false;
 
-    try host.handleEvents(&.{.{ .open_level = 1 }});
+    try host.handleEvents(&.{.{ .file = .{ .action = .open, .generation = host.library.generation, .path = static_path } }});
     try host.enterPlaytest();
     try expectClearBlocked(&host);
     try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
@@ -1655,7 +1616,7 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
     try expectClearBlocked(&host);
     try host.exitPlaytest();
 
-    try host.handleEvents(&.{.{ .open_level = 1 }});
+    try host.handleEvents(&.{.{ .file = .{ .action = .open, .generation = host.library.generation, .path = static_path } }});
     try host.handleEvents(&.{.{ .set_par = 3 }}); // dirty!
     try testing.expect(host.editor.isDirty());
     try host.enterPlaytest();
@@ -1697,7 +1658,7 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
 
     // Moving hole cleared immediately from a wide pinned pose -> pre-save verification catches
     //    MissedReleaseWindow from default pose (0.0, DEFAULT_POWER) without writing disk!
-    try host.handleEvents(&.{.{ .open_level = 0 }});
+    try host.handleEvents(&.{.{ .file = .{ .action = .open, .generation = host.library.generation, .path = moving_path } }});
     host.setPinnedShot(.{ .enabled = true, .angle = pin_angle, .power = types.DEFAULT_POWER, .start_t = 0.0 });
     try host.enterPlaytest();
     // Fire immediately on tick 0 from pinned angle -0.80 rad -> releases at tick 19!

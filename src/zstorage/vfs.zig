@@ -42,6 +42,13 @@ pub fn mountBackend(self: *const Vfs, name: []const u8) !z.Backend {
     return z.backend(self.mounts.get(name) orelse return error.UnknownMount);
 }
 
+pub fn rename(self: *const Vfs, io: Io, src: []const u8, key: []const u8, dest: []const u8, target: []const u8) !void {
+    const from = try self.mountBackend(src);
+    const to = try self.mountBackend(dest);
+    if (!from.capabilities().writable or !to.capabilities().writable) return error.ReadOnly;
+    if (!std.mem.eql(u8, src, dest)) return error.CrossMount;
+    try from.rename(io, key, target);
+}
 const Layer = struct { b: z.Backend, access: Access };
 const Stack = struct {
     layers: std.ArrayList(Layer) = .empty,
@@ -69,6 +76,17 @@ const Stack = struct {
     }
     pub fn openWrite(self: *Stack, io: Io, a: Allocator, k: []const u8, o: z.WriteOptions) anyerror!z.WriteStream {
         return (try self.writable()).openWrite(io, a, k, o);
+    }
+    pub fn createDir(self: *Stack, io: Io, k: []const u8) anyerror!void {
+        if (try self.stat(io, k) != null) return error.PathAlreadyExists;
+        try (try self.writable()).createDir(io, k);
+    }
+    pub fn rename(self: *Stack, io: Io, k: []const u8, dest: []const u8) anyerror!void {
+        if (try self.stat(io, dest) != null) return error.PathAlreadyExists;
+        try (try self.writable()).rename(io, k, dest);
+    }
+    pub fn deleteDir(self: *Stack, io: Io, k: []const u8, mode: z.Removal) anyerror!void {
+        try (try self.writable()).deleteDir(io, k, mode);
     }
     pub fn delete(self: *Stack, io: Io, k: []const u8) anyerror!void {
         try (try self.writable()).delete(io, k);

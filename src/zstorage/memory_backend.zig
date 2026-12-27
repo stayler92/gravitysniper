@@ -9,7 +9,8 @@ pub const capabilities: z.BackendCapabilities = .{ .writable = true, .seekable =
 
 a: Allocator,
 mutex: Io.Mutex = .init,
-files: std.StringHashMapUnmanaged(*Version) = .empty,
+// A null version represents a directory, including empty parents.
+entries: std.StringHashMapUnmanaged(?*Version) = .empty,
 
 // The map and each open reader retain one reference. An overwrite can publish
 // immediately without copying the entire file into each input stream.
@@ -32,20 +33,77 @@ pub fn init(a: Allocator) MemoryBackend {
 }
 
 pub fn deinit(self: *MemoryBackend) void {
-    var it = self.files.iterator();
+    var it = self.entries.iterator();
     while (it.next()) |item| {
         self.a.free(item.key_ptr.*);
-        Version.release(item.value_ptr.*);
+        if (item.value_ptr.*) |v| Version.release(v);
     }
-    self.files.deinit(self.a);
+    self.entries.deinit(self.a);
 }
 
 fn lookup(self: *MemoryBackend, key: []const u8) ?z.EntryMeta {
-    if (self.files.get(key)) |v| return .{ .kind = .file, .size = v.bytes.len };
     if (key.len == 0) return .{ .kind = .dir };
-    var it = self.files.keyIterator();
-    while (it.next()) |k| if (core.childOf(key, k.*)) return .{ .kind = .dir };
-    return null;
+    const v = (self.entries.get(key) orelse return null) orelse return .{ .kind = .dir };
+    return .{ .kind = .file, .size = v.bytes.len };
+}
+
+fn checkParent(self: *MemoryBackend, key: []const u8) !void {
+    const parent = self.lookup(z.path.dirname(key) orelse "") orelse return error.FileNotFound;
+    if (parent.kind != .dir) return error.NotDir;
+}
+fn addDir(self: *MemoryBackend, key: []const u8) !void {
+    const owned = try self.a.dupe(u8, key);
+    errdefer self.a.free(owned);
+    try self.entries.putNoClobber(self.a, owned, null);
+}
+pub fn createDir(self: *MemoryBackend, io: Io, key: []const u8) anyerror!void {
+    try core.checkKey(key);
+    try self.mutex.lock(io);
+    defer self.mutex.unlock(io);
+    try self.checkParent(key);
+    if (self.entries.contains(key)) return error.PathAlreadyExists;
+    try self.addDir(key);
+}
+
+pub fn rename(self: *MemoryBackend, io: Io, key: []const u8, dest: []const u8) anyerror!void {
+    try core.checkMove(key, dest);
+    try self.mutex.lock(io);
+    defer self.mutex.unlock(io);
+    if (!self.entries.contains(key)) return error.FileNotFound;
+    if (self.entries.contains(dest)) return error.PathAlreadyExists;
+    try self.checkParent(dest);
+    // Stage owned paths and retain versions until the whole replacement is ready.
+    var next = init(self.a);
+    defer next.deinit();
+    try next.entries.ensureTotalCapacity(self.a, self.entries.count());
+    var it = self.entries.iterator();
+    while (it.next()) |e| {
+        const old = e.key_ptr.*;
+        const path = if (std.mem.eql(u8, key, old) or core.childOf(key, old))
+            try std.mem.concat(self.a, u8, &.{ dest, old[key.len..] })
+        else
+            try self.a.dupe(u8, old);
+        if (e.value_ptr.*) |v| _ = v.refs.fetchAdd(1, .monotonic);
+        next.entries.putAssumeCapacity(path, e.value_ptr.*);
+    }
+    std.mem.swap(@TypeOf(self.entries), &self.entries, &next.entries);
+}
+
+pub fn deleteDir(self: *MemoryBackend, io: Io, key: []const u8, mode: z.Removal) anyerror!void {
+    try core.checkKey(key);
+    try self.mutex.lock(io);
+    defer self.mutex.unlock(io);
+    if ((self.lookup(key) orelse return error.FileNotFound).kind != .dir) return error.NotDir;
+    var it = self.entries.iterator();
+    while (it.next()) |e| {
+        const path = e.key_ptr.*;
+        if (!core.childOf(key, path)) continue;
+        if (mode == .empty_only) return error.DirNotEmpty;
+        if (e.value_ptr.*) |v| Version.release(v);
+        self.entries.removeByPtr(e.key_ptr);
+        self.a.free(path);
+    }
+    self.a.free(self.entries.fetchRemove(key).?.key);
 }
 
 pub fn stat(self: *MemoryBackend, io: Io, key: []const u8) anyerror!?z.EntryMeta {
@@ -60,8 +118,13 @@ pub fn list(self: *MemoryBackend, io: Io, a: Allocator, prefix: []const u8, opts
     {
         try self.mutex.lock(io);
         defer self.mutex.unlock(io);
-        var it = self.files.iterator();
-        while (it.next()) |e| try out.addFile(prefix, opts, e.key_ptr.*, e.value_ptr.*.bytes.len);
+        var it = self.entries.iterator();
+        while (it.next()) |e| {
+            const key = e.key_ptr.*;
+            if (!core.childOf(prefix, key)) continue;
+            const start = if (prefix.len == 0) 0 else prefix.len + 1;
+            if (std.mem.countScalar(u8, key[start..], '/') < opts.depth()) try out.add(key, self.lookup(key).?);
+        }
     }
     return out.finish();
 }
@@ -69,7 +132,7 @@ pub fn list(self: *MemoryBackend, io: Io, a: Allocator, prefix: []const u8, opts
 pub fn openRead(self: *MemoryBackend, io: Io, _: Allocator, key: []const u8) anyerror!z.ReadStream {
     try self.mutex.lock(io);
     defer self.mutex.unlock(io);
-    const v = self.files.get(key) orelse return if (self.lookup(key) != null) error.IsDir else error.FileNotFound;
+    const v = (self.entries.get(key) orelse return error.FileNotFound) orelse return error.IsDir;
     _ = v.refs.fetchAdd(1, .monotonic);
     return .fromSlice(v.bytes, .{ .ptr = v, .release = Version.release });
 }
@@ -77,9 +140,10 @@ pub fn openRead(self: *MemoryBackend, io: Io, _: Allocator, key: []const u8) any
 pub fn delete(self: *MemoryBackend, io: Io, key: []const u8) anyerror!void {
     try self.mutex.lock(io);
     defer self.mutex.unlock(io);
-    const old = self.files.fetchRemove(key) orelse return error.FileNotFound;
+    if ((self.lookup(key) orelse return error.FileNotFound).kind == .dir) return error.IsDir;
+    const old = self.entries.fetchRemove(key) orelse return error.FileNotFound;
     self.a.free(old.key);
-    Version.release(old.value);
+    Version.release(old.value.?);
 }
 
 pub fn openWrite(self: *MemoryBackend, _: Io, a: Allocator, key: []const u8, opts: z.WriteOptions) anyerror!z.WriteStream {
@@ -107,7 +171,15 @@ const Staged = struct {
         try db.mutex.lock(io);
         defer db.mutex.unlock(io);
         var parent = z.path.dirname(s.key);
-        while (parent) |dir| : (parent = z.path.dirname(dir)) if (db.files.contains(dir)) return error.NotDir;
+        while (parent) |dir| : (parent = z.path.dirname(dir)) {
+            if (db.entries.get(dir)) |entry| {
+                if (entry != null) return error.NotDir;
+                break;
+            }
+        }
+        for (s.key, 0..) |c, i| if (c == '/' and !db.entries.contains(s.key[0..i])) {
+            try db.addDir(s.key[0..i]);
+        };
         if (db.lookup(s.key)) |meta| {
             if (meta.kind == .dir) return error.IsDir;
             if (s.exclusive) return error.PathAlreadyExists;
@@ -115,15 +187,15 @@ const Staged = struct {
         // Finish every fallible allocation before replacing a committed value.
         const v = try db.a.create(Version);
         errdefer db.a.destroy(v);
-        const old = db.files.getPtr(s.key);
+        const old = db.entries.getPtr(s.key);
         const new_key = if (old == null) try db.a.dupe(u8, s.key) else null;
         errdefer if (new_key) |key| db.a.free(key);
-        if (old == null) try db.files.ensureUnusedCapacity(db.a, 1);
+        if (old == null) try db.entries.ensureUnusedCapacity(db.a, 1);
         v.* = .{ .a = db.a, .bytes = try s.bytes.toOwnedSlice(db.a) };
         if (old) |slot| {
-            Version.release(slot.*);
+            Version.release(slot.*.?);
             slot.* = v;
-        } else db.files.putAssumeCapacity(new_key.?, v);
+        } else db.entries.putAssumeCapacity(new_key.?, v);
     }
 
     fn close(p: *anyopaque, _: Io) void {

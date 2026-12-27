@@ -37,6 +37,15 @@ pub fn openRead(self: *EmbedBackend, io: Io, _: Allocator, key: []const u8) anye
 pub fn openWrite(_: *EmbedBackend, _: Io, _: Allocator, _: []const u8, _: z.WriteOptions) anyerror!z.WriteStream {
     return error.ReadOnly;
 }
+pub fn createDir(_: *EmbedBackend, _: Io, _: []const u8) anyerror!void {
+    return error.ReadOnly;
+}
+pub fn rename(_: *EmbedBackend, _: Io, _: []const u8, _: []const u8) anyerror!void {
+    return error.ReadOnly;
+}
+pub fn deleteDir(_: *EmbedBackend, _: Io, _: []const u8, _: z.Removal) anyerror!void {
+    return error.ReadOnly;
+}
 pub fn delete(_: *EmbedBackend, _: Io, _: []const u8) anyerror!void {
     return error.ReadOnly;
 }

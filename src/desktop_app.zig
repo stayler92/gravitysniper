@@ -151,7 +151,12 @@ pub const DesktopApp = struct {
 
     /// Runs the desktop frame loop until the window closes or the user quits.
     pub fn run(self: *DesktopApp) !void {
-        while (!display_raylib.shouldClose() and !self.host.shouldQuit()) {
+        while (!self.host.shouldQuit()) {
+            if (display_raylib.shouldClose()) {
+                if (!self.host.isEditorTop()) break;
+                try self.host.dispatchEvents(&.{.quit_game}, &.{});
+                if (self.host.shouldQuit()) break;
+            }
             try self.stepFrame();
         }
     }
@@ -160,15 +165,15 @@ pub const DesktopApp = struct {
         const raw_frame_dt = display_raylib.frameTime();
         const frame_dt: f32 = @min(raw_frame_dt, 0.25);
 
-        // 0. Poll global desktop shortcuts (Alt+Enter, F3, F5).
-        self.handleGlobalShortcuts();
+        const chars = controls.pollCharacters(self.host.isTypingPlayerName());
 
         // 1. Apply pending display config, query surface/monitor metrics, and re-rasterize fonts on DPI/scale change.
         const surface = self.syncDisplayAndFonts();
 
         // 2. Poll scene-appropriate input and step the active scene stack + VFX.
         const t_sim_start = display_raylib.wallTime();
-        const frame_input = self.pollSceneInput(&surface);
+        const frame_input = self.pollSceneInput(&surface, chars.player);
+        if (!self.ui.capturesKeyboard()) self.handleGlobalShortcuts();
         try self.host.stepFrame(frame_input, frame_dt);
 
         const t_vfx_start = display_raylib.wallTime();
@@ -177,7 +182,7 @@ pub const DesktopApp = struct {
 
         // 3. Build layered Clay UI, dispatch typed scene/service events, persist dirty state, and update audio.
         const t_ui_start = display_raylib.wallTime();
-        self.buildUiFrame(&surface);
+        self.buildUiFrame(&surface, chars.ui);
         try self.host.dispatchEvents(self.ui.eventsSlice(), self.ui.editorEventsSlice());
         if (self.ui.eventsSlice().len > 0) {
             if (self.host.activeGame()) |g| {
@@ -312,7 +317,7 @@ pub const DesktopApp = struct {
         }
     }
 
-    fn pollSceneInput(self: *DesktopApp, surface: *const display_raylib.FrameSurface) app_shell.FrameInput {
+    fn pollSceneInput(self: *DesktopApp, surface: *const display_raylib.FrameSurface, player: controls.TextInput) app_shell.FrameInput {
         if (self.host.isEditorEditActive()) {
             return self.host.editorFrameInput(&self.ui, controls.pollEditorInput(surface.pointer), layoutSurface(surface));
         }
@@ -325,7 +330,7 @@ pub const DesktopApp = struct {
         return .{
             .game_input = self.host.services.bindings.pollGameInput(
                 self.host.services.capturing_action != null,
-                self.host.isTypingPlayerName(),
+                player,
             ),
         };
     }
@@ -373,7 +378,7 @@ pub const DesktopApp = struct {
         return surface;
     }
 
-    fn buildUiFrame(self: *DesktopApp, surface: *const display_raylib.FrameSurface) void {
+    fn buildUiFrame(self: *DesktopApp, surface: *const display_raylib.FrameSurface, text: @import("ui/input.zig").TextFrame) void {
         const nav_input: ui_shell.NavInput = switch (self.host.navInputMode()) {
             .none => .{},
             .menu => self.host.services.bindings.pollNavInput(),
@@ -384,7 +389,7 @@ pub const DesktopApp = struct {
         self.host.buildUi(
             &self.ui,
             layoutSurface(surface),
-            controls.pollUiInput(nav_input, surface.pointer),
+            controls.pollUiInput(nav_input, surface.pointer, text),
             .{
                 .snapshot = self.host.activeSnapshot(),
                 .bindings = &key_names,
