@@ -968,6 +968,7 @@ test "Windup locks the shot while obstacles keep moving and releases once at the
             } },
         };
         try game.startPracticeSpec(hole);
+        const start_tick = game.stageClock().tick;
         try game.setSniperPose(.{ .power = case.power });
         const muzzle = game.renderSnapshot().previewSlice()[0];
         game.setInput(.{ .fire = true });
@@ -1000,6 +1001,11 @@ test "Windup locks the shot while obstacles keep moving and releases once at the
         try game.refreshSnapshot(1);
         try testing.expectApproxEqAbs(muzzle.x + case.dt * types.launchSpeedFromPower(case.power), snap.projectile.pos.x, 1e-4);
         try testing.expectEqual(1, countReleases(snap));
+        var recorded_tick: ?u64 = null;
+        for (snap.eventSlice()) |ev| {
+            if (ev.payload == .shot_fired) recorded_tick = ev.payload.shot_fired.tick;
+        }
+        try testing.expectEqual(@as(?u64, start_tick + case.ticks), recorded_tick);
         _ = try game.stepTick();
         try testing.expectEqual(case.power, snap.projectile.launch_power);
         try testing.expectEqual(1, snap.strokes_this_hole);

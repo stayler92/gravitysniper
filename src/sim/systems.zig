@@ -400,6 +400,7 @@ pub const ProjectilePhysicsSystem = struct {
                     .pos = p_comp.toVec2(),
                     .aim_angle = std.math.atan2(v_comp.dy, v_comp.dx),
                     .power = proj.launch_power,
+                    .tick = clock.tick,
                 } });
             }
             p_comp.snapshotPrev();

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "holes": {
+    "ap_01_head_start": {
+      "shots": [
+        { "angle_deg": -9.42, "power": 0.550, "release_tick": 180 }
+      ]
+    },
+    "ap_02_late_surge": {
+      "shots": [
+        { "angle_deg": -21.51, "power": 0.550, "release_tick": 156 }
+      ]
+    },
+    "ap_03_photo_finish": {
+      "shots": [
+        { "angle_deg": 18.18, "power": 0.550, "release_tick": 228 }
+      ]
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "holes": {
+    "bw_01_relay": {
+      "shots": [
+        { "angle_deg": -3.30, "power": 0.550 }
+      ]
+    },
+    "bw_02_countersteer": {
+      "shots": [
+        { "angle_deg": -4.84, "power": 0.550 }
+      ]
+    },
+    "bw_03_return_lane": {
+      "shots": [
+        { "angle_deg": -1.54, "power": 0.643 }
+      ]
+    }
+  }
+}

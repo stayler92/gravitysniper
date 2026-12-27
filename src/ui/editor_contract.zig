@@ -75,6 +75,8 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
     playtest_strokes: u32,
     playtest_par: u32,
     playtest_cleared: bool,
+    playtest_can_save_clear: bool = false,
+    playtest_clear_saved: bool = false,
 
     active_file_path: ?[]const u8 = null,
     active_pack_path: ?[]const u8 = null,
@@ -123,6 +125,7 @@ pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
     enter_playtest,
     exit_playtest,
     replay_playtest,
+    save_reference_clear,
 
     // History, camera & preview time
     undo,

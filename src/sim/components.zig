@@ -267,6 +267,7 @@ pub const RenderEventPayload = union(enum) {
         pos: Vec2,
         aim_angle: f32,
         power: f32,
+        tick: u64 = 0,
     },
     reflected: struct {
         pos: Vec2,

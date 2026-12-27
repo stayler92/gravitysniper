@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "holes": {
+    "rf_01_backboard": {
+      "shots": [
+        { "angle_deg": -31.51, "power": 0.550 }
+      ]
+    },
+    "rf_02_bevel": {
+      "shots": [
+        { "angle_deg": -29.41, "power": 0.550 }
+      ]
+    },
+    "rf_03_blind_corner": {
+      "shots": [
+        { "angle_deg": -44.12, "power": 0.550 }
+      ]
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "holes": {
+    "ww_01_side_pocket": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "ww_02_kickback": {
+      "shots": [
+        { "angle_deg": 13.91, "power": 0.550 }
+      ]
+    },
+    "ww_03_thread_the_eye": {
+      "shots": [
+        { "angle_deg": -7.64, "power": 0.550 }
+      ]
+    }
+  }
+}

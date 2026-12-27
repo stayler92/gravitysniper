@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "holes": {
+    "ba_01_flyby": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "ba_02_short_chord": {
+      "shots": [
+        { "angle_deg": 9.42, "power": 0.737 }
+      ]
+    },
+    "ba_03_between_stars": {
+      "shots": [
+        { "angle_deg": -1.54, "power": 0.830 }
+      ]
+    }
+  }
+}

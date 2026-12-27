@@ -18,6 +18,7 @@ const ui_input = @import("../ui/input.zig");
 const editor_contract = @import("../ui/editor_contract.zig");
 const zstorage = @import("zstorage");
 const content_storage = @import("../platform/content_storage.zig");
+const reference_clear_storage = @import("../platform/reference_clear_storage.zig");
 const content_authoring = @import("content_authoring.zig");
 const inspector_events = @import("inspector_events.zig");
 const library_mod = @import("library.zig");
@@ -27,6 +28,7 @@ const types = gravity_sniper.types;
 const physics = gravity_sniper.physics;
 const course = gravity_sniper.course;
 const adapter = gravity_sniper.level_adapter;
+const sim_rc = gravity_sniper.reference_clear;
 
 pub const ENABLED: bool = app_build_options.enable_editor;
 
@@ -44,6 +46,58 @@ pub const SolverStatus = union(enum) {
     unchecked: void,
     solvable: course.WinningShot,
     unsolvable: void,
+};
+
+pub const PlaytestRecorder = if (!ENABLED) struct {} else struct {
+    hole_start_tick: u64 = 0,
+    last_event_seq: u64 = 0,
+    shots: sim_rc.ReferenceClear = .empty,
+    had_abort: bool = false,
+    overflowed: bool = false,
+    saved_for_attempt: bool = false,
+
+    pub fn reset(self: *PlaytestRecorder, game: *const gravity_sniper.Game) void {
+        var max_seq: u64 = 0;
+        for (game.renderSnapshot().eventSlice()) |ev| {
+            if (ev.seq > max_seq) max_seq = ev.seq;
+        }
+        self.* = .{
+            .hole_start_tick = game.stageClock().tick,
+            .last_event_seq = max_seq,
+        };
+    }
+
+    pub fn clear(self: *PlaytestRecorder) void {
+        self.* = .{};
+    }
+
+    pub fn observe(self: *PlaytestRecorder, snap: *const gravity_sniper.RenderSnapshot) void {
+        for (snap.eventSlice()) |ev| {
+            if (ev.seq <= self.last_event_seq) continue;
+            self.last_event_seq = ev.seq;
+            switch (ev.payload) {
+                .shot_fired => |sf| {
+                    const rel_tick: u32 = if (sf.tick >= self.hole_start_tick)
+                        @intCast(@min(sf.tick - self.hole_start_tick, std.math.maxInt(u32)))
+                    else
+                        0;
+                    self.shots.push(sim_rc.ReferenceShot.fromRadians(
+                        sf.aim_angle,
+                        sf.power,
+                        rel_tick,
+                    )) catch {
+                        self.overflowed = true;
+                    };
+                },
+                .impact => |imp| {
+                    if (imp.outcome == .aborted) {
+                        self.had_abort = true;
+                    }
+                },
+                else => {},
+            }
+        }
+    }
 };
 
 const GizmoCacheKey = if (!ENABLED) struct {} else struct {
@@ -113,6 +167,9 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     library: EditorLibrary = .{},
     catalog_dirty: bool = false,
     exit_requested: bool = false,
+
+    // Tier 1: Playtest committed-shot recording for verified reference clears
+    playtest_recorder: PlaytestRecorder = .{},
 
     // Tier 2: Live Pinned Test-Shot trajectory
     pinned_shot: PinnedShot = .{},
@@ -370,6 +427,16 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .playtest_strokes = rs.strokes_this_hole,
             .playtest_par = self.current_hole_spec.par,
             .playtest_cleared = rs.phase == .hole_clear,
+            .playtest_can_save_clear = rs.phase == .hole_clear and
+                self.active_pack_path != null and
+                self.active_file_path != null and
+                !self.editor.isDirty() and
+                !self.playtest_recorder.had_abort and
+                !self.playtest_recorder.overflowed and
+                self.playtest_recorder.shots.count > 0 and
+                self.playtest_recorder.shots.count == rs.strokes_this_hole and
+                rs.strokes_this_hole < self.current_hole_spec.par,
+            .playtest_clear_saved = self.playtest_recorder.saved_for_attempt,
             .active_file_path = self.active_file_path,
             .active_pack_path = self.active_pack_path,
             .overlay = self.overlay,
@@ -432,6 +499,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .enter_playtest => try self.enterPlaytest(),
             .exit_playtest => try self.exitPlaytest(),
             .replay_playtest => try self.replayPlaytest(),
+            .save_reference_clear => try self.savePlaytestReferenceClear(),
 
             .undo => _ = try self.editor.undo(),
             .redo => _ = try self.editor.redo(),
@@ -503,6 +571,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         pack_path: ?[]const u8,
     ) !void {
         if (self.submode == .playtest) self.submode = .edit;
+        self.playtest_recorder.clear();
         self.solver.cancel();
         self.overlay = .none;
         try self.editor.loadLevel(loaded);
@@ -559,6 +628,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         self.current_hole_spec = hole;
         try self.preview_game.startPracticeSpec(hole);
         try self.applyPinnedPose();
+        self.playtest_recorder.reset(&self.preview_game);
 
         self.submode = .playtest;
         self.setStatus(false, "Playtesting unsaved level — press Tab or Edit to return.", .{});
@@ -567,6 +637,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     pub fn exitPlaytest(self: *EditorHost) !void {
         if (self.submode == .edit) return;
         self.submode = .edit;
+        self.playtest_recorder.clear();
         self.synced_revision = 0;
         self.synced_preview_time = -1.0;
         try self.syncPreview();
@@ -577,6 +648,106 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         if (self.submode != .playtest) return;
         _ = try self.preview_game.replayHole();
         try self.applyPinnedPose();
+        self.playtest_recorder.reset(&self.preview_game);
+    }
+
+    /// Validates, verifies from the default starting pose via `sim.reference_clear.playReferenceClear`,
+    /// and atomically persists the current Playtest attempt's recorded shots into the active
+    /// chapter pack's `reference_clears.json` sidecar.
+    pub fn savePlaytestReferenceClear(self: *EditorHost) !void {
+        if (self.submode != .playtest) return;
+        const rs = self.preview_game.runState();
+        if (rs.phase != .hole_clear) {
+            self.setStatus(true, "Clear the hole in Playtest before saving a reference clear.", .{});
+            return;
+        }
+        const pack_path = self.active_pack_path orelse {
+            self.setStatus(true, "Cannot save clear: level does not belong to a saved chapter pack.", .{});
+            return;
+        };
+        if (self.active_file_path == null) {
+            self.setStatus(true, "Cannot save clear: save this level into a chapter pack first.", .{});
+            return;
+        }
+        if (self.editor.isDirty()) {
+            self.setStatus(true, "Save level edits before saving reference clear.", .{});
+            return;
+        }
+        if (self.playtest_recorder.had_abort) {
+            self.setStatus(true, "Cannot save clear: attempt included an aborted shot. Replay cleanly (R).", .{});
+            return;
+        }
+        if (self.playtest_recorder.overflowed or
+            self.playtest_recorder.shots.count == 0 or
+            self.playtest_recorder.shots.count != rs.strokes_this_hole)
+        {
+            self.setStatus(true, "Cannot save clear: recorded shot log does not match attempt strokes.", .{});
+            return;
+        }
+        if (rs.strokes_this_hole >= self.current_hole_spec.par) {
+            self.setStatus(true, "Cannot save clear: hole must clear under par ({d}/{d} strokes).", .{
+                rs.strokes_this_hole,
+                self.current_hole_spec.par,
+            });
+            return;
+        }
+        if (self.editor.level.id.len == 0) {
+            self.setStatus(true, "Cannot save clear: level has an empty id.", .{});
+            return;
+        }
+
+        const has_motion = sim_rc.holeHasMotion(&self.current_hole_spec);
+        const candidate = self.playtest_recorder.shots.quantize(!has_motion);
+        candidate.validate() catch |err| {
+            self.setStatus(true, "Cannot save clear: invalid shot data ({s}).", .{@errorName(err)});
+            return;
+        };
+
+        var verify_game = try gravity_sniper.Game.init(self.allocator, .{});
+        defer verify_game.deinit();
+        try verify_game.startPracticeSpec(self.current_hole_spec);
+
+        const report = sim_rc.playReferenceClear(&verify_game, &candidate) catch |err| {
+            switch (err) {
+                error.MissedReleaseWindow => self.setStatus(
+                    true,
+                    "Verify failed: real controls from default pose cannot reach shot timing (disable pinned pose and replay).",
+                    .{},
+                ),
+                error.SteerTimeout => self.setStatus(
+                    true,
+                    "Verify failed: replay steering timed out before reaching shot pose.",
+                    .{},
+                ),
+                else => self.setStatus(true, "Verify failed: {s}", .{@errorName(err)}),
+            }
+            return;
+        };
+
+        if (report.phase != .hole_clear or report.strokes != candidate.count) {
+            self.setStatus(
+                true,
+                "Verify failed: quantized replay from default pose did not clear ({t}, {d}/{d} shots).",
+                .{ verify_game.runState().last_outcome, report.strokes, candidate.count },
+            );
+            return;
+        }
+
+        reference_clear_storage.upsertHole(
+            self.store,
+            pack_path,
+            self.editor.level.id,
+            candidate,
+        ) catch |err| {
+            self.setStatus(true, "Failed to write reference_clears.json: {s}", .{@errorName(err)});
+            return;
+        };
+
+        self.playtest_recorder.saved_for_attempt = true;
+        self.setStatus(false, "Saved verified {d}-shot clear for '{s}'.", .{
+            candidate.count,
+            self.editor.level.id,
+        });
     }
 
     // ------------------------------------------------------------------------
@@ -838,8 +1009,12 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             }
             return;
         }
+        if (sim_input.abort_shot and self.preview_game.renderSnapshot().projectile.active) {
+            self.playtest_recorder.had_abort = true;
+        }
         self.preview_game.setInput(sim_input);
         _ = try self.preview_game.stepFrame(dt);
+        self.playtest_recorder.observe(self.preview_game.renderSnapshot());
     }
 
     pub fn syncPreview(self: *EditorHost) !void {
@@ -1367,4 +1542,266 @@ test "EditorHost.cancelTransientInteraction clears active gizmo drag and hover s
     const ent = host.editor.level.findEntity(well_id).?;
     try testing.expectApproxEqAbs(@as(f32, 400.0), ent.pos.x, 1e-3);
     try testing.expectApproxEqAbs(@as(f32, 300.0), ent.pos.y, 1e-3);
+}
+
+fn stepPlaytestUntilResolved(host: *EditorHost, max_ticks: usize) !void {
+    for (0..max_ticks) |_| {
+        try host.updatePlaytest(.{}, false, types.FIXED_DT);
+        if (host.preview_game.runState().phase != .playing) break;
+        if (!host.preview_game.renderSnapshot().projectile.active) break;
+    }
+}
+
+test "EditorHost PlaytestRecorder: valid single/multi-shot saves preserve sibling holes and strip static release_tick" {
+    if (comptime !ENABLED) return;
+
+    const alloc = testing.allocator;
+    var mem = zstorage.MemoryBackend.init(alloc);
+    defer mem.deinit();
+    const store: content_storage.Store = .{ .allocator = alloc, .io = testing.io, .backend = zstorage.backend(&mem) };
+
+    const pack_path = "01_test/pack.json";
+    const h1_path = "01_test/h01.level.json";
+    const h2_path = "01_test/h02.level.json";
+
+    // Hole 1: simple static straight shot (par 2).
+    var h1_spec: types.HoleSpec = .{
+        .hole_index = 1,
+        .name = types.HoleName.fromSlice("Static One"),
+        .par = 2,
+        .tee_y = 360.0,
+        .target_count = 1,
+    };
+    h1_spec.targets[0] = .{ .radius = 28.0, .motion = .{ .static = .{ .x = 800.0, .y = 360.0 } } };
+    var lvl1 = try adapter.holeSpecToLevel(alloc, &h1_spec);
+    defer lvl1.deinit(alloc);
+    try lvl1.setId(alloc, "test_h01");
+    try store.saveLevelJson(h1_path, &lvl1);
+
+    // Hole 2: two static targets requiring 2 shots (par 3).
+    var h2_spec: types.HoleSpec = .{
+        .hole_index = 2,
+        .name = types.HoleName.fromSlice("Static Two"),
+        .par = 3,
+        .tee_y = 360.0,
+        .target_count = 2,
+    };
+    h2_spec.targets[0] = .{ .radius = 28.0, .motion = .{ .static = .{ .x = 800.0, .y = 360.0 } } };
+    h2_spec.targets[1] = .{ .radius = 28.0, .motion = .{ .static = .{ .x = 800.0, .y = 500.0 } } };
+    var lvl2 = try adapter.holeSpecToLevel(alloc, &h2_spec);
+    defer lvl2.deinit(alloc);
+    try lvl2.setId(alloc, "test_h02");
+    try store.saveLevelJson(h2_path, &lvl2);
+
+    var manifest = try zlevel.format.PackManifest.init(alloc, adapter.GAME_ID, "Playtest Pack");
+    defer manifest.deinit(alloc);
+    try manifest.setMeta(alloc, adapter.PACK_META_CHAPTER, .{ .int = 1 });
+    try manifest.addLevelPath(alloc, "h01.level.json");
+    try manifest.addLevelPath(alloc, "h02.level.json");
+    try store.savePackJson(pack_path, &manifest);
+
+    // Seed sibling entry that must be preserved untouched.
+    try reference_clear_storage.upsertHole(store, pack_path, "sibling_hole", try sim_rc.ReferenceClear.fromSlice(&.{
+        .{ .angle_deg = 10.0, .power = 0.6 },
+    }));
+
+    var host = try EditorHost.init(store);
+    defer host.deinit();
+    host.pinned_shot.enabled = false;
+
+    // 1. Open Hole 1, clear in 1 shot, save via EditorEvent.save_reference_clear.
+    try host.handleEvents(&.{.{ .open_pack_level = .{ .pack_idx = 0, .level_idx = 0 } }});
+    try host.enterPlaytest();
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try stepPlaytestUntilResolved(&host, 200);
+    try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
+    try testing.expectEqual(@as(usize, 1), host.playtest_recorder.shots.count);
+    try testing.expect(host.buildUiView().playtest_can_save_clear);
+    try testing.expect(!host.buildUiView().playtest_clear_saved);
+
+    try host.handleEvents(&.{.save_reference_clear});
+    try testing.expect(!host.status_is_error);
+    try testing.expect(host.buildUiView().playtest_clear_saved);
+
+    // Replay resets recorded state & saved flag cleanly.
+    try host.replayPlaytest();
+    try testing.expectEqual(@as(usize, 0), host.playtest_recorder.shots.count);
+    try testing.expect(!host.playtest_recorder.saved_for_attempt);
+    try host.exitPlaytest();
+
+    // 2. Open Hole 2, clear in 2 shots (straight + angled down), save and verify both entries + sibling preserved.
+    try host.handleEvents(&.{.{ .open_pack_level = .{ .pack_idx = 0, .level_idx = 1 } }});
+    try host.enterPlaytest();
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try stepPlaytestUntilResolved(&host, 200);
+    try testing.expectEqual(types.RunPhase.playing, host.preview_game.runState().phase);
+    try testing.expectEqual(@as(usize, 1), host.playtest_recorder.shots.count);
+
+    // Steer down toward (800, 500) -> atan2(140, 728) = +0.190 rad (~10.9 deg).
+    const aim_target = std.math.atan2(@as(f32, 140.0), @as(f32, 800.0 - types.SNIPER_RAIL_X));
+    while (host.preview_game.renderSnapshot().sniper.aim_angle < aim_target - 0.01) {
+        try host.updatePlaytest(.{ .aim_cw = true }, false, types.FIXED_DT);
+    }
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try stepPlaytestUntilResolved(&host, 200);
+    try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
+    try testing.expectEqual(@as(usize, 2), host.playtest_recorder.shots.count);
+
+    try host.handleEvents(&.{.save_reference_clear});
+    try testing.expect(!host.status_is_error);
+    try testing.expect(host.buildUiView().playtest_clear_saved);
+
+    var persisted = try reference_clear_storage.load(store, pack_path);
+    defer persisted.deinit(alloc);
+    try testing.expectEqual(@as(usize, 3), persisted.count());
+    try testing.expect(persisted.contains("sibling_hole"));
+    const saved_h1 = persisted.get("test_h01").?;
+    try testing.expectEqual(@as(usize, 1), saved_h1.count);
+    try testing.expectEqual(@as(?u32, null), saved_h1.slice()[0].release_tick);
+    const saved_h2 = persisted.get("test_h02").?;
+    try testing.expectEqual(@as(usize, 2), saved_h2.count);
+    try testing.expectEqual(@as(?u32, null), saved_h2.slice()[0].release_tick);
+    try testing.expectEqual(@as(?u32, null), saved_h2.slice()[1].release_tick);
+}
+
+test "EditorHost PlaytestRecorder: rejects dirty, loose, over-par, aborted, and moving-hole pinned-pose timing mismatches" {
+    if (comptime !ENABLED) return;
+
+    const alloc = testing.allocator;
+    var mem = zstorage.MemoryBackend.init(alloc);
+    defer mem.deinit();
+    const store: content_storage.Store = .{ .allocator = alloc, .io = testing.io, .backend = zstorage.backend(&mem) };
+
+    const pack_path = "02_reject/pack.json";
+    const static_path = "02_reject/static.level.json";
+    const moving_path = "02_reject/moving.level.json";
+    const loose_path = "loose_only.level.json";
+
+    // Static hole (par 2)
+    var static_spec: types.HoleSpec = .{
+        .hole_index = 1,
+        .name = types.HoleName.fromSlice("Static"),
+        .par = 2,
+        .tee_y = 360.0,
+        .target_count = 1,
+    };
+    static_spec.targets[0] = .{ .radius = 28.0, .motion = .{ .static = .{ .x = 800.0, .y = 360.0 } } };
+    var lvl_static = try adapter.holeSpecToLevel(alloc, &static_spec);
+    defer lvl_static.deinit(alloc);
+    try lvl_static.setId(alloc, "rej_static");
+    try store.saveLevelJson(static_path, &lvl_static);
+    try store.saveLevelJson(loose_path, &lvl_static);
+
+    // Moving hole where a wide-angle pinned pose fires at tick 19 (impossible from angle 0.0!).
+    var moving_spec: types.HoleSpec = .{
+        .hole_index = 2,
+        .name = types.HoleName.fromSlice("Moving Pin Trap"),
+        .par = 2,
+        .tee_y = 560.0,
+        .target_count = 1,
+    };
+    // Target sits along angle -0.80 rad at t ~ 0.9s (with patrol motion so holeHasMotion is true).
+    const pin_angle: f32 = -0.80;
+    const hit_dist: f32 = 340.0;
+    const target_x = types.SNIPER_RAIL_X + types.SNIPER_BARREL_LEN * @cos(pin_angle) + hit_dist * @cos(pin_angle);
+    const target_y = 560.0 + types.SNIPER_BARREL_LEN * @sin(pin_angle) + hit_dist * @sin(pin_angle);
+    moving_spec.targets[0] = .{
+        .radius = 40.0,
+        .motion = .{ .patrol = .{
+            .origin = .{ .x = target_x, .y = target_y },
+            .delta = .{ .x = 0.0, .y = 10.0 },
+            .freq_hz = 0.2,
+            .phase = 0.0,
+        } },
+    };
+    var lvl_moving = try adapter.holeSpecToLevel(alloc, &moving_spec);
+    defer lvl_moving.deinit(alloc);
+    try lvl_moving.setId(alloc, "rej_moving");
+    try store.saveLevelJson(moving_path, &lvl_moving);
+
+    var manifest = try zlevel.format.PackManifest.init(alloc, adapter.GAME_ID, "Reject Pack");
+    defer manifest.deinit(alloc);
+    try manifest.setMeta(alloc, adapter.PACK_META_CHAPTER, .{ .int = 1 });
+    try manifest.addLevelPath(alloc, "static.level.json");
+    try manifest.addLevelPath(alloc, "moving.level.json");
+    try store.savePackJson(pack_path, &manifest);
+
+    var host = try EditorHost.init(store);
+    defer host.deinit();
+    host.pinned_shot.enabled = false;
+
+    // 1. Loose level rejected without creating any sidecar.
+    try host.handleEvents(&.{.{ .open_loose_level = 0 }});
+    try host.enterPlaytest();
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try stepPlaytestUntilResolved(&host, 200);
+    try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
+    try host.handleEvents(&.{.save_reference_clear});
+    try testing.expect(host.status_is_error);
+    try testing.expect(!host.playtest_recorder.saved_for_attempt);
+    try host.exitPlaytest();
+
+    // 2. Dirty pack level rejected cleanly without writing disk.
+    try host.handleEvents(&.{.{ .open_pack_level = .{ .pack_idx = 0, .level_idx = 0 } }});
+    try host.handleEvents(&.{.{ .set_par = 3 }}); // dirty!
+    try testing.expect(host.editor.isDirty());
+    try host.enterPlaytest();
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try stepPlaytestUntilResolved(&host, 200);
+    try host.handleEvents(&.{.save_reference_clear});
+    try testing.expect(host.status_is_error);
+    try testing.expectError(error.NotFound, reference_clear_storage.load(store, pack_path));
+    try host.exitPlaytest();
+    try host.handleEvents(&.{.undo}); // restore clean par=2
+    try testing.expect(!host.editor.isDirty());
+
+    // 3. Aborted shot marks attempt unclean and rejects save even if cleared on stroke 2 (also >= par 2).
+    try host.enterPlaytest();
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .abort_shot = true }, false, types.FIXED_DT);
+    try testing.expect(host.playtest_recorder.had_abort);
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try stepPlaytestUntilResolved(&host, 200);
+    try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
+    try host.handleEvents(&.{.save_reference_clear});
+    try testing.expect(host.status_is_error);
+    try testing.expectError(error.NotFound, reference_clear_storage.load(store, pack_path));
+
+    // 4. Over-par clean clear (2 strokes on par 2 without abort) rejected cleanly.
+    try host.replayPlaytest();
+    try testing.expect(!host.playtest_recorder.had_abort);
+    // Miss high on stroke 1, then return to 0 and hit on stroke 2 (2 strokes == par 2 -> not under par).
+    for (0..35) |_| try host.updatePlaytest(.{ .aim_ccw = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try stepPlaytestUntilResolved(&host, 300);
+    try testing.expectEqual(types.RunPhase.playing, host.preview_game.runState().phase);
+    while (host.preview_game.renderSnapshot().sniper.aim_angle < -0.01) {
+        try host.updatePlaytest(.{ .aim_cw = true }, false, types.FIXED_DT);
+    }
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try stepPlaytestUntilResolved(&host, 200);
+    try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
+    try testing.expectEqual(@as(u32, 2), host.preview_game.runState().strokes_this_hole);
+    try testing.expect(!host.playtest_recorder.had_abort);
+    try host.handleEvents(&.{.save_reference_clear});
+    try testing.expect(host.status_is_error);
+    try testing.expectError(error.NotFound, reference_clear_storage.load(store, pack_path));
+    try host.exitPlaytest();
+
+    // 5. Moving hole cleared immediately from a wide pinned pose -> pre-save verification catches
+    //    MissedReleaseWindow from default pose (0.0, DEFAULT_POWER) without writing disk!
+    try host.handleEvents(&.{.{ .open_pack_level = .{ .pack_idx = 0, .level_idx = 1 } }});
+    host.setPinnedShot(.{ .enabled = true, .angle = pin_angle, .power = types.DEFAULT_POWER, .start_t = 0.0 });
+    try host.enterPlaytest();
+    // Fire immediately on tick 0 from pinned angle -0.80 rad -> releases at tick 19!
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try stepPlaytestUntilResolved(&host, 200);
+    try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
+    try testing.expectEqual(@as(usize, 1), host.playtest_recorder.shots.count);
+
+    try host.handleEvents(&.{.save_reference_clear});
+    try testing.expect(host.status_is_error);
+    try testing.expect(!host.playtest_recorder.saved_for_attempt);
+    try testing.expect(std.mem.indexOf(u8, host.statusText(), "Verify failed") != null);
+    try testing.expectError(error.NotFound, reference_clear_storage.load(store, pack_path));
 }

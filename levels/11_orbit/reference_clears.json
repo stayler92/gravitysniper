@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "holes": {
+    "or_01_daybreak": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550, "release_tick": 120 }
+      ]
+    },
+    "or_02_retrograde": {
+      "shots": [
+        { "angle_deg": 1.54, "power": 0.550, "release_tick": 180 }
+      ]
+    },
+    "or_03_crescent": {
+      "shots": [
+        { "angle_deg": 16.66, "power": 0.457, "release_tick": 108 }
+      ]
+    }
+  }
+}

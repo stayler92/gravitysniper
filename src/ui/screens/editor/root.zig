@@ -240,12 +240,41 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
     try testing.expect(ui.editorEventsSlice()[0] == .enter_playtest);
 
-    // 4. Playtest mode collapses side panels so playfield widens
+    // 4. Playtest mode collapses side panels so playfield widens, and shows SAVE CLEAR / SAVED on hole clear
     ed_view.submode = .playtest;
     runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
     const pf_play = ui.playfieldBox().?;
     try testing.expect(pf_play.width > pf_edit.width);
+    try testing.expect(!clay.getElementData(clay.ElementId.initStatic("ed_pt_save_clear")).found);
+
+    // Once cleared on a saved chapter pack level, SAVE CLEAR appears and emits `.save_reference_clear`.
+    ed_view.playtest_cleared = true;
+    ed_view.playtest_strokes = 1;
+    ed_view.playtest_can_save_clear = true;
+    ed_view.playtest_clear_saved = false;
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
+    try testing.expectEqual(@as(usize, 0), ui.errorCount());
+    const save_clear_btn = clay.getElementData(clay.ElementId.initStatic("ed_pt_save_clear"));
+    try testing.expect(save_clear_btn.found);
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
+        .mouse_pos = .{
+            .x = save_clear_btn.bounding_box.x + save_clear_btn.bounding_box.width * 0.5,
+            .y = save_clear_btn.bounding_box.y + save_clear_btn.bounding_box.height * 0.5,
+        },
+        .mouse_released = true,
+    }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
+    try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
+    try testing.expect(ui.editorEventsSlice()[0] == .save_reference_clear);
+
+    // After persistence, SAVED state lays out cleanly with zero errors.
+    ed_view.playtest_clear_saved = true;
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
+    try testing.expectEqual(@as(usize, 0), ui.errorCount());
+    try testing.expect(clay.getElementData(clay.ElementId.initStatic("ed_pt_save_clear")).found);
+    ed_view.playtest_cleared = false;
+    ed_view.playtest_can_save_clear = false;
+    ed_view.playtest_clear_saved = false;
 
     // 5. While solving, toolbar switches SOLVE? to CANCEL and emits `.cancel_solvable`
     ed_view.submode = .edit;

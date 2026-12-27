@@ -15,6 +15,7 @@ pub const systems = @import("sim/systems.zig");
 pub const render_system = @import("sim/render_system.zig");
 pub const schedules = @import("sim/schedules.zig");
 pub const game = @import("sim/game.zig");
+pub const reference_clear = @import("sim/reference_clear.zig");
 
 /// Headless-testing-only fixture set — strictly excluded from non-test builds.
 pub const test_fixtures = if (builtin.is_test) @import("sim/test_fixtures.zig") else struct {};
@@ -39,4 +40,5 @@ test {
     _ = level_adapter;
     _ = leaderboard;
     _ = game;
+    _ = reference_clear;
 }

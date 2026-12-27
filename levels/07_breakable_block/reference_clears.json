@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "holes": {
+    "bb_01_first_crack": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 },
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "bb_02_thin_ice": {
+      "shots": [
+        { "angle_deg": -15.24, "power": 0.550 },
+        { "angle_deg": -15.24, "power": 0.550 },
+        { "angle_deg": -15.24, "power": 0.550 },
+        { "angle_deg": -15.24, "power": 0.550 }
+      ]
+    },
+    "bb_03_fault_line": {
+      "shots": [
+        { "angle_deg": 1.54, "power": 0.550 },
+        { "angle_deg": 1.54, "power": 0.550 }
+      ]
+    }
+  }
+}

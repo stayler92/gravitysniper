@@ -38,6 +38,19 @@ pub fn build(ui: *UiShell, view: EditorView) void {
 
         ew.spacer();
 
+        if (view.playtest_cleared and view.active_pack_path != null and view.active_file_path != null) {
+            const label: []const u8 = if (view.playtest_clear_saved) "SAVED" else "SAVE CLEAR";
+            const active = view.playtest_clear_saved or view.playtest_can_save_clear;
+            if (ew.toolBtn(
+                ui,
+                "ed_pt_save_clear",
+                label,
+                active,
+                if (view.playtest_can_save_clear and !view.playtest_clear_saved) .primary else .secondary,
+            )) {
+                ui.emitEditor(.save_reference_clear);
+            }
+        }
         if (ew.toolBtn(ui, "ed_pt_replay", "REPLAY (R)", false, .secondary)) {
             ui.emitEditor(.replay_playtest);
         }

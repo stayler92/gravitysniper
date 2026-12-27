@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "holes": {
+    "dp_01_long_lead": {
+      "shots": [
+        { "angle_deg": -11.51, "power": 0.550, "release_tick": 84 }
+      ]
+    },
+    "dp_02_late_brake": {
+      "shots": [
+        { "angle_deg": -12.67, "power": 0.550, "release_tick": 228 }
+      ]
+    },
+    "dp_03_by_a_whisker": {
+      "shots": [
+        { "angle_deg": 18.18, "power": 0.550, "release_tick": 264 }
+      ]
+    }
+  }
+}
