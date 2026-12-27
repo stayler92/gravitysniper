@@ -48,12 +48,13 @@ pub const SimSfx = struct {
             .reflected => |rf| {
                 _ = ctx.playSpatial(.reflect_ping, rf.pos, .{});
             },
-            .warped => |wp| {
-                const pitch_offset: f32 = 1.0 + @as(f32, @floatFromInt(wp.pair_id % 4)) * 0.12;
-                _ = ctx.playSpatial(.wormhole_warp, wp.to_pos, .{
+            .warp_entered => |we| {
+                const pitch_offset: f32 = 1.0 + @as(f32, @floatFromInt(we.pair_id % 4)) * 0.12;
+                _ = ctx.playSpatial(.wormhole_warp, we.pos, .{
                     .pitch = pitch_offset,
                 });
             },
+            .warp_exited => {},
             .impact => |imp| {
                 const cue: ?SoundId = switch (imp.outcome) {
                     .hit_target => .impact_target,
@@ -107,9 +108,11 @@ test "SimSfx plays spatialized simulation events and phase transition stingers" 
     const events = [_]RenderEvent{
         .{ .seq = 1, .payload = .{ .shot_fired = .{ .pos = .{ .x = 72, .y = 360 }, .aim_angle = 0.0, .power = 0.9 } } },
         .{ .seq = 2, .payload = .{ .reflected = .{ .pos = .{ .x = 120, .y = 360 }, .normal = .{ .x = 0, .y = 1 } } } },
-        .{ .seq = 3, .payload = .{ .impact = .{ .pos = .{ .x = 1100, .y = 360 }, .outcome = .hit_target } } },
-        .{ .seq = 4, .payload = .{ .impact = .{ .pos = .{ .x = 640, .y = 360 }, .outcome = .aborted } } },
-        .{ .seq = 5, .payload = .{ .stage_loaded = .{ .stage_index = 1 } } },
+        .{ .seq = 3, .payload = .{ .warp_entered = .{ .pos = .{ .x = 400, .y = 360 }, .dir = .{ .x = 1, .y = 0 }, .pair_id = 2, .endpoint = .a } } },
+        .{ .seq = 4, .payload = .{ .warp_exited = .{ .from_pos = .{ .x = 400, .y = 360 }, .to_pos = .{ .x = 800, .y = 360 }, .dir = .{ .x = 1, .y = 0 }, .pair_id = 2, .endpoint = .b } } },
+        .{ .seq = 5, .payload = .{ .impact = .{ .pos = .{ .x = 1100, .y = 360 }, .outcome = .hit_target } } },
+        .{ .seq = 6, .payload = .{ .impact = .{ .pos = .{ .x = 640, .y = 360 }, .outcome = .aborted } } },
+        .{ .seq = 7, .payload = .{ .stage_loaded = .{ .stage_index = 1 } } },
     };
 
     var ctx: context.AudioCtx(zaudio.NullBackend) = .{
@@ -120,12 +123,14 @@ test "SimSfx plays spatialized simulation events and phase transition stingers" 
     };
     sim_sfx.update(&ctx);
 
-    try testing.expectEqual(@as(usize, 5), nb.played_history.items.len);
+    try testing.expectEqual(@as(usize, 6), nb.played_history.items.len);
     try testing.expectEqual(engine.resources.soundHandle(.shot_fire), nb.played_history.items[0].sound);
     try testing.expect(nb.played_history.items[1].params.pan < -0.5);
-    try testing.expect(nb.played_history.items[2].params.pan > 0.5);
-    try testing.expectEqual(engine.resources.soundHandle(.shot_abort), nb.played_history.items[3].sound);
-    try testing.expectEqual(engine.resources.soundHandle(.stage_ready), nb.played_history.items[4].sound);
+    try testing.expectEqual(engine.resources.soundHandle(.wormhole_warp), nb.played_history.items[2].sound);
+    try testing.expect(nb.played_history.items[2].params.pitch > 1.15);
+    try testing.expect(nb.played_history.items[3].params.pan > 0.5);
+    try testing.expectEqual(engine.resources.soundHandle(.shot_abort), nb.played_history.items[4].sound);
+    try testing.expectEqual(engine.resources.soundHandle(.stage_ready), nb.played_history.items[5].sound);
 
     // Phase stingers fire once on transition
     nb.clearHistory();

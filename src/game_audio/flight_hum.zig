@@ -116,6 +116,24 @@ test "FlightHum gates on release and ducking, and modulates pitch/pan with speed
     try testing.expect(nb.last_updated_voice_params.?.pitch > initial_pitch + 0.25);
     try testing.expect(nb.last_updated_voice_params.?.pan > 0.0);
 
+    // Active wormhole transit silences the flight hum cleanly until release
+    snap.projectile.wormhole_transit = .{
+        .pair_id = 0,
+        .entry_endpoint = .a,
+        .exit_endpoint = .b,
+        .entry_pos = .{ .x = 400.0, .y = 360.0 },
+        .entry_angle = std.math.pi,
+        .dir = .{ .x = 1.0, .y = 0.0 },
+        .progress = 0.5,
+    };
+    hum.update(&ctx);
+    try testing.expect(!hum.isActive(&engine));
+
+    // Releasing from wormhole transit resumes the flight hum
+    snap.projectile.wormhole_transit = null;
+    hum.update(&ctx);
+    try testing.expect(hum.isActive(&engine));
+
     // Modal ducking stops the active voice cleanly
     ctx.directive.duck_music = true;
     hum.update(&ctx);

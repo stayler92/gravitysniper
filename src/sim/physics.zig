@@ -72,11 +72,22 @@ pub const BounceEvent = struct {
     normal: Vec2,
 };
 
-pub const WarpEvent = struct {
+pub const WarpEnteredEvent = struct {
+    pos: Vec2,
+    dir: Vec2,
+    pair_id: u8,
+    endpoint: WormholeEndpoint,
+};
+
+pub const WarpExitedEvent = struct {
     from_pos: Vec2,
     to_pos: Vec2,
+    dir: Vec2,
     pair_id: u8,
+    endpoint: WormholeEndpoint,
 };
+
+pub const WormholeTransit = types.WormholeTransit;
 
 pub const StepKind = enum(u8) {
     in_flight,
@@ -93,28 +104,17 @@ pub const StepResult = struct {
 
     bounces: [types.MAX_SUBSTEP_BOUNCES]BounceEvent = undefined,
     bounce_count: usize = 0,
-    warps: [types.MAX_SUBSTEP_WARPS]WarpEvent = undefined,
-    warp_count: usize = 0,
+    warp_entered: ?WarpEnteredEvent = null,
+    warp_exited: ?WarpExitedEvent = null,
 
     pub fn bounceSlice(self: *const StepResult) []const BounceEvent {
         return self.bounces[0..self.bounce_count];
-    }
-
-    pub fn warpSlice(self: *const StepResult) []const WarpEvent {
-        return self.warps[0..self.warp_count];
     }
 
     fn pushBounce(self: *StepResult, ev: BounceEvent) void {
         if (self.bounce_count < types.MAX_SUBSTEP_BOUNCES) {
             self.bounces[self.bounce_count] = ev;
             self.bounce_count += 1;
-        }
-    }
-
-    fn pushWarp(self: *StepResult, ev: WarpEvent) void {
-        if (self.warp_count < types.MAX_SUBSTEP_WARPS) {
-            self.warps[self.warp_count] = ev;
-            self.warp_count += 1;
         }
     }
 };
@@ -140,6 +140,7 @@ pub const ProjectileState = struct {
     pos: Vec2,
     vel: Vec2,
     flight_time: f32 = 0.0,
+    wormhole_transit: ?WormholeTransit = null,
     ignore_wormhole_pair: ?u8 = null,
     ignore_wormhole_endpoint: WormholeEndpoint = .a,
 };
@@ -561,6 +562,49 @@ pub fn stepProjectileTick(
     max_flight_seconds: f32,
 ) StepResult {
     var res: StepResult = .{};
+
+    // Handle active bounded wormhole transit. Intermediate ticks advance `flight_time`
+    // without open-flight gravity or collisions while stage motion continues; the release
+    // tick evaluates the live paired exit mouth and immediately resumes open flight.
+    if (state.wormhole_transit) |*transit| {
+        if (transit.elapsed + 1 < transit.ticks) {
+            transit.elapsed += 1;
+            state.flight_time += dt;
+            if (state.flight_time >= max_flight_seconds) {
+                res.kind = .expired;
+                res.preview_outcome = .expired;
+                return res;
+            }
+            res.kind = .in_flight;
+            res.preview_outcome = .in_flight;
+            return res;
+        }
+
+        const finished = transit.*;
+        state.wormhole_transit = null;
+        for (field.wormholes) |wh| {
+            if (wh.pair_id == finished.pair_id) {
+                const exit_center = switch (finished.exit_endpoint) {
+                    .a => wh.motion_a.positionAt(stage_time_start),
+                    .b => wh.motion_b.positionAt(stage_time_start),
+                };
+                const dir = state.vel.normalize();
+                const exit_pos = exit_center.add(dir.scale(wh.radius + 2.0));
+                state.pos = exit_pos;
+                state.ignore_wormhole_pair = wh.pair_id;
+                state.ignore_wormhole_endpoint = finished.exit_endpoint;
+                res.warp_exited = .{
+                    .from_pos = finished.entry_pos,
+                    .to_pos = exit_pos,
+                    .dir = dir,
+                    .pair_id = wh.pair_id,
+                    .endpoint = finished.exit_endpoint,
+                };
+                break;
+            }
+        }
+    }
+
     const substeps = types.PHYSICS_SUBSTEPS;
     const sub_dt = dt / @as(f32, @floatFromInt(substeps));
 
@@ -597,10 +641,9 @@ pub fn stepProjectileTick(
         // 2. Scalar accelerator / decelerator speed zones (maintains travel direction).
         applySpeedZonesAtTime(&state.vel, state.pos, field, t_eval, sub_dt);
 
-        // 3. Swept motion with continuation across elastic reflector bounces and wormhole warps.
+        // 3. Swept motion with continuation across elastic reflector bounces and wormhole entry.
         var rem_dt = sub_dt;
         var bounces_left: usize = types.MAX_SUBSTEP_BOUNCES;
-        var warps_left: usize = types.MAX_SUBSTEP_WARPS;
 
         while (rem_dt > 1e-6) {
             const next_pos: Vec2 = .{
@@ -631,39 +674,37 @@ pub fn stepProjectileTick(
                 }
             }
 
-            if (warps_left > 0) {
-                for (field.wormholes, 0..) |wh, widx| {
-                    const skip_a = state.ignore_wormhole_pair != null and
-                        state.ignore_wormhole_pair.? == wh.pair_id and
-                        state.ignore_wormhole_endpoint == .a;
-                    if (!skip_a) {
-                        const pos_a = wh.motion_a.positionAt(t_eval);
-                        if (segmentCircleHitT(state.pos, next_pos, pos_a, wh.radius)) |hit| {
-                            if (hit.t < earliestHitT(best)) {
-                                best = .{ .wormhole = .{
-                                    .t = hit.t,
-                                    .point = hit.point,
-                                    .pair_index = widx,
-                                    .endpoint = .a,
-                                } };
-                            }
+            for (field.wormholes, 0..) |wh, widx| {
+                const skip_a = state.ignore_wormhole_pair != null and
+                    state.ignore_wormhole_pair.? == wh.pair_id and
+                    state.ignore_wormhole_endpoint == .a;
+                if (!skip_a) {
+                    const pos_a = wh.motion_a.positionAt(t_eval);
+                    if (segmentCircleHitT(state.pos, next_pos, pos_a, wh.radius)) |hit| {
+                        if (hit.t < earliestHitT(best)) {
+                            best = .{ .wormhole = .{
+                                .t = hit.t,
+                                .point = hit.point,
+                                .pair_index = widx,
+                                .endpoint = .a,
+                            } };
                         }
                     }
+                }
 
-                    const skip_b = state.ignore_wormhole_pair != null and
-                        state.ignore_wormhole_pair.? == wh.pair_id and
-                        state.ignore_wormhole_endpoint == .b;
-                    if (!skip_b) {
-                        const pos_b = wh.motion_b.positionAt(t_eval);
-                        if (segmentCircleHitT(state.pos, next_pos, pos_b, wh.radius)) |hit| {
-                            if (hit.t < earliestHitT(best)) {
-                                best = .{ .wormhole = .{
-                                    .t = hit.t,
-                                    .point = hit.point,
-                                    .pair_index = widx,
-                                    .endpoint = .b,
-                                } };
-                            }
+                const skip_b = state.ignore_wormhole_pair != null and
+                    state.ignore_wormhole_pair.? == wh.pair_id and
+                    state.ignore_wormhole_endpoint == .b;
+                if (!skip_b) {
+                    const pos_b = wh.motion_b.positionAt(t_eval);
+                    if (segmentCircleHitT(state.pos, next_pos, pos_b, wh.radius)) |hit| {
+                        if (hit.t < earliestHitT(best)) {
+                            best = .{ .wormhole = .{
+                                .t = hit.t,
+                                .point = hit.point,
+                                .pair_index = widx,
+                                .endpoint = .b,
+                            } };
                         }
                     }
                 }
@@ -693,24 +734,38 @@ pub fn stepProjectileTick(
                 },
                 .wormhole => |w| {
                     const wh = field.wormholes[w.pair_index];
-                    const exit_ep = w.endpoint.opposite();
-                    const exit_center = switch (exit_ep) {
+                    const entry_center = switch (w.endpoint) {
                         .a => wh.motion_a.positionAt(t_eval),
                         .b => wh.motion_b.positionAt(t_eval),
                     };
+                    const entry_offset = w.point.sub(entry_center);
+                    const entry_angle = std.math.atan2(entry_offset.y, entry_offset.x);
                     const dir = state.vel.normalize();
-                    const exit_pos = exit_center.add(dir.scale(wh.radius + 2.0));
-                    state.pos = exit_pos;
-                    state.ignore_wormhole_pair = wh.pair_id;
-                    state.ignore_wormhole_endpoint = exit_ep;
-                    res.pushWarp(.{
-                        .from_pos = w.point,
-                        .to_pos = exit_pos,
+                    state.pos = w.point;
+                    state.wormhole_transit = .{
                         .pair_id = wh.pair_id,
-                    });
-                    warps_left -= 1;
-                    rem_dt *= (1.0 - std.math.clamp(w.t, 0.0, 1.0));
-                    if (rem_dt <= 1e-6) break;
+                        .entry_endpoint = w.endpoint,
+                        .exit_endpoint = w.endpoint.opposite(),
+                        .entry_pos = w.point,
+                        .entry_angle = entry_angle,
+                        .ticks = types.wormholeTransitTicks(dt),
+                        .elapsed = 0,
+                    };
+                    res.warp_entered = .{
+                        .pos = w.point,
+                        .dir = dir,
+                        .pair_id = wh.pair_id,
+                        .endpoint = w.endpoint,
+                    };
+                    state.flight_time += @as(f32, @floatFromInt(substeps - s)) * sub_dt;
+                    if (state.flight_time >= max_flight_seconds) {
+                        res.kind = .expired;
+                        res.preview_outcome = .expired;
+                        return res;
+                    }
+                    res.kind = .in_flight;
+                    res.preview_outcome = .in_flight;
+                    return res;
                 },
             }
         }
@@ -793,7 +848,17 @@ pub fn simulateShot(
         );
         sim_t += types.FIXED_DT;
         result.bounces_total += @intCast(step.bounce_count);
-        result.warps_total += @intCast(step.warp_count);
+        if (step.warp_exited) |ex| {
+            result.warps_total += 1;
+            if (cfg.record_points) {
+                result.pushPoint(ex.to_pos);
+            }
+        }
+        if (step.warp_entered) |en| {
+            if (cfg.record_points) {
+                result.pushPoint(en.pos);
+            }
+        }
 
         if (step.kind != .in_flight) {
             if (cfg.record_points) {
@@ -806,7 +871,7 @@ pub fn simulateShot(
             return result;
         }
 
-        if (cfg.record_points and ((tick_idx + 1) % 2 == 0)) {
+        if (cfg.record_points and state.wormhole_transit == null and ((tick_idx + 1) % 2 == 0)) {
             result.pushPoint(state.pos);
         }
     }
@@ -1038,6 +1103,128 @@ test "stepProjectileTick - bidirectional wormhole teleports preserving velocity 
     const res_ba = simulateShot(.{ .x = 900.0, .y = 500.0 }, .{ .x = -500.0, .y = 0.0 }, 0.0, rev_field, .{});
     try testing.expectEqual(ShotOutcome.hit_target, res_ba.outcome);
     try testing.expectEqual(@as(u32, 1), res_ba.warps_total);
+}
+
+test "stepProjectileTick - wormhole transit tick count (60Hz and 120Hz), moving exit, velocity preservation, and cyclic expiration" {
+    // 1. Exact transit tick count at 60 Hz (8 ticks) and 120 Hz (16 ticks), plus live moving exit resolution.
+    for ([_]struct { dt: f32, expected_ticks: u32 }{
+        .{ .dt = types.FIXED_DT, .expected_ticks = 8 },
+        .{ .dt = types.FIXED_DT * 0.5, .expected_ticks = 16 },
+    }) |case| {
+        const exit_motion: MotionPath = .{ .patrol = .{
+            .origin = .{ .x = 760.0, .y = 300.0 },
+            .delta = .{ .x = 0.0, .y = 120.0 },
+            .freq_hz = 0.5,
+            .phase = 0.0,
+        } };
+        const wormholes = [_]WormholePairBody{
+            .{
+                .pair_id = 1,
+                .radius = 24.0,
+                .motion_a = .{ .static = .{ .x = 300.0, .y = 240.0 } },
+                .motion_b = exit_motion,
+            },
+        };
+        // A solid collider right on top of Mouth A's interior must NOT collide while in transit.
+        const field: FieldView = .{ .wormholes = &wormholes };
+        const launch_vel: Vec2 = .{ .x = 540.0, .y = 0.0 };
+        var st: ProjectileState = .{ .pos = .{ .x = 260.0, .y = 240.0 }, .vel = launch_vel };
+
+        var sim_t: f32 = 0.0;
+        var enter_tick: ?u32 = null;
+        var exit_tick: ?u32 = null;
+        var exit_pos: Vec2 = .{};
+        var exit_stage_time: f32 = 0.0;
+
+        for (0..80) |ti| {
+            const sr = stepProjectileTick(&st, sim_t, case.dt, field, types.MAX_FLIGHT_SECONDS);
+            if (sr.warp_entered != null) {
+                try testing.expect(enter_tick == null);
+                enter_tick = @intCast(ti);
+                try testing.expect(st.wormhole_transit != null);
+                try testing.expectEqual(@as(u32, 0), st.wormhole_transit.?.elapsed);
+                try testing.expectEqual(case.expected_ticks, st.wormhole_transit.?.ticks);
+            }
+            if (sr.warp_exited) |ex| {
+                try testing.expect(exit_tick == null);
+                exit_tick = @intCast(ti);
+                exit_pos = ex.to_pos;
+                exit_stage_time = sim_t;
+                try testing.expect(st.wormhole_transit == null);
+                try testing.expectApproxEqAbs(launch_vel.x, st.vel.x, 1e-4);
+                try testing.expectApproxEqAbs(launch_vel.y, st.vel.y, 1e-4);
+                break;
+            }
+            sim_t += case.dt;
+        }
+
+        try testing.expect(enter_tick != null and exit_tick != null);
+        try testing.expectEqual(case.expected_ticks, exit_tick.? - enter_tick.?);
+
+        // Exit position must match Mouth B's live position at the release tick, NOT entry time!
+        const live_exit_center = exit_motion.positionAt(exit_stage_time);
+        const entry_exit_center = exit_motion.positionAt(@as(f32, @floatFromInt(enter_tick.?)) * case.dt);
+        try testing.expect(@abs(live_exit_center.y - entry_exit_center.y) > 20.0);
+        const expected_exit = live_exit_center.add(.{ .x = 24.0 + 2.0, .y = 0.0 });
+        try testing.expectApproxEqAbs(expected_exit.x, exit_pos.x, 1e-3);
+        try testing.expectApproxEqAbs(expected_exit.y, exit_pos.y, 1e-3);
+    }
+
+    // 2. Cyclic wormhole loop respects MAX_FLIGHT_SECONDS and terminates with .expired.
+    const cyclic_wh = [_]WormholePairBody{
+        .{
+            .pair_id = 0,
+            .radius = 24.0,
+            .motion_a = .{ .static = .{ .x = 300.0, .y = 360.0 } },
+            .motion_b = .{ .static = .{ .x = 600.0, .y = 360.0 } },
+        },
+        .{
+            .pair_id = 1,
+            .radius = 24.0,
+            .motion_a = .{ .static = .{ .x = 700.0, .y = 360.0 } },
+            .motion_b = .{ .static = .{ .x = 200.0, .y = 360.0 } },
+        },
+    };
+    const cyclic_res = simulateShot(
+        .{ .x = 240.0, .y = 360.0 },
+        .{ .x = 600.0, .y = 0.0 },
+        0.0,
+        .{ .wormholes = &cyclic_wh },
+        .{ .max_duration = 1.5 },
+    );
+    try testing.expectEqual(ShotOutcome.expired, cyclic_res.outcome);
+    try testing.expect(cyclic_res.warps_total >= 4);
+
+    // 3. simulateFromTee records consecutive entry -> exit warp jump points without transit clutter.
+    const jump_wh = [_]WormholePairBody{
+        .{
+            .pair_id = 0,
+            .radius = 24.0,
+            .motion_a = .{ .static = .{ .x = 300.0, .y = 360.0 } },
+            .motion_b = .{ .static = .{ .x = 780.0, .y = 200.0 } },
+        },
+    };
+    const jump_target = [_]ColliderBody{
+        .{
+            .entity_id = 99,
+            .shape = .{ .circle = 28.0 },
+            .motion = .{ .static = .{ .x = 1020.0, .y = 200.0 } },
+            .preview_outcome = .hit_target,
+        },
+    };
+    const tee_res = simulateFromTee(
+        .{ .tee_y = 360.0, .angle = 0.0, .power = 0.6, .fire_time = 0.0 },
+        .{ .colliders = &jump_target, .wormholes = &jump_wh },
+        .{ .record_points = true },
+    );
+    try testing.expectEqual(ShotOutcome.hit_target, tee_res.outcome);
+    try testing.expectEqual(@as(u32, 1), tee_res.warps_total);
+    var jump_breaks: usize = 0;
+    const pts = tee_res.pointSlice();
+    for (1..pts.len) |i| {
+        if (pts[i - 1].distSq(pts[i]) > 95.0 * 95.0) jump_breaks += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), jump_breaks);
 }
 
 test "buildAimRay - straight gravity-free 2-point ray scaled by power with no outcome prediction" {

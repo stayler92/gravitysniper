@@ -810,7 +810,8 @@ test "Game - live ECS reflector bounce and wormhole warp emit RenderEvents" {
     game.setInput(.{});
 
     var saw_reflected = false;
-    var saw_warped = false;
+    var enter_seq: ?u64 = null;
+    var exit_seq: ?u64 = null;
     var last_seq: u64 = 0;
 
     for (0..220) |_| {
@@ -820,7 +821,8 @@ test "Game - live ECS reflector bounce and wormhole warp emit RenderEvents" {
             last_seq = ev.seq;
             switch (ev.payload) {
                 .reflected => saw_reflected = true,
-                .warped => saw_warped = true,
+                .warp_entered => enter_seq = ev.seq,
+                .warp_exited => exit_seq = ev.seq,
                 else => {},
             }
         }
@@ -828,7 +830,8 @@ test "Game - live ECS reflector bounce and wormhole warp emit RenderEvents" {
     }
 
     try testing.expect(saw_reflected);
-    try testing.expect(saw_warped);
+    try testing.expect(enter_seq != null and exit_seq != null);
+    try testing.expect(enter_seq.? < exit_seq.?);
     try testing.expectEqual(types.RunPhase.hole_clear, game.runState().phase);
 }
 
@@ -1159,4 +1162,198 @@ test "Game - launcher aiming ramps up on hold, resets on release/reverse/windup,
     game.setAimParams(.{ .min_speed = 0.4, .max_speed = 1.6, .ramp_duration = 0.0 });
     game.setInput(.{ .aim_cw = true });
     try testing.expectApproxEqAbs(@as(f32, 1.6) * types.FIXED_DT, try stepTickAndAngle(&game), 1e-6);
+}
+
+test "Game - wormhole transit preserves live-vs-preview parity across moving obstacles, sub-tick alpha, and non-playing freeze" {
+    const physics = @import("physics.zig");
+    var game = try Game.init(testing.allocator, .{});
+    defer game.deinit();
+
+    var hole: types.HoleSpec = .{
+        .hole_index = 1,
+        .name = types.HoleName.fromSlice("Moving Transit Parity"),
+        .par = 2,
+        .tee_y = 360.0,
+        .wormhole_count = 1,
+        .target_count = 1,
+    };
+    hole.wormholes[0] = .{
+        .pair_id = 0,
+        .radius = 24.0,
+        .motion_a = .{ .static = .{ .x = 280.0, .y = 360.0 } },
+        .motion_b = .{ .patrol = .{
+            .origin = .{ .x = 760.0, .y = 260.0 },
+            .delta = .{ .x = 0.0, .y = 70.0 },
+            .freq_hz = 0.4,
+            .phase = 0.2,
+        } },
+    };
+    // Moving target positioned along the post-exit path after windup + 8-tick transit.
+    hole.targets[0] = .{
+        .radius = 34.0,
+        .motion = .{ .patrol = .{
+            .origin = .{ .x = 980.0, .y = 290.0 },
+            .delta = .{ .x = 0.0, .y = 65.0 },
+            .freq_hz = 0.35,
+            .phase = 0.0,
+        } },
+    };
+
+    var bufs: physics.FieldBuffers = .{};
+    const field = physics.packHoleBodies(&hole, .{}, &bufs);
+
+    try game.startPracticeSpec(hole);
+    try game.setSniperPose(.{ .aim_angle = 0.0, .power = 0.6 });
+    const predicted = physics.simulateFromTee(.{
+        .tee_y = hole.tee_y,
+        .angle = 0.0,
+        .power = 0.6,
+        .fire_time = game.stageClock().stage_time,
+    }, field, .{});
+    try testing.expectEqual(@as(u32, 1), predicted.warps_total);
+
+    game.setInput(.{ .fire = true });
+    var enter_tick: ?u64 = null;
+    var exit_tick: ?u64 = null;
+    var enter_seq: ?u64 = null;
+    var exit_seq: ?u64 = null;
+    var last_seq: u64 = 0;
+    var saw_transit_interpolation = false;
+    var saw_post_exit_view = false;
+
+    for (0..180) |_| {
+        _ = try game.stepTick();
+        game.setInput(.{});
+        const snap = game.renderSnapshot();
+        for (snap.eventSlice()) |ev| {
+            if (ev.seq <= last_seq) continue;
+            last_seq = ev.seq;
+            switch (ev.payload) {
+                .warp_entered => {
+                    enter_tick = snap.tick;
+                    enter_seq = ev.seq;
+                },
+                .warp_exited => {
+                    exit_tick = snap.tick;
+                    exit_seq = ev.seq;
+                },
+                else => {},
+            }
+        }
+
+        if (snap.projectile.wormhole_transit) |tr0| {
+            try testing.expect(!snap.projectile.inFlight());
+            try game.refreshSnapshot(0.5);
+            const tr_mid = game.renderSnapshot().projectile.wormhole_transit.?;
+            try game.refreshSnapshot(1.0);
+            const tr_end = game.renderSnapshot().projectile.wormhole_transit.?;
+            try testing.expect(tr_mid.progress > tr0.progress);
+            try testing.expect(tr_end.progress > tr_mid.progress);
+
+            // Freeze progress when phase is not `.playing` (paused / non-playing state).
+            const prev_phase = game.world.stores.run.get().phase;
+            game.world.stores.run.getMut().phase = .idle;
+            try game.refreshSnapshot(0.9);
+            const tr_frozen = game.renderSnapshot().projectile.wormhole_transit.?;
+            try testing.expectApproxEqAbs(tr0.progress, tr_frozen.progress, 1e-6);
+            game.world.stores.run.getMut().phase = prev_phase;
+            try game.refreshSnapshot(0.0);
+
+            saw_transit_interpolation = true;
+        } else if (exit_tick != null and snap.projectile.inFlight()) {
+            const ex0 = snap.projectile.last_warp_exit.?;
+            try game.refreshSnapshot(0.5);
+            const ex_mid = game.renderSnapshot().projectile.last_warp_exit.?;
+            try testing.expect(ex_mid.since_exit > ex0.since_exit);
+            try game.refreshSnapshot(0.0);
+            saw_post_exit_view = true;
+        }
+
+        if (!game.renderSnapshot().projectile.active and enter_tick != null) break;
+    }
+
+    try testing.expect(saw_transit_interpolation);
+    try testing.expect(saw_post_exit_view);
+    try testing.expect(enter_tick != null and exit_tick != null);
+    try testing.expectEqual(@as(u64, types.wormholeTransitTicks(types.FIXED_DT)), exit_tick.? - enter_tick.?);
+    try testing.expect(enter_seq.? < exit_seq.?);
+    try testing.expectEqual(predicted.outcome, game.runState().last_outcome);
+
+    const trail = game.renderSnapshot().active_trail.slice();
+    try testing.expectApproxEqAbs(@as(f32, 0.0), predicted.final_pos.dist(trail[trail.len - 1]), 1e-3);
+}
+
+test "Game - aborting mid-wormhole-transit emits no warp_exited or post-exit ghost trail" {
+    var game = try initTestGame(testing.allocator);
+    defer game.deinit();
+
+    var hole: types.HoleSpec = .{
+        .hole_index = 1,
+        .name = types.HoleName.fromSlice("Mid-Transit Abort"),
+        .par = 2,
+        .tee_y = 360.0,
+        .wormhole_count = 1,
+        .target_count = 1,
+    };
+    hole.wormholes[0] = .{
+        .pair_id = 0,
+        .radius = 24.0,
+        .motion_a = .{ .static = .{ .x = 260.0, .y = 360.0 } },
+        .motion_b = .{ .static = .{ .x = 840.0, .y = 180.0 } },
+    };
+    hole.targets[0] = .{
+        .radius = 26.0,
+        .motion = .{ .static = .{ .x = 1040.0, .y = 180.0 } },
+    };
+
+    try game.startPracticeSpec(hole);
+    try game.setSniperPose(.{ .aim_angle = 0.0, .power = 0.55 });
+    game.setInput(.{ .fire = true });
+
+    var entered = false;
+    for (0..80) |_| {
+        _ = try game.stepTick();
+        game.setInput(.{});
+        if (game.renderSnapshot().projectile.wormhole_transit != null) {
+            entered = true;
+            break;
+        }
+    }
+    try testing.expect(entered);
+
+    // Step two more ticks inside transit, then abort before release.
+    _ = try game.stepTick();
+    _ = try game.stepTick();
+    try testing.expect(game.renderSnapshot().projectile.wormhole_transit != null);
+
+    game.setInput(.{ .abort_shot = true });
+    _ = try game.stepTick();
+    game.setInput(.{});
+
+    const snap = game.renderSnapshot();
+    try testing.expect(!snap.projectile.active);
+    try testing.expectEqual(types.ShotOutcome.aborted, snap.last_outcome);
+
+    var saw_enter = false;
+    var saw_exit = false;
+    var saw_abort = false;
+    for (snap.eventSlice()) |ev| {
+        switch (ev.payload) {
+            .warp_entered => saw_enter = true,
+            .warp_exited => saw_exit = true,
+            .impact => |imp| if (imp.outcome == .aborted) {
+                saw_abort = true;
+            },
+            else => {},
+        }
+    }
+    try testing.expect(saw_enter);
+    try testing.expect(!saw_exit);
+    try testing.expect(saw_abort);
+
+    // Ghost trail must only contain pre-entry points (all x < 400, nowhere near Mouth B at x = 840).
+    try testing.expectEqual(@as(usize, 1), snap.ghost_count);
+    for (snap.ghostSlice()[0].slice()) |pt| {
+        try testing.expect(pt.x < 400.0);
+    }
 }

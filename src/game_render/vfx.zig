@@ -186,11 +186,19 @@ pub const VfxState = struct {
                 const normal = std.math.atan2(rf.normal.y, rf.normal.x);
                 self.spawnBurstParticles(pos, 3, 120, normal, 1.8, .spark_arc, st.reflector_cap, 0.18);
             },
-            .warped => |wp| {
-                const entry: WorldPos = .{ .x = wp.from_pos.x, .y = wp.from_pos.y };
-                const exit: WorldPos = .{ .x = wp.to_pos.x, .y = wp.to_pos.y };
-                self.spawnRing(entry, 16, 2, 1.6, 0.2, 32, 0, st.gate);
-                self.spawnRing(exit, 2, 20, 1.6, 0.24, 32, 0, st.gate);
+            .warp_entered => |we| {
+                const r = findWormholeRadius(snap, we.pair_id);
+                const pos: WorldPos = .{ .x = we.pos.x, .y = we.pos.y };
+                const heading = std.math.atan2(we.dir.y, we.dir.x);
+                self.spawnRing(pos, r * 0.85, 2.0, 1.6, 0.20, 32, 0, st.gate);
+                self.spawnBurstParticles(pos, 4, 95, heading, 1.1, .spark_arc, st.gate_mark, 0.18);
+            },
+            .warp_exited => |wx| {
+                const r = findWormholeRadius(snap, wx.pair_id);
+                const pos: WorldPos = .{ .x = wx.to_pos.x, .y = wx.to_pos.y };
+                const heading = std.math.atan2(wx.dir.y, wx.dir.x);
+                self.spawnRing(pos, r * 0.20, r * 1.15, 1.6, 0.24, 32, 0, st.gate);
+                self.spawnBurstParticles(pos, 5, 145, heading, 0.95, .spark_arc, st.gate_mark, 0.22);
             },
             .impact => |imp| {
                 const pos: WorldPos = .{ .x = imp.pos.x, .y = imp.pos.y };
@@ -229,6 +237,13 @@ pub const VfxState = struct {
                 }
             },
         }
+    }
+
+    fn findWormholeRadius(snap: *const RenderSnapshot, pair_id: u8) f32 {
+        for (snap.wormholeSlice()) |pair| {
+            if (pair.pair_id == pair_id) return pair.radius;
+        }
+        return 22.0;
     }
 
     fn spawnSprite(self: *VfxState, pos: WorldPos, size_world: f32, rotation: f32, tint: Color, desc: ClipDesc) void {
@@ -479,21 +494,66 @@ test "VfxState consumes RenderEvents idempotently and advances impact VFX across
     try testing.expectEqual(@as(f32, 0.0), vfx.shake_trauma);
 }
 
-test "VfxState emits non-terminal feedback for reflected and warped events" {
+test "VfxState emits distinct entry and exit warp feedback and preserves exit VFX past immediate impact" {
     var snap: RenderSnapshot = .{};
+    snap.wormholes[0] = .{
+        .pair_id = 0,
+        .pos_a = .{ .x = 500.0, .y = 200.0 },
+        .pos_b = .{ .x = 800.0, .y = 480.0 },
+        .radius = 24.0,
+    };
+    snap.wormhole_count = 1;
     snap.events[0] = .{
         .seq = 1,
         .payload = .{ .reflected = .{ .pos = .{ .x = 420.0, .y = 200.0 }, .normal = .{ .x = 0.0, .y = 1.0 } } },
     };
     snap.events[1] = .{
         .seq = 2,
-        .payload = .{ .warped = .{ .from_pos = .{ .x = 500.0, .y = 200.0 }, .to_pos = .{ .x = 800.0, .y = 480.0 }, .pair_id = 0 } },
+        .payload = .{ .warp_entered = .{
+            .pos = .{ .x = 476.0, .y = 200.0 },
+            .dir = .{ .x = 1.0, .y = 0.0 },
+            .pair_id = 0,
+            .endpoint = .a,
+        } },
     };
     snap.event_count = 2;
 
     var vfx = VfxState.init();
     vfx.update(&snap, 0.016);
-    try testing.expect(vfx.activeEffectCount() == 5);
+    // 3 reflect sparks + 1 collapsing intake ring + 4 intake flecks = 8 active effects.
+    try testing.expectEqual(@as(usize, 8), vfx.activeEffectCount());
+    try testing.expect(vfx.rings[0].active);
+    try testing.expect(vfx.rings[0].start_r > vfx.rings[0].end_r); // collapsing intake ring
+
+    // Release tick emits warp_exited followed immediately by a target hit on the same frame.
+    snap.events[2] = .{
+        .seq = 3,
+        .payload = .{ .warp_exited = .{
+            .from_pos = .{ .x = 476.0, .y = 200.0 },
+            .to_pos = .{ .x = 826.0, .y = 480.0 },
+            .dir = .{ .x = 1.0, .y = 0.0 },
+            .pair_id = 0,
+            .endpoint = .b,
+        } },
+    };
+    snap.events[3] = .{
+        .seq = 4,
+        .payload = .{ .impact = .{ .pos = .{ .x = 860.0, .y = 480.0 }, .outcome = .hit_target } },
+    };
+    snap.event_count = 4;
+    snap.phase = .hole_clear;
+
+    vfx.update(&snap, 0.016);
+    // Expanding exit ring exists alongside collapsing intake ring and target impact ring.
+    try testing.expect(vfx.rings[1].active);
+    try testing.expect(vfx.rings[1].end_r > vfx.rings[1].start_r); // expanding exit ring
+    const count_at_clear = vfx.activeEffectCount();
+    try testing.expect(count_at_clear > 10);
+
+    // Exit VFX continues advancing cleanly across subsequent display frames while on hole_clear.
+    vfx.update(&snap, 0.05);
+    try testing.expect(vfx.rings[1].active);
+    try testing.expect(vfx.rings[1].age > 0.05);
 }
 
 test "VfxState emits distinct feedback for hit_block versus block_destroyed" {

@@ -181,11 +181,13 @@ test "GameAudio consumes RenderSnapshot events idempotently with spatial pan and
     var snap: RenderSnapshot = .{ .phase = .playing };
     snap.events[0] = .{ .seq = 1, .payload = .{ .shot_fired = .{ .pos = .{ .x = 72, .y = 360 }, .aim_angle = 0.0, .power = 0.9 } } };
     snap.events[1] = .{ .seq = 2, .payload = .{ .reflected = .{ .pos = .{ .x = 120, .y = 360 }, .normal = .{ .x = 0, .y = 1 } } } };
-    snap.events[2] = .{ .seq = 3, .payload = .{ .warped = .{ .from_pos = .{ .x = 400, .y = 360 }, .to_pos = .{ .x = 800, .y = 360 }, .pair_id = 2 } } };
-    snap.events[3] = .{ .seq = 4, .payload = .{ .impact = .{ .pos = .{ .x = 1100, .y = 360 }, .outcome = .hit_target } } };
-    snap.event_count = 4;
+    snap.events[2] = .{ .seq = 3, .payload = .{ .warp_entered = .{ .pos = .{ .x = 400, .y = 360 }, .dir = .{ .x = 1, .y = 0 }, .pair_id = 2, .endpoint = .a } } };
+    snap.events[3] = .{ .seq = 4, .payload = .{ .warp_exited = .{ .from_pos = .{ .x = 400, .y = 360 }, .to_pos = .{ .x = 800, .y = 360 }, .dir = .{ .x = 1, .y = 0 }, .pair_id = 2, .endpoint = .b } } };
+    snap.events[4] = .{ .seq = 5, .payload = .{ .impact = .{ .pos = .{ .x = 1100, .y = 360 }, .outcome = .hit_target } } };
+    snap.event_count = 5;
 
     audio.update(.{ .snapshot = &snap, .dt = 0.016 });
+    // warp_exited must not double-trigger wormhole_warp (4 cues total).
     try testing.expectEqual(@as(usize, 4), nb.played_history.items.len);
 
     // Reflection near left side has negative pan; target impact near right side has positive pan.

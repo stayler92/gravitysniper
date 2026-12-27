@@ -77,17 +77,38 @@ pub const SniperView = struct {
     power: f32 = types.DEFAULT_POWER,
 };
 
+pub const WormholeTransitView = struct {
+    pair_id: u8 = 0,
+    entry_endpoint: types.WormholeEndpoint = .a,
+    exit_endpoint: types.WormholeEndpoint = .b,
+    entry_pos: Vec2 = .{},
+    entry_angle: f32 = 0.0,
+    dir: Vec2 = .{ .x = 1.0, .y = 0.0 },
+    progress: f32 = 0.0,
+};
+
+pub const LastWarpExitView = struct {
+    pair_id: u8 = 0,
+    exit_endpoint: types.WormholeEndpoint = .b,
+    dir: Vec2 = .{ .x = 1.0, .y = 0.0 },
+    since_exit: f32 = 0.0,
+};
+
 pub const ProjectileView = struct {
     launch_power: f32 = types.DEFAULT_POWER,
     /// Normalized chamber travel. Null once the ball has left the barrel.
     windup_progress: ?f32 = null,
+    /// Active synchronized wormhole transit view. Null outside wormhole passage.
+    wormhole_transit: ?WormholeTransitView = null,
+    /// Most recent wormhole exit timing and geometry for stateless post-exit visuals.
+    last_warp_exit: ?LastWarpExitView = null,
     active: bool = false,
     pos: Vec2 = .{},
     vel: Vec2 = .{},
     flight_time: f32 = 0.0,
 
     pub fn inFlight(self: ProjectileView) bool {
-        return self.active and self.windup_progress == null;
+        return self.active and self.windup_progress == null and self.wormhole_transit == null;
     }
 };
 

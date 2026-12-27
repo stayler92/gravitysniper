@@ -217,7 +217,30 @@ pub const FIXED_DT: f32 = 1.0 / 60.0;
 pub const PHYSICS_SUBSTEPS: u32 = 4;
 pub const MAX_FLIGHT_SECONDS: f32 = 8.0;
 pub const MAX_SUBSTEP_BOUNCES: usize = 4;
-pub const MAX_SUBSTEP_WARPS: usize = 2;
+pub const WORMHOLE_TRANSIT_SECONDS: f32 = 0.130;
+
+/// Deterministic bounded wormhole passage state shared between `physics.ProjectileState`
+/// and ECS `components.Projectile`.
+pub const WormholeTransit = struct {
+    pair_id: u8,
+    entry_endpoint: WormholeEndpoint,
+    exit_endpoint: WormholeEndpoint,
+    entry_pos: Vec2,
+    /// Angle on the entry rim relative to the entry mouth center at contact time.
+    entry_angle: f32,
+    ticks: u32,
+    elapsed: u32 = 0,
+
+    pub fn progress(self: WormholeTransit, alpha: f32) f32 {
+        if (self.ticks == 0) return 1.0;
+        return std.math.clamp(
+            (@as(f32, @floatFromInt(self.elapsed)) + std.math.clamp(alpha, 0.0, 1.0)) /
+                @as(f32, @floatFromInt(self.ticks)),
+            0.0,
+            1.0,
+        );
+    }
+};
 
 /// Course & leaderboard fixed capacity bounds.
 pub const MAX_COURSE_HOLES: usize = 32;
@@ -611,6 +634,10 @@ pub fn windupTicks(power: f32, dt: f32) u32 {
     return @intFromFloat(@max(1, @round(windupDuration(power) / dt)));
 }
 
+pub fn wormholeTransitTicks(dt: f32) u32 {
+    return @intFromFloat(@max(1.0, @round(WORMHOLE_TRANSIT_SECONDS / dt)));
+}
+
 pub fn launchSpeedFromPower(power: f32) f32 {
     const p = std.math.clamp(power, 0.0, 1.0);
     return MIN_LAUNCH_SPEED + (MAX_LAUNCH_SPEED - MIN_LAUNCH_SPEED) * p;
@@ -789,4 +816,25 @@ test "AimParams & AxisRamp - fine start, smooth ramp, max speed saturation, and 
     const linear: AimParams = .{ .min_speed = 0.2, .max_speed = 1.5, .ramp_duration = 0.0 };
     var lin_ramp: AxisRamp = .{};
     try testing.expectApproxEqAbs(@as(f32, 1.5) * FIXED_DT, lin_ramp.step(1, FIXED_DT, linear), 1e-6);
+}
+
+test "wormholeTransitTicks and WormholeTransit.progress stay bounded across dt values" {
+    const testing = std.testing;
+    try testing.expectEqual(@as(u32, 8), wormholeTransitTicks(FIXED_DT));
+    try testing.expectEqual(@as(u32, 16), wormholeTransitTicks(FIXED_DT * 0.5));
+    try testing.expectEqual(@as(u32, 1), wormholeTransitTicks(0.5));
+
+    const tr: WormholeTransit = .{
+        .pair_id = 0,
+        .entry_endpoint = .a,
+        .exit_endpoint = .b,
+        .entry_pos = .{ .x = 300.0, .y = 200.0 },
+        .entry_angle = std.math.pi,
+        .ticks = 8,
+        .elapsed = 3,
+    };
+    try testing.expectApproxEqAbs(@as(f32, 3.0 / 8.0), tr.progress(0.0), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 3.5 / 8.0), tr.progress(0.5), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 4.0 / 8.0), tr.progress(1.0), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 3.0 / 8.0), tr.progress(-0.2), 1e-6);
 }

@@ -11,6 +11,7 @@ const types = gravity_sniper.types;
 const ShotFrame = @import("shot_frame.zig");
 const launcher = @import("launcher.zig");
 const ball = @import("ball.zig");
+const wormhole = @import("wormhole.zig");
 const RenderSnapshot = gravity_sniper.RenderSnapshot;
 
 pub const Color = zrend.Color;
@@ -137,7 +138,7 @@ pub fn drawWorld(
     const arena_rect = vp.drawRect();
     try drawSpeedZones(vp, snap, st, batch);
     try drawGhostTrails(vp, snap, st, batch);
-    try drawWormholes(vp, snap, st, batch);
+    try wormhole.drawPortals(vp, Layer.wormholes, snap, opts.display_time, st, batch);
     try drawGravityWells(vp, snap, opts.display_time, well_shader, st, batch);
     try drawBlocks(vp, snap, st, batch);
     try drawReflectors(vp, snap, st, batch);
@@ -147,6 +148,7 @@ pub fn drawWorld(
         const frame = ShotFrame.init(batch, Layer.sniper, vp, snap.sniper.pos, snap.sniper.aim_angle);
         try launcher.draw(frame, snap, opts.display_time, st);
     }
+    try wormhole.drawTransit(vp, Layer.projectile, snap, st, batch);
     try drawActiveProjectile(vp, snap, st, batch);
     try batch.drawRectOutline(Layer.arena_border, arena_rect, @max(1.0, vp.scale), st.border);
 
@@ -252,22 +254,6 @@ fn drawSpeedZones(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const
         const stroke = @max(1.0, 1.8 * unit);
         try batch.drawLine(layer, .{ .x = c.x - a, .y = c.y }, .{ .x = c.x + a, .y = c.y }, stroke, col);
         if (boost) try batch.drawLine(layer, .{ .x = c.x, .y = c.y - a }, .{ .x = c.x, .y = c.y + a }, stroke, col);
-    }
-}
-
-fn drawWormholes(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
-    // Pair order is stable even when a level uses nonsequential IDs.
-    for (snap.wormholeSlice(), 1..) |pair, marks| {
-        const r = vp.scaleLen(pair.radius);
-        for ([_]types.Vec2{ pair.pos_a, pair.pos_b }) |pos| {
-            const c = vp.toScreen(vecToWorld(pos));
-            try batch.drawCircle(Layer.wormholes, c, r, st.gate_core, 48);
-            try batch.drawCircleOutline(Layer.wormholes, c, r, @max(1.2, vp.scaleLen(1.55)), st.gate, 48);
-            for (0..marks) |i| {
-                const x = c.x + centeredIndex(i, marks) * 0.31 * r - 0.10 * r;
-                try curvedMark(batch, Layer.wormholes, .{ .x = x, .y = c.y }, 0.39 * r, 0.28 * r, @max(1.15, vp.scaleLen(2.2)), st.gate_mark);
-            }
-        }
     }
 }
 

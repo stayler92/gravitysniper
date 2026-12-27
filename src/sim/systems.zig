@@ -344,7 +344,7 @@ pub const SniperControlSystem = struct {
 
 /// Integrates active projectiles under all live obstacles (Black/White Holes, Reflectors,
 /// Accelerator/Decelerator Speed Zones, Wormhole Pairs, and Colliders), emitting
-/// `.reflected` / `.warped` render events and terminal `HitEvent`s.
+/// `.reflected` / `.warp_entered` / `.warp_exited` render events and terminal `HitEvent`s.
 pub const ProjectilePhysicsSystem = struct {
     pub fn run(
         ctx: SimCtx,
@@ -405,10 +405,12 @@ pub const ProjectilePhysicsSystem = struct {
             }
             p_comp.snapshotPrev();
 
+            const flight_time_before_tick = proj.flight_time;
             var state: physics.ProjectileState = .{
                 .pos = p_comp.toVec2(),
                 .vel = v_comp.toVec2(),
                 .flight_time = proj.flight_time,
+                .wormhole_transit = proj.wormhole_transit,
                 .ignore_wormhole_pair = proj.ignore_wormhole_pair,
                 .ignore_wormhole_endpoint = proj.ignore_wormhole_endpoint,
             };
@@ -420,7 +422,27 @@ pub const ProjectilePhysicsSystem = struct {
                 types.MAX_FLIGHT_SECONDS,
             );
 
-            // Emit non-terminal reflection and wormhole warp events & trail markers.
+            // Emit non-terminal warp exit, reflection, and warp entry events & trail markers
+            // in chronological order within the tick.
+            if (step.warp_exited) |ex| {
+                active_trail.pushBreak(ex.to_pos);
+                // Prevent interpolation streaking across the map on warp release tick.
+                p_comp.prev_x = ex.to_pos.x;
+                p_comp.prev_y = ex.to_pos.y;
+                proj.last_warp_exit = .{
+                    .pair_id = ex.pair_id,
+                    .exit_endpoint = ex.endpoint,
+                    .dir = ex.dir,
+                    .exit_flight_time = flight_time_before_tick,
+                };
+                _ = render_events.push(.{ .warp_exited = .{
+                    .from_pos = ex.from_pos,
+                    .to_pos = ex.to_pos,
+                    .dir = ex.dir,
+                    .pair_id = ex.pair_id,
+                    .endpoint = ex.endpoint,
+                } });
+            }
             for (step.bounceSlice()) |b| {
                 active_trail.push(b.pos);
                 _ = render_events.push(.{ .reflected = .{
@@ -428,22 +450,20 @@ pub const ProjectilePhysicsSystem = struct {
                     .normal = b.normal,
                 } });
             }
-            for (step.warpSlice()) |w| {
-                active_trail.push(w.from_pos);
-                active_trail.pushBreak(w.to_pos);
-                // Prevent interpolation streaking across the map on warp tick.
-                p_comp.prev_x = w.to_pos.x;
-                p_comp.prev_y = w.to_pos.y;
-                _ = render_events.push(.{ .warped = .{
-                    .from_pos = w.from_pos,
-                    .to_pos = w.to_pos,
-                    .pair_id = w.pair_id,
+            if (step.warp_entered) |en| {
+                active_trail.push(en.pos);
+                _ = render_events.push(.{ .warp_entered = .{
+                    .pos = en.pos,
+                    .dir = en.dir,
+                    .pair_id = en.pair_id,
+                    .endpoint = en.endpoint,
                 } });
             }
 
             p_comp.setVec2(state.pos);
             v_comp.* = Velocity.fromVec2(state.vel);
             proj.flight_time = state.flight_time;
+            proj.wormhole_transit = state.wormhole_transit;
             proj.ignore_wormhole_pair = state.ignore_wormhole_pair;
             proj.ignore_wormhole_endpoint = state.ignore_wormhole_endpoint;
             proj.sample_tick += 1;
@@ -485,7 +505,7 @@ pub const ProjectilePhysicsSystem = struct {
                     state.pos.y,
                     proj.flight_time,
                 });
-            } else if (proj.sample_tick % 2 == 0) {
+            } else if (state.wormhole_transit == null and proj.sample_tick % 2 == 0) {
                 active_trail.push(state.pos);
             }
         }

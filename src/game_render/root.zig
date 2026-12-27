@@ -13,6 +13,7 @@ pub const style = @import("style.zig");
 pub const grid = @import("grid.zig");
 pub const background = @import("background.zig");
 pub const world_pass = @import("world_pass.zig");
+pub const wormhole = @import("wormhole.zig");
 pub const vfx = @import("vfx.zig");
 pub const vfx_atlas = @import("vfx_atlas.zig");
 pub const clay_pass = @import("clay_pass.zig");
@@ -710,6 +711,137 @@ test "GamePipeline renders across varied swapchain sizes, decoupled .scene + blo
         try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
         try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
     }
+}
+
+test "GamePipeline renders 1 to 4 wormhole pairs across approach, mid-transit, and post-exit without leaks" {
+    const ui_shell = @import("../ui/shell.zig");
+    const types = gravity_sniper.types;
+    const allocator = testing.allocator;
+
+    var nb = zrend.NullBackend.init(allocator);
+    defer nb.deinit();
+
+    var proc_atlas = try ProceduralAtlas.init(allocator);
+    defer proc_atlas.deinit(allocator);
+
+    const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
+    defer nb.destroyTexture(font_tex);
+
+    var font_set = try ui_fonts.FontSet.initMonospace(allocator, font_tex, 1.0);
+    defer font_set.deinit(allocator, null);
+    ui_fonts.setActiveFonts(&font_set);
+    defer ui_fonts.setActiveFonts(null);
+
+    var pipe = try initGamePipeline(zrend.NullBackend, allocator, &nb, &proc_atlas, 1280, 800, headlessShaders());
+    defer pipe.deinit(&nb);
+
+    var ui = try ui_shell.UiShell.init(allocator, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
+    defer ui.deinit();
+
+    var game = try gravity_sniper.Game.init(allocator, .{});
+    defer game.deinit();
+
+    var hole: types.HoleSpec = .{
+        .hole_index = 1,
+        .name = types.HoleName.fromSlice("Four Pair Aperture Test"),
+        .par = 2,
+        .tee_y = 360.0,
+        .wormhole_count = 4,
+        .target_count = 1,
+    };
+    // Pair 0 lies along the shot path; Pairs 1..3 exercise 2-, 3-, and 4-node orbital sigils.
+    hole.wormholes[0] = .{
+        .pair_id = 0,
+        .radius = 24.0,
+        .motion_a = .{ .static = .{ .x = 280.0, .y = 360.0 } },
+        .motion_b = .{ .static = .{ .x = 760.0, .y = 220.0 } },
+    };
+    hole.wormholes[1] = .{
+        .pair_id = 1,
+        .radius = 22.0,
+        .motion_a = .{ .static = .{ .x = 420.0, .y = 140.0 } },
+        .motion_b = .{ .static = .{ .x = 960.0, .y = 560.0 } },
+    };
+    hole.wormholes[2] = .{
+        .pair_id = 2,
+        .radius = 22.0,
+        .motion_a = .{ .static = .{ .x = 520.0, .y = 560.0 } },
+        .motion_b = .{ .static = .{ .x = 980.0, .y = 140.0 } },
+    };
+    hole.wormholes[3] = .{
+        .pair_id = 3,
+        .radius = 22.0,
+        .motion_a = .{ .static = .{ .x = 640.0, .y = 520.0 } },
+        .motion_b = .{ .static = .{ .x = 640.0, .y = 140.0 } },
+    };
+    hole.targets[0] = .{
+        .radius = 28.0,
+        .motion = .{ .static = .{ .x = 1040.0, .y = 220.0 } },
+    };
+
+    try game.startPracticeSpec(hole);
+    try game.setSniperPose(.{ .aim_angle = 0.0, .power = 0.6 });
+
+    var vfx_state = VfxState.init();
+    const kb = ui_shell.ActionKeyNames.defaults();
+    vfx_state.update(game.renderSnapshot(), types.FIXED_DT);
+
+    game.setInput(.{ .fire = true });
+
+    var rendered_approach = false;
+    var rendered_transit = false;
+    var rendered_post_exit = false;
+    var frame_idx: u32 = 1;
+
+    for (0..180) |_| {
+        _ = try game.stepTick();
+        game.setInput(.{});
+        const snap = game.renderSnapshot();
+        vfx_state.update(snap, types.FIXED_DT);
+
+        const is_approach = !rendered_approach and snap.projectile.inFlight() and snap.projectile.last_warp_exit == null and snap.projectile.pos.x > 210.0;
+        const is_transit = !rendered_transit and snap.projectile.wormhole_transit != null and snap.projectile.wormhole_transit.?.progress >= 0.35;
+        const is_post_exit = !rendered_post_exit and snap.projectile.inFlight() and snap.projectile.last_warp_exit != null;
+
+        if (is_approach or is_transit or is_post_exit) {
+            const view: ui_shell.UiView = .{
+                .snapshot = snap,
+                .bindings = &kb,
+                .ui_time = vfx_state.elapsed_time,
+                .hint_mode = .gameplay,
+            };
+            ui.beginFrame(.{ .width = 1280, .height = 800 }, .{}, frame_idx);
+            ui_shell.screens.hud.build(&ui, view);
+            ui.endFrame(view.floatingView());
+            frame_idx += 1;
+
+            const ctx: FrameCtx = .{
+                .snapshot = snap,
+                .playfield_slot = toZrendRect(ui.playfieldBoxPhysical()),
+                .shake_offset = vfx_state.shakeOffset(),
+                .display_time = vfx_state.elapsed_time,
+                .clay_commands = ui.renderCommands(),
+                .fonts = &font_set,
+                .vfx = &vfx_state,
+            };
+            try pipe.renderFrame(&nb, 1280, 800, &ctx);
+            try testing.expectEqual(PIPELINE_PASS_COUNT, nb.stats.pass_count);
+            try testing.expect(nb.stats.triangle_count > 4500);
+            try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);
+            try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
+            try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+
+            if (is_approach) rendered_approach = true;
+            if (is_transit) rendered_transit = true;
+            if (is_post_exit) rendered_post_exit = true;
+        }
+
+        if (rendered_approach and rendered_transit and rendered_post_exit) break;
+    }
+
+    try testing.expect(rendered_approach);
+    try testing.expect(rendered_transit);
+    try testing.expect(rendered_post_exit);
 }
 
 test {

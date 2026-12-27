@@ -97,13 +97,27 @@ pub fn writeSnapshotJson(session: anytype, jw: *std.json.Stringify) !void {
                 try jw.objectField("normal");
                 try jw.write(rf.normal);
             },
-            .warped => |wp| {
-                try jw.objectField("from_pos");
-                try jw.write(wp.from_pos);
-                try jw.objectField("to_pos");
-                try jw.write(wp.to_pos);
+            .warp_entered => |we| {
+                try jw.objectField("pos");
+                try jw.write(we.pos);
+                try jw.objectField("dir");
+                try jw.write(we.dir);
                 try jw.objectField("pair_id");
-                try jw.write(wp.pair_id);
+                try jw.write(we.pair_id);
+                try jw.objectField("endpoint");
+                try jw.write(@tagName(we.endpoint));
+            },
+            .warp_exited => |wx| {
+                try jw.objectField("from_pos");
+                try jw.write(wx.from_pos);
+                try jw.objectField("to_pos");
+                try jw.write(wx.to_pos);
+                try jw.objectField("dir");
+                try jw.write(wx.dir);
+                try jw.objectField("pair_id");
+                try jw.write(wx.pair_id);
+                try jw.objectField("endpoint");
+                try jw.write(@tagName(wx.endpoint));
             },
             .impact => |imp| {
                 try jw.objectField("pos");

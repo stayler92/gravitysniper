@@ -8,6 +8,7 @@ const ecs = @import("ecs");
 const sim_log = @import("log.zig");
 const types = @import("types.zig");
 const components = @import("components.zig");
+const snapshot = @import("snapshot.zig");
 const world_mod = @import("world.zig");
 const systems = @import("systems.zig");
 
@@ -231,15 +232,34 @@ pub const RenderSystem = struct {
         for (projectiles.entities(), projectiles.values()) |eid, pr| {
             const p = positions.get(eid) orelse continue;
             const v = velocities.get(eid) orelse continue;
+            const vel = v.toVec2();
             const proj_pos = if (interpolate) p.lerpVec2(alpha) else p.toVec2();
+            // Match the age of the interpolated head, including the release frame.
+            const interp_flight_time = if (interpolate) @max(@as(f32, 0.0), pr.flight_time - (1.0 - alpha) * ctx.dt) else pr.flight_time;
+            const transit_view: ?snapshot.WormholeTransitView = if (pr.wormhole_transit) |tr| .{
+                .pair_id = tr.pair_id,
+                .entry_endpoint = tr.entry_endpoint,
+                .exit_endpoint = tr.exit_endpoint,
+                .entry_pos = tr.entry_pos,
+                .entry_angle = tr.entry_angle,
+                .dir = vel.normalize(),
+                .progress = tr.progress(if (interpolate) alpha else 0.0),
+            } else null;
+            const last_exit_view: ?snapshot.LastWarpExitView = if (pr.last_warp_exit) |ex| .{
+                .pair_id = ex.pair_id,
+                .exit_endpoint = ex.exit_endpoint,
+                .dir = ex.dir,
+                .since_exit = @max(@as(f32, 0.0), interp_flight_time - ex.exit_flight_time),
+            } else null;
             snap.projectile = .{
                 .active = true,
                 .pos = proj_pos,
-                .vel = v.toVec2(),
-                // Match the age of the interpolated head, including the release frame.
-                .flight_time = if (interpolate) @max(0, pr.flight_time - (1 - alpha) * ctx.dt) else pr.flight_time,
+                .vel = vel,
+                .flight_time = interp_flight_time,
                 .launch_power = pr.launch_power,
-                .windup_progress = if (pr.windup) |windup| windup.progress(alpha) else null,
+                .windup_progress = if (pr.windup) |windup| windup.progress(if (interpolate) alpha else 0.0) else null,
+                .wormhole_transit = transit_view,
+                .last_warp_exit = last_exit_view,
             };
             break;
         }

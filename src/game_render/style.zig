@@ -64,13 +64,29 @@ pub const RenderStyle = struct {
     accel: Color = palette.boost,
     decel: Color = palette.drag,
     gate: Color = palette.gate,
-    gate_core: Color = Color.rgba(24, 17, 45, 210),
+    gate_core: Color = Color.rgba(24, 17, 45, 224),
+    gate_abyss: Color = Color.rgb(9, 5, 20),
+    gate_inner: Color = Color.rgb(20, 12, 41),
+    gate_outer: Color = Color.rgb(74, 44, 130),
+    gate_glow: Color = Color.rgb(158, 92, 255),
     gate_mark: Color = Color.rgb(230, 208, 255),
+    /// Subtle within-violet rim accents per wormhole pair (1–4).
+    /// Pair geometry still carries 100% of distinction paused and in grayscale.
+    gate_pair_accents: [4]Color = .{
+        palette.gate,
+        Color.rgb(216, 154, 255),
+        Color.rgb(179, 164, 255),
+        Color.rgb(226, 168, 255),
+    },
     block_fill: Color = Color.rgb(24, 37, 55),
     block_solid_border: Color = palette.wall,
     block_solid_detail: Color = Color.rgba(148, 187, 223, 41),
     block_breakable_border: Color = Color.rgb(179, 202, 228),
     block_pip: Color = Color.rgb(223, 237, 255),
+
+    pub fn gatePairAccent(self: *const RenderStyle, pair_index: usize) Color {
+        return self.gate_pair_accents[pair_index % self.gate_pair_accents.len];
+    }
 };
 
 pub const tidal_arcs: RenderStyle = .{};

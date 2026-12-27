@@ -122,10 +122,24 @@ pub const Health = struct {
 /// Zero-size tag identifying entities that must be sunk to clear a hole.
 pub const Objective = struct {};
 
+pub const WormholeTransit = types.WormholeTransit;
+
+/// Metadata for the most recent wormhole exit, enabling stateless post-exit visuals.
+pub const LastWarpExit = struct {
+    pair_id: u8,
+    exit_endpoint: WormholeEndpoint,
+    dir: Vec2,
+    exit_flight_time: f32,
+};
+
 pub const Projectile = struct {
     launch_power: f32 = types.DEFAULT_POWER,
     /// Null from the release tick onward, independent of trail sampling.
     windup: ?Windup = null,
+    /// Active while traversing a wormhole pair's synchronized aperture fold.
+    wormhole_transit: ?WormholeTransit = null,
+    /// Metadata for the most recent wormhole release on this shot.
+    last_warp_exit: ?LastWarpExit = null,
     flight_time: f32 = 0.0,
     sample_tick: u32 = 0,
     ignore_wormhole_pair: ?u8 = null,
@@ -273,10 +287,18 @@ pub const RenderEventPayload = union(enum) {
         pos: Vec2,
         normal: Vec2,
     },
-    warped: struct {
+    warp_entered: struct {
+        pos: Vec2,
+        dir: Vec2,
+        pair_id: u8,
+        endpoint: WormholeEndpoint,
+    },
+    warp_exited: struct {
         from_pos: Vec2,
         to_pos: Vec2,
+        dir: Vec2,
         pair_id: u8,
+        endpoint: WormholeEndpoint,
     },
     impact: struct {
         pos: Vec2,
