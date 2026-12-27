@@ -365,6 +365,7 @@ pub const Game = struct {
 
     /// Explicitly sets aim angle (radians) and normalized power `[0, 1]` (tee position remains locked).
     pub fn setSniperPose(self: *Game, pose: SniperPose) !void {
+        if (components.Projectile.windingUp(self.world.stores.projectile.values())) return error.ShotCommitted;
         const snipers = &self.world.stores.sniper;
         const positions = &self.world.stores.pos;
         for (snipers.entities(), snipers.valuesMut()) |seid, *sniper| {
@@ -562,6 +563,7 @@ pub const Game = struct {
         const const_world: *const GameWorld = &self.world;
         try self.render_schedule.runSingleThreaded(const_world, .{
             .snapshot = &self.snapshot,
+            .dt = self.clock.step_dt,
             .alpha = alpha,
         });
     }
@@ -652,7 +654,7 @@ test "Game - locked tee, straight power-scaled aim ray, persistent power, and si
 
     // Abort shot -> retains strictly 1 ghost trail.
     game.setInput(.{});
-    for (0..6) |_| _ = try game.stepFrame(types.FIXED_DT);
+    for (0..types.windupTicks(chosen_power, types.FIXED_DT) + 6) |_| _ = try game.stepFrame(types.FIXED_DT);
     game.setInput(.{ .abort_shot = true });
     _ = try game.stepFrame(types.FIXED_DT);
     try testing.expect(!game.renderSnapshot().projectile.active);
@@ -924,4 +926,135 @@ test "Game - Snapshot captures and restores active_pack across pack switches, an
     try testing.expectEqual(@as(u32, 0), game.runState().strokes_this_hole);
     try testing.expectEqual(@as(u32, 4), game.runState().hole_index);
     try testing.expectApproxEqAbs(@as(f32, 210.0), game.renderSnapshot().sniper.pos.y, 1e-4);
+}
+
+fn countReleases(snap: *const RenderSnapshot) usize {
+    var n: usize = 0;
+    for (snap.eventSlice()) |event| {
+        if (event.payload == .shot_fired) n += 1;
+    }
+    return n;
+}
+
+test "Windup locks the shot while obstacles keep moving and releases once at the selected power" {
+    const cases = [_]struct { power: f32, ticks: u32, dt: f32 = types.FIXED_DT }{
+        .{ .power = 0, .ticks = 6 },
+        .{ .power = types.DEFAULT_POWER, .ticks = 19 },
+        .{ .power = 1, .ticks = 30 },
+        .{ .power = 0.75, .ticks = 48, .dt = 1.0 / 120.0 },
+    };
+    for (cases) |case| {
+        var game = try Game.init(testing.allocator, .{ .fixed_dt = case.dt });
+        defer game.deinit();
+        var hole = makeOpenGoalHole(1, 360, 2);
+        hole.block_count = 1;
+        hole.blocks[0] = .{
+            .half_extents = .{ .x = 10, .y = 20 },
+            .motion = .{ .patrol = .{
+                .origin = .{ .x = 500, .y = 200 },
+                .delta = .{ .y = 100 },
+                .freq_hz = 0.4,
+                .phase = 0,
+            } },
+        };
+        try game.startPracticeSpec(hole);
+        try game.setSniperPose(.{ .power = case.power });
+        const muzzle = game.renderSnapshot().previewSlice()[0];
+        game.setInput(.{ .fire = true });
+        for (0..case.ticks) |i| {
+            _ = try game.stepTick();
+            const snap = game.renderSnapshot();
+            try testing.expect(snap.projectile.active and !snap.projectile.inFlight());
+            try testing.expectEqual(muzzle, snap.projectile.pos);
+            const elapsed = @as(f32, @floatFromInt(i + 1)) * case.dt;
+            try testing.expectApproxEqAbs(elapsed, snap.stage_time, 1e-6);
+            const path = hole.blocks[0].motion;
+            try testing.expectApproxEqAbs(path.positionAt(elapsed).y, snap.blocks[0].pos.y, 1e-4);
+            try testing.expectEqual(0, countReleases(snap));
+            try testing.expectEqual(case.power, snap.sniper.power);
+            try testing.expectEqual(0, snap.sniper.aim_angle);
+            try testing.expectApproxEqAbs(@as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(case.ticks)), snap.projectile.windup_progress.?, 1e-5);
+            try game.refreshSnapshot(0.5);
+            try testing.expectApproxEqAbs(path.positionAt(elapsed + 0.5 * case.dt).y, snap.blocks[0].pos.y, 1e-4);
+            game.setInput(.{ .aim_cw = true, .power_up = true, .fire = true });
+        }
+        try testing.expectError(error.ShotCommitted, game.setSniperPose(.{ .aim_angle = 0.4 }));
+        _ = try game.stepTick();
+        const snap = game.renderSnapshot();
+        try testing.expect(snap.projectile.inFlight());
+        try testing.expectApproxEqAbs(@as(f32, @floatFromInt(case.ticks + 1)) * case.dt, snap.stage_time, 1e-6);
+        // The tick snapshot starts at the muzzle. Sample the end of the same tick.
+        try testing.expectEqual(muzzle, snap.projectile.pos);
+        try game.refreshSnapshot(0.5);
+        try testing.expectApproxEqAbs(0.5 * case.dt, snap.projectile.flight_time, 1e-6);
+        try game.refreshSnapshot(1);
+        try testing.expectApproxEqAbs(muzzle.x + case.dt * types.launchSpeedFromPower(case.power), snap.projectile.pos.x, 1e-4);
+        try testing.expectEqual(1, countReleases(snap));
+        _ = try game.stepTick();
+        try testing.expectEqual(case.power, snap.projectile.launch_power);
+        try testing.expectEqual(1, snap.strokes_this_hole);
+        try testing.expectEqual(1, countReleases(snap));
+    }
+}
+
+test "Predicted and live shots hit the same point on a target moving during windup" {
+    const physics = @import("physics.zig");
+    var game = try Game.init(testing.allocator, .{});
+    defer game.deinit();
+    var hole = makeOpenGoalHole(1, 360, 2);
+    // The target crosses the firing line at 0.75 s. An instant launch would miss.
+    hole.targets[0].motion = .{ .patrol = .{
+        .origin = .{ .x = 300, .y = hole.tee_y },
+        .delta = .{ .y = 120 },
+        .freq_hz = 0.5,
+        .phase = -0.75 * std.math.pi,
+    } };
+    var buffers: physics.FieldBuffers = .{};
+    const field = physics.packHoleBodies(&hole, .{}, &buffers);
+    for ([_]f32{ types.DEFAULT_POWER, 1.0 }, [_]usize{ 6, 0 }) |power, wait| {
+        try game.startPracticeSpec(hole);
+        try game.setSniperPose(.{ .power = power });
+        for (0..wait) |_| _ = try game.stepTick();
+        const predicted = physics.simulateFromTee(.{
+            .tee_y = hole.tee_y,
+            .angle = 0,
+            .power = power,
+            .fire_time = game.stageClock().stage_time,
+        }, field, .{});
+        try testing.expectEqual(types.ShotOutcome.hit_target, predicted.outcome);
+        game.setInput(.{ .fire = true });
+        for (0..60) |_| {
+            _ = try game.stepTick();
+            if (!game.renderSnapshot().projectile.active) break;
+        }
+        try testing.expectEqual(predicted.outcome, game.runState().last_outcome);
+        const trail = game.renderSnapshot().active_trail.slice();
+        try testing.expectApproxEqAbs(0, predicted.final_pos.dist(trail[trail.len - 1]), 1e-4);
+    }
+}
+
+test "Abort during windup emits no release or ghost and restoring resumes the same charge" {
+    var game = try initTestGame(testing.allocator);
+    defer game.deinit();
+    try game.startPracticeSpec(makeOpenGoalHole(1, 360, 2));
+    game.setInput(.{ .fire = true });
+    for (0..8) |_| _ = try game.stepFrame(types.FIXED_DT);
+    var checkpoint: Game.Snapshot = .empty;
+    defer checkpoint.deinit(testing.allocator);
+    try checkpoint.capture(testing.allocator, &game);
+    const before = game.renderSnapshot().projectile;
+    game.setInput(.{ .abort_shot = true });
+    _ = try game.stepTick();
+    const snap = game.renderSnapshot();
+    try testing.expect(!snap.projectile.active);
+    try testing.expectEqual(1, snap.strokes_this_hole);
+    try testing.expectEqual(0, countReleases(snap));
+    try testing.expectEqual(0, snap.ghost_count);
+    try checkpoint.restore(&game);
+    try testing.expectEqual(before, snap.projectile);
+    for (8..19) |_| _ = try game.stepFrame(types.FIXED_DT);
+    try testing.expectEqual(0, countReleases(snap));
+    _ = try game.stepFrame(types.FIXED_DT);
+    try testing.expect(snap.projectile.inFlight());
+    try testing.expectEqual(1, countReleases(snap));
 }

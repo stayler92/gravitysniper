@@ -37,6 +37,7 @@ pub const SimCtx = struct {
 };
 
 pub const RenderCtx = struct {
+    dt: f32,
     snapshot: *snapshot.RenderSnapshot,
     alpha: f32,
 };

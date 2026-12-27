@@ -112,7 +112,7 @@ pub const RenderSystem = struct {
         const interpolate = rs.phase == .playing;
         const alpha = std.math.clamp(ctx.alpha, 0.0, 1.0);
         const interp_stage_time = if (interpolate)
-            clock.stage_time + alpha * types.FIXED_DT
+            clock.stage_time + alpha * ctx.dt
         else
             clock.stage_time;
 
@@ -236,7 +236,10 @@ pub const RenderSystem = struct {
                 .active = true,
                 .pos = proj_pos,
                 .vel = v.toVec2(),
-                .flight_time = pr.flight_time,
+                // Match the age of the interpolated head, including the release frame.
+                .flight_time = if (interpolate) @max(0, pr.flight_time - (1 - alpha) * ctx.dt) else pr.flight_time,
+                .launch_power = pr.launch_power,
+                .windup_progress = if (pr.windup) |windup| windup.progress(alpha) else null,
             };
             break;
         }

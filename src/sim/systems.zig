@@ -213,7 +213,6 @@ pub const SniperControlSystem = struct {
         input_s: ecs.WriteSingleton(SimInput),
         run_s: ecs.WriteSingleton(RunState),
         trail_s: ecs.WriteSingleton(TrailBuffer),
-        events_s: ecs.WriteSingleton(RenderEvents),
         hits_w: ecs.EventWriter(HitEvent),
         entities: ecs.Entities,
         snipers: ecs.Write(Sniper),
@@ -262,6 +261,8 @@ pub const SniperControlSystem = struct {
             pos.x = types.SNIPER_RAIL_X;
             pos.y = std.math.clamp(sniper.tee_y, types.SNIPER_MIN_Y, types.SNIPER_MAX_Y);
 
+            if (has_projectile and Projectile.windingUp(projectiles.values())) continue;
+
             // Aim angle rotation clamped to forward-facing arc.
             var aim_dir: f32 = 0.0;
             if (inp.aim_ccw) aim_dir -= 1.0;
@@ -299,7 +300,7 @@ pub const SniperControlSystem = struct {
                 });
             }
 
-            // Instant fire at pre-set power when no projectile is currently in flight (unlimited attempts).
+            // Lock the muzzle and count the stroke on commit, even if aborted during windup.
             if (inp.fire and !has_projectile and !inp.abort_shot) {
                 const muzzle = physics.muzzlePosition(pos.toVec2(), sniper.aim_angle);
                 const speed = types.launchSpeedFromPower(sniper.power);
@@ -308,23 +309,20 @@ pub const SniperControlSystem = struct {
                 const ref = try cmds.spawn();
                 try cmds.add(ref, .pos, Position.fromVec2(muzzle));
                 try cmds.add(ref, .vel, Velocity.fromVec2(launch_vel));
-                try cmds.add(ref, .projectile, Projectile{});
+                try cmds.add(ref, .projectile, Projectile{
+                    .launch_power = sniper.power,
+                    .windup = .{ .ticks = types.windupTicks(sniper.power, ctx.dt) },
+                });
 
                 const active_trail = trail_s.getMut();
                 active_trail.clear();
                 active_trail.push(muzzle);
 
-                _ = events_s.getMut().push(.{ .shot_fired = .{
-                    .pos = muzzle,
-                    .aim_angle = sniper.aim_angle,
-                    .power = sniper.power,
-                } });
-
                 run_state.strokes_this_hole += 1;
                 run_state.total_strokes += 1;
                 run_state.last_outcome = .in_flight;
 
-                sim_log.info(.sniper, "shot_fired hole={d} stroke={d} x={d:.1} y={d:.1} angle={d:.3} power={d:.3} speed={d:.1}", .{
+                sim_log.info(.sniper, "shot_committed hole={d} stroke={d} x={d:.1} y={d:.1} angle={d:.3} power={d:.3} speed={d:.1}", .{
                     run_state.hole_index,
                     run_state.strokes_this_hole,
                     muzzle.x,
@@ -386,6 +384,18 @@ pub const ProjectilePhysicsSystem = struct {
         for (projectiles.entities(), projectiles.valuesMut()) |peid, *proj| {
             const p_comp = positions.getMut(peid) orelse continue;
             const v_comp = velocities.getMut(peid) orelse continue;
+            if (proj.windup) |*windup| {
+                if (windup.elapsed < windup.ticks) {
+                    windup.elapsed += 1;
+                    continue;
+                }
+                proj.windup = null;
+                _ = render_events.push(.{ .shot_fired = .{
+                    .pos = p_comp.toVec2(),
+                    .aim_angle = std.math.atan2(v_comp.dy, v_comp.dx),
+                    .power = proj.launch_power,
+                } });
+            }
             p_comp.snapshotPrev();
 
             var state: physics.ProjectileState = .{

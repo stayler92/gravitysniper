@@ -285,7 +285,7 @@ pub fn GameAudio(comptime Backend: type) type {
         // ------------------------------------------------------------------
 
         fn updateFlightHum(self: *Self, directive: AudioSceneDirective, snapshot: *const RenderSnapshot) void {
-            const active = !directive.duck_music and snapshot.phase == .playing and snapshot.projectile.active;
+            const active = !directive.duck_music and snapshot.phase == .playing and snapshot.projectile.inFlight();
             if (!active) {
                 if (self.flight_voice.isValid()) {
                     self.engine.stopVoice(self.flight_voice);
@@ -416,6 +416,14 @@ test "GameAudio drives flight hum modulation, directive ducking, music crossfade
     snap.wells[0] = .{ .pos = .{ .x = 600.0, .y = 360.0 }, .core_radius = 24.0, .mass = 2400.0 };
     snap.well_count = 1;
 
+    snap.projectile.windup_progress = 0.9;
+    audio.update(.{
+        .snapshot = &snap,
+        .directive = .{ .music_mood = .play, .duck_music = false },
+        .dt = 0.05,
+    });
+    try testing.expect(!audio.isFlightHumActive());
+    snap.projectile.windup_progress = null;
     audio.update(.{
         .snapshot = &snap,
         .directive = .{ .music_mood = .play, .duck_music = false },

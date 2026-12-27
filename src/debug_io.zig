@@ -1315,7 +1315,7 @@ test "DebugSession(NullBackend) - load_stage, set_sniper, step_until cutoff, sna
         try testing.expectEqual(@as(i64, 3), obj.get("ticks_elapsed").?.integer);
     }
 
-    // Restore "pre_shot", fire and step 20 ticks under default gravity
+    // Restore "pre_shot", fire and step through windup and 20 flight ticks under default gravity
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"snapshot_restore\",\"name\":\"pre_shot\"}");
         defer p.deinit();
@@ -1323,14 +1323,14 @@ test "DebugSession(NullBackend) - load_stage, set_sniper, step_until cutoff, sna
         try testing.expectEqual(@as(i64, 0), p.value.object.get("tick").?.integer);
     }
     {
-        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"step\",\"ticks\":20,\"input\":{\"fire\":true}}");
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"step\",\"ticks\":44,\"input\":{\"fire\":true}}");
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
-        try testing.expectEqual(@as(i64, 20), p.value.object.get("tick").?.integer);
+        try testing.expectEqual(@as(i64, 44), p.value.object.get("tick").?.integer);
     }
     const default_proj_y = session.host.activeSnapshot().projectile.pos.y;
 
-    // Restore "pre_shot", switch to hyper gravity, fire and step 20 ticks -> trajectory diverges
+    // Restore "pre_shot", switch to hyper gravity, fire and step through windup and 20 flight ticks -> trajectory diverges
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"snapshot_restore\",\"name\":\"pre_shot\"}");
         defer p.deinit();
@@ -1342,7 +1342,7 @@ test "DebugSession(NullBackend) - load_stage, set_sniper, step_until cutoff, sna
         try testing.expect(p.value.object.get("ok").?.bool);
     }
     {
-        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"step\",\"ticks\":20,\"input\":{\"fire\":true}}");
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"step\",\"ticks\":44,\"input\":{\"fire\":true}}");
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
     }

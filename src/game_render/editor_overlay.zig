@@ -306,9 +306,12 @@ test "editor_overlay renders GizmoList (with screen-space handle rims across zoo
     const win = gravity_sniper.course.findWinningShot(&hole9, .{}).?;
     var bufs: gravity_sniper.physics.FieldBuffers = .{};
     const field = gravity_sniper.physics.packHoleBodies(&hole9, types.GravityParams.defaults, &bufs);
-    const start_pos = gravity_sniper.physics.muzzlePosition(.{ .x = types.SNIPER_RAIL_X, .y = hole9.tee_y }, win.angle);
-    const start_vel = types.Vec2.fromAngle(win.angle, types.launchSpeedFromPower(win.power));
-    const sim = gravity_sniper.physics.simulateShot(start_pos, start_vel, win.start_t, field, .{ .record_points = true });
+    const sim = gravity_sniper.physics.simulateFromTee(.{
+        .tee_y = hole9.tee_y,
+        .angle = win.angle,
+        .power = win.power,
+        .fire_time = win.start_t,
+    }, field, .{ .record_points = true });
 
     var nb = zrend.NullBackend.init(alloc);
     defer nb.deinit();

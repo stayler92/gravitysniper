@@ -195,6 +195,7 @@ pub const CourseCatalog = struct {
 pub const WinningShot = struct {
     angle: f32,
     power: f32,
+    /// Time to press Fire, before windup.
     start_t: f32,
     bounces: u32,
     warps: u32,
@@ -221,7 +222,6 @@ pub const ShotSearchOpts = struct {
 pub fn findWinningShot(hole: *const HoleSpec, opts: ShotSearchOpts) ?WinningShot {
     var bufs: physics.FieldBuffers = .{};
     const field = physics.packHoleBodies(hole, opts.gravity, &bufs);
-    const sniper_pos: types.Vec2 = .{ .x = types.SNIPER_RAIL_X, .y = hole.tee_y };
 
     const angle_steps: usize = 73;
     const power_steps: usize = 11;
@@ -231,16 +231,18 @@ pub fn findWinningShot(hole: *const HoleSpec, opts: ShotSearchOpts) ?WinningShot
     for (time_samples) |st| {
         for (0..power_steps) |pi| {
             const power = 0.15 + (@as(f32, @floatFromInt(pi)) / @as(f32, @floatFromInt(power_steps - 1))) * 0.85;
-            const speed = types.launchSpeedFromPower(power);
             for (0..angle_steps) |ai| {
                 if (opts.control.cancel) |cancel_flag| {
                     if (cancel_flag.load(.acquire)) return null;
                 }
                 const frac = @as(f32, @floatFromInt(ai)) / @as(f32, @floatFromInt(angle_steps - 1));
                 const angle = types.AIM_MIN_ANGLE + frac * (types.AIM_MAX_ANGLE - types.AIM_MIN_ANGLE);
-                const start_pos = physics.muzzlePosition(sniper_pos, angle);
-                const start_vel = types.Vec2.fromAngle(angle, speed);
-                const res = physics.simulateShot(start_pos, start_vel, st, field, .{});
+                const res = physics.simulateFromTee(.{
+                    .tee_y = hole.tee_y,
+                    .angle = angle,
+                    .power = power,
+                    .fire_time = st,
+                }, field, .{});
                 evaluated_count += 1;
                 if (opts.control.evaluated) |progress_counter| {
                     progress_counter.store(evaluated_count, .monotonic);

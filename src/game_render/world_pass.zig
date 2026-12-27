@@ -8,7 +8,9 @@ const style_mod = @import("style.zig");
 const editor_overlay = @import("editor_overlay.zig");
 
 const types = gravity_sniper.types;
-const physics = gravity_sniper.physics;
+const ShotFrame = @import("shot_frame.zig");
+const launcher = @import("launcher.zig");
+const ball = @import("ball.zig");
 const RenderSnapshot = gravity_sniper.RenderSnapshot;
 
 pub const Color = zrend.Color;
@@ -141,7 +143,10 @@ pub fn drawWorld(
     try drawReflectors(vp, snap, st, batch);
     try drawTargets(vp, snap, st, batch);
     try drawAimRay(vp, snap, st, batch);
-    try drawSniper(vp, snap, st, batch);
+    if (snap.sniper.present) {
+        const frame = ShotFrame.init(batch, Layer.sniper, vp, snap.sniper.pos, snap.sniper.aim_angle);
+        try launcher.draw(frame, snap, opts.display_time, st);
+    }
     try drawActiveProjectile(vp, snap, st, batch);
     try batch.drawRectOutline(Layer.arena_border, arena_rect, @max(1.0, vp.scale), st.border);
 
@@ -394,24 +399,15 @@ fn drawAimRay(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const Ren
     try batch.drawCircle(Layer.preview_arc, vp.toScreen(vecToWorld(pts[1])), @max(2.3, vp.scaleLen(3.2)), st.kinetic_primary, 4);
 }
 
-fn drawSniper(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
-    if (!snap.sniper.present) return;
-    const base = snap.sniper.pos;
-    const center = vp.toScreen(vecToWorld(base));
-    const muzzle = physics.muzzlePosition(base, snap.sniper.aim_angle);
-    const tip = vp.toScreen(vecToWorld(muzzle));
-    const start = vp.toScreen(vecToWorld(base.add(muzzle.sub(base).scale(0.25))));
-    const r = vp.scaleLen(14.5);
-    try batch.drawCircle(Layer.sniper, center, r, st.player_chassis, 36);
-    try batch.drawCircleOutline(Layer.sniper, center, r, @max(1.25, vp.scaleLen(1.8)), st.player_primary, 36);
-    try batch.drawLine(Layer.sniper, start, tip, vp.scaleLen(6), st.player_primary);
-    try batch.drawLine(Layer.sniper, start, tip, @max(1.0, vp.scaleLen(1.7)), st.player_hot);
-    try batch.drawCircle(Layer.sniper, center, vp.scaleLen(5.2), st.player_primary, 20);
-    try batch.drawCircle(Layer.sniper, center, vp.scaleLen(2.5), st.player_hot, 16);
+fn drawActiveProjectile(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
+    const shot = snap.projectile;
+    if (!shot.inFlight()) return;
+    try drawTrail(vp, snap, st, batch);
+    const frame = ShotFrame.init(batch, Layer.projectile, vp, shot.pos, std.math.atan2(shot.vel.y, shot.vel.x));
+    try ball.draw(frame, snap, st);
 }
 
-fn drawActiveProjectile(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
-    if (!snap.projectile.active) return;
+fn drawTrail(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
     const head = snap.projectile.pos;
     var trail = snap.active_trail.slice();
     // The most recent physics sample can be ahead of the interpolated head.
@@ -436,10 +432,6 @@ fn drawActiveProjectile(vp: ViewportTransform, snap: *const RenderSnapshot, st: 
         const front = if (last) st.kinetic_hot else st.kinetic_primary.mulAlpha(t + fade_step);
         try batch.drawLineGradient(Layer.projectile, a, b, @max(1.2, vp.scaleLen(2.1)), tail, front);
     }
-    const p = vp.toScreen(vecToWorld(head));
-    const r = @max(2.5, vp.scaleLen(3.9));
-    try batch.drawCircle(Layer.projectile, p, r + vp.scaleLen(1), st.kinetic_primary, 24);
-    try batch.drawCircle(Layer.projectile, p, r, st.kinetic_hot, 24);
 }
 
 /// Comptime-typed pass constructor parameterized by the application's `FrameCtx` and `SchemaType`.
@@ -655,7 +647,7 @@ test "A physics sample ahead of the interpolated shot cannot protrude past its h
         snap.projectile = .{ .active = true, .pos = .{ .x = 600 }, .vel = .{ .x = dir * 600 } };
         snap.active_trail.push(.{ .x = 600 - dir * 12 });
         snap.active_trail.push(.{ .x = 600 + dir * 8 });
-        try drawActiveProjectile(vp, &snap, &style_mod.tidal_arcs, &batch);
+        try drawTrail(vp, &snap, &style_mod.tidal_arcs, &batch);
         var has_tail = false;
         for (batch.verts.items) |v| {
             const along = dir * (v.x - 600);

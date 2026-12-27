@@ -601,21 +601,12 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         }
         var bufs: physics.FieldBuffers = .{};
         const field = physics.packHoleBodies(&self.current_hole_spec, types.GravityParams.defaults, &bufs);
-        const sniper_pos: types.Vec2 = .{
-            .x = types.SNIPER_RAIL_X,
-            .y = self.current_hole_spec.tee_y,
-        };
-        const start_pos = physics.muzzlePosition(sniper_pos, self.pinned_shot.angle);
-        const speed = types.launchSpeedFromPower(self.pinned_shot.power);
-        const start_vel = types.Vec2.fromAngle(self.pinned_shot.angle, speed);
-
-        self.pinned_sim = physics.simulateShot(
-            start_pos,
-            start_vel,
-            self.pinned_shot.start_t,
-            field,
-            .{ .record_points = true },
-        );
+        self.pinned_sim = physics.simulateFromTee(.{
+            .tee_y = self.current_hole_spec.tee_y,
+            .angle = self.pinned_shot.angle,
+            .power = self.pinned_shot.power,
+            .fire_time = self.pinned_shot.start_t,
+        }, field, .{ .record_points = true });
         self.pinned_sim_revision = self.editor.revision;
         self.pinned_shot_dirty = false;
     }

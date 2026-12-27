@@ -78,10 +78,17 @@ pub const SniperView = struct {
 };
 
 pub const ProjectileView = struct {
+    launch_power: f32 = types.DEFAULT_POWER,
+    /// Normalized chamber travel. Null once the ball has left the barrel.
+    windup_progress: ?f32 = null,
     active: bool = false,
     pos: Vec2 = .{},
     vel: Vec2 = .{},
     flight_time: f32 = 0.0,
+
+    pub fn inFlight(self: ProjectileView) bool {
+        return self.active and self.windup_progress == null;
+    }
 };
 
 /// Flat per-frame read-only view consumed by both `WorldPass` and `UiShell`.

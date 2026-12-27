@@ -525,6 +525,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     game.setInput(.{ .fire = true });
     _ = try game.stepFrame(types.FIXED_DT);
     game.setInput(.{});
+    for (0..types.windupTicks(types.DEFAULT_POWER, types.FIXED_DT)) |_| _ = try game.stepFrame(types.FIXED_DT);
     vfx_state.update(game.renderSnapshot(), types.FIXED_DT);
     try testing.expect(vfx_state.activeEffectCount() > 0);
 

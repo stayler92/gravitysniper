@@ -123,10 +123,27 @@ pub const Health = struct {
 pub const Objective = struct {};
 
 pub const Projectile = struct {
+    launch_power: f32 = types.DEFAULT_POWER,
+    /// Null from the release tick onward, independent of trail sampling.
+    windup: ?Windup = null,
     flight_time: f32 = 0.0,
     sample_tick: u32 = 0,
     ignore_wormhole_pair: ?u8 = null,
     ignore_wormhole_endpoint: WormholeEndpoint = .a,
+
+    pub const Windup = struct {
+        ticks: u32,
+        elapsed: u32 = 0,
+
+        pub fn progress(self: Windup, alpha: f32) f32 {
+            const previous: f32 = @floatFromInt(self.elapsed -| 1);
+            return (previous + alpha) / @as(f32, @floatFromInt(self.ticks));
+        }
+    };
+
+    pub fn windingUp(active: []const Projectile) bool {
+        return active.len != 0 and active[0].windup != null;
+    }
 };
 
 pub const Sniper = struct {

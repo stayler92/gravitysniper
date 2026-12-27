@@ -735,7 +735,24 @@ pub fn stepProjectileTick(
     return res;
 }
 
-/// Simulates a full or partial projectile shot using the exact same `stepProjectileTick`
+pub const TeeShot = struct {
+    tee_y: f32,
+    angle: f32,
+    power: f32,
+    /// Stage time when the player presses Fire.
+    fire_time: f32,
+};
+
+/// Predict a player's shot, including stage motion while the ball is chambered.
+pub fn simulateFromTee(shot: TeeShot, field: FieldView, cfg: ShotConfig) ShotSimResult {
+    const muzzle = muzzlePosition(.{ .x = types.SNIPER_RAIL_X, .y = shot.tee_y }, shot.angle);
+    const velocity = Vec2.fromAngle(shot.angle, types.launchSpeedFromPower(shot.power));
+    var release_time = shot.fire_time;
+    for (0..types.windupTicks(shot.power, types.FIXED_DT)) |_| release_time += types.FIXED_DT;
+    return simulateShot(muzzle, velocity, release_time, field, cfg);
+}
+
+/// Simulates a full or partial projectile flight from release using the same `stepProjectileTick`
 /// integrator as live gameplay (used by headless course solvability verification & tests).
 pub fn simulateShot(
     start_pos: Vec2,

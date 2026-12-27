@@ -5,7 +5,7 @@ const storage = @import("content_storage.zig");
 const expect = std.testing.expect;
 
 // Signed ticks of aim and power from the initial pose. Positive means clockwise
-// and power up. Launch times are absolute ticks since the hole loaded.
+// and power up. Each tick specifies the desired release time since the hole loaded.
 const Shot = struct { aim: i32, power: i32, tick: usize };
 
 fn shot(aim: i32, power: i32, tick: usize) Shot {
@@ -126,7 +126,7 @@ const chapters = [_]Chapter{
         .holes = &.{
             &.{shot(-11, 16, 60)}, // Glancing Blow
             &.{shot(29, 24, 60)}, // Rebound
-            &.{shot(-17, 39, 60)}, // Twin Crowns
+            &.{shot(-17, 39, 72)}, // Twin Crowns
         },
     },
     .{
@@ -243,11 +243,11 @@ test "every shipped chapter clears under par using the default controls" {
 }
 
 fn playHole(game: *sim.Game, shots: []const Shot) !void {
-    var tick: usize = 0;
+    const start_tick = game.stageClock().tick;
     var aim: i32 = 0;
     var power: i32 = 0;
     for (shots) |s| {
-        while (tick < s.tick) : (tick += 1) {
+        while (aim != s.aim or power != s.power) {
             game.setInput(.{
                 .aim_ccw = aim > s.aim,
                 .aim_cw = aim < s.aim,
@@ -258,12 +258,16 @@ fn playHole(game: *sim.Game, shots: []const Shot) !void {
             aim += std.math.sign(s.aim - aim);
             power += std.math.sign(s.power - power);
         }
-        try expect(aim == s.aim and power == s.power);
+        const windup = sim.types.windupTicks(game.renderSnapshot().sniper.power, sim.types.FIXED_DT);
+        const earliest_release = game.stageClock().tick - start_tick + windup;
+        try expect(earliest_release <= s.tick);
+        game.setInput(.{});
+        for (earliest_release..s.tick) |_| _ = try game.stepTick();
         game.setInput(.{ .fire = true });
         _ = try game.stepTick();
-        tick += 1;
+        game.setInput(.{});
+        for (0..windup) |_| _ = try game.stepTick();
     }
-    game.setInput(.{});
     const flight_ticks: usize = @intFromFloat(@ceil(sim.types.MAX_FLIGHT_SECONDS / sim.types.FIXED_DT));
     for (0..flight_ticks) |_| {
         if (game.runState().phase != .playing) break;
@@ -293,6 +297,5 @@ test "longer strips shorten the boost flight and make a soft drag shot expire" {
 fn straightShot(hole: *const sim.types.HoleSpec, power: f32) sim.physics.ShotSimResult {
     var buffers: sim.physics.FieldBuffers = .{};
     const field = sim.physics.packHoleBodies(hole, sim.types.GravityParams.defaults, &buffers);
-    const muzzle = sim.physics.muzzlePosition(.{ .x = sim.types.SNIPER_RAIL_X, .y = hole.tee_y }, 0);
-    return sim.physics.simulateShot(muzzle, .{ .x = sim.types.launchSpeedFromPower(power) }, 0, field, .{});
+    return sim.physics.simulateFromTee(.{ .tee_y = hole.tee_y, .angle = 0, .power = power, .fire_time = 0 }, field, .{});
 }

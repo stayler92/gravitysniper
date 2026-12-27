@@ -500,6 +500,14 @@ pub const ShotOutcome = enum(u8) {
     aborted,
 };
 
+pub fn windupDuration(power: f32) f32 {
+    return 0.1 + 0.4 * std.math.clamp(power, 0, 1);
+}
+
+pub fn windupTicks(power: f32, dt: f32) u32 {
+    return @intFromFloat(@max(1, @round(windupDuration(power) / dt)));
+}
+
 pub fn launchSpeedFromPower(power: f32) f32 {
     const p = std.math.clamp(power, 0.0, 1.0);
     return MIN_LAUNCH_SPEED + (MAX_LAUNCH_SPEED - MIN_LAUNCH_SPEED) * p;

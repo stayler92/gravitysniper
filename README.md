@@ -31,13 +31,15 @@ All gameplay controls are rebindable in **Settings → Controls** (with conflict
 | :--- | :--- | :--- |
 | Aim Counter-Clockwise / Clockwise | `A` / `D` | Rotate turret on the fixed tee |
 | Power Down / Up | `Q` / `E` | Scales launch speed and straight aim ray |
-| Fire | `Space` | Launch projectile |
-| Abort Shot | `R` | Cancel an in-flight shot |
+| Fire | `Space` | Lock aim and power, then release after a 100–500 ms windup |
+| Abort Shot | `R` | Cancel during windup or flight. The stroke still counts |
 | Pause / Back | `Escape` | Opens Pause menu or cancels modal |
 | Confirm | `Enter` | Menu activation / score confirmation |
 | Toggle Fullscreen | `F11` or `Alt+Enter` | Instant windowed/fullscreen shortcut |
 | Performance Overlay | `F3` | Toggles draggable frame-time breakdown window |
 | Live Shader Reload *(debug builds)* | `F5` | Reloads shaders from `assets/shaders/` with embedded fallback |
+
+The cyan segments show launch power. Obstacles and targets keep moving during windup, so press Fire earlier for stronger shots. A stronger shot has a larger gold bow wave. Gold flecks peel toward black holes, while white holes blow blue slivers away from the ball. These effects leave the ball and its collision size intact.
 
 ### Settings and scores
 
