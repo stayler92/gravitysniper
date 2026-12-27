@@ -253,7 +253,11 @@ fn mapEditorKeys(keyboard: anytype) EditorInput {
     const shift = keyboard.down(rl.KEY_LEFT_SHIFT) or keyboard.down(rl.KEY_RIGHT_SHIFT);
     const ctrl = keyboard.down(rl.KEY_LEFT_CONTROL) or keyboard.down(rl.KEY_RIGHT_CONTROL);
     const alt = keyboard.down(rl.KEY_LEFT_ALT) or keyboard.down(rl.KEY_RIGHT_ALT);
+    // Chords match their exact modifiers so none of them also triggers a bare key.
+    const ctrl_only = ctrl and !shift and !alt;
+    const bare = !ctrl and !shift and !alt;
 
+    const b_pressed = keyboard.pressed(rl.KEY_B);
     const x_pressed = keyboard.pressed(rl.KEY_X);
     const v_pressed = keyboard.pressed(rl.KEY_V);
     const z_pressed = keyboard.pressed(rl.KEY_Z);
@@ -277,19 +281,23 @@ fn mapEditorKeys(keyboard: anytype) EditorInput {
 
         .key_escape = keyboard.pressed(rl.KEY_ESCAPE),
         .key_delete = keyboard.pressed(rl.KEY_DELETE) or keyboard.pressed(rl.KEY_BACKSPACE),
-        .key_undo = ctrl and !shift and z_pressed,
-        .key_redo = ctrl and ((shift and z_pressed) or y_pressed),
-        .key_duplicate = ctrl and keyboard.pressed(rl.KEY_D),
-        .key_save = ctrl and keyboard.pressed(rl.KEY_S),
-        .key_select_all = ctrl and keyboard.pressed(rl.KEY_A),
-        .key_copy = ctrl and keyboard.pressed(rl.KEY_C),
-        .key_cut = ctrl and x_pressed,
-        .key_paste = ctrl and v_pressed,
-        .key_reset_view = !ctrl and (keyboard.pressed(rl.KEY_ZERO) or keyboard.pressed(rl.KEY_F)),
-        .key_toggle_grid = !ctrl and keyboard.pressed(rl.KEY_G),
-        .key_toggle_snap = !ctrl and x_pressed,
-        .key_select_tool = !ctrl and v_pressed,
-        .key_toggle_playtest = keyboard.pressed(rl.KEY_TAB),
+        .key_undo = ctrl_only and z_pressed,
+        .key_redo = (ctrl and shift and !alt and z_pressed) or (ctrl_only and y_pressed),
+        .key_duplicate = ctrl_only and keyboard.pressed(rl.KEY_D),
+        .key_save = ctrl_only and keyboard.pressed(rl.KEY_S),
+        .key_select_all = ctrl_only and keyboard.pressed(rl.KEY_A),
+        .key_copy = ctrl_only and keyboard.pressed(rl.KEY_C),
+        .key_cut = ctrl_only and x_pressed,
+        .key_paste = ctrl_only and v_pressed,
+        .key_new_level = ctrl_only and keyboard.pressed(rl.KEY_N),
+        .key_open_explorer = ctrl_only and keyboard.pressed(rl.KEY_O),
+        .key_toggle_left_sidebar = ctrl_only and b_pressed,
+        .key_toggle_right_sidebar = ctrl and alt and !shift and b_pressed,
+        .key_reset_view = bare and (keyboard.pressed(rl.KEY_ZERO) or keyboard.pressed(rl.KEY_F)),
+        .key_toggle_grid = bare and keyboard.pressed(rl.KEY_G),
+        .key_toggle_snap = bare and x_pressed,
+        .key_select_tool = bare and v_pressed,
+        .key_toggle_playtest = !ctrl and !alt and keyboard.pressed(rl.KEY_TAB),
         .palette_digit = palette_digit,
         .nudge = .{
             .x = pressedAxis(keyboard, rl.KEY_LEFT, rl.KEY_RIGHT),
@@ -431,13 +439,14 @@ test "KeyBindings - rebind swaps conflicts cleanly and reset restores defaults" 
     try testing.expectEqual(@as(c_int, rl.KEY_E), kb.get(.power_up));
 }
 
-/// Keyboard with one held modifier and one key pressed this frame.
+/// Keyboard with up to two held modifiers and one key pressed this frame.
 const FakeKeyboard = struct {
     held: c_int = 0,
+    held2: c_int = 0,
     key: c_int = 0,
 
     fn down(self: FakeKeyboard, key: c_int) bool {
-        return key == self.held or key == self.key;
+        return key == self.held or key == self.held2 or key == self.key;
     }
     fn pressed(self: FakeKeyboard, key: c_int) bool {
         return key == self.key;
@@ -473,4 +482,35 @@ test "editor key mapping separates chords from plain tools, digits and arrows" {
     try testing.expect(nudge.alt_down);
     try testing.expectEqual(@as(f32, -1.0), nudge.nudge.y);
     try testing.expectEqual(@as(f32, 0.0), nudge.nudge.x);
+}
+
+test "workspace chords require their exact modifiers" {
+    const ctrl = rl.KEY_LEFT_CONTROL;
+    const alt = rl.KEY_LEFT_ALT;
+    const shift = rl.KEY_LEFT_SHIFT;
+
+    const left = mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_B });
+    try testing.expect(left.key_toggle_left_sidebar and !left.key_toggle_right_sidebar);
+    const right = mapEditorKeys(FakeKeyboard{ .held = ctrl, .held2 = alt, .key = rl.KEY_B });
+    try testing.expect(right.key_toggle_right_sidebar and !right.key_toggle_left_sidebar);
+    const neither = mapEditorKeys(FakeKeyboard{ .key = rl.KEY_B });
+    try testing.expect(!neither.key_toggle_left_sidebar and !neither.key_toggle_right_sidebar);
+
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_N }).key_new_level);
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_O }).key_open_explorer);
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_S }).key_save);
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_Y }).key_redo);
+    try testing.expect(!mapEditorKeys(FakeKeyboard{ .key = rl.KEY_N }).key_new_level);
+
+    // Ctrl+Shift+Z stays a redo alias and never undoes.
+    const redo = mapEditorKeys(FakeKeyboard{ .held = ctrl, .held2 = shift, .key = rl.KEY_Z });
+    try testing.expect(redo.key_redo and !redo.key_undo);
+    const undo = mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_Z });
+    try testing.expect(undo.key_undo and !undo.key_redo);
+
+    // Extra modifiers fall through to nothing, and window switching never playtests.
+    const extra = mapEditorKeys(FakeKeyboard{ .held = ctrl, .held2 = alt, .key = rl.KEY_X });
+    try testing.expect(!extra.key_cut and !extra.key_toggle_snap);
+    try testing.expect(!mapEditorKeys(FakeKeyboard{ .held = alt, .key = rl.KEY_TAB }).key_toggle_playtest);
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .key = rl.KEY_TAB }).key_toggle_playtest);
 }

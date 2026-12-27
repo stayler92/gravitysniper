@@ -61,8 +61,13 @@ pub fn build(ui: *UiShell, view: EditorView) void {
         theme.mutedText(),
     );
 
-    clay.text(
-        view.status_text,
-        theme.coloredText(theme.font.small, if (view.status_is_error) colors.accent_coral else colors.text_primary),
-    );
+    // Messages quote whole paths, so long ones are cut at the edge instead of wrapping.
+    clay.openAuto(.{
+        .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) } },
+        .clip = .{ .horizontal = true },
+    });
+    defer clay.close();
+    var style = theme.coloredText(theme.font.small, if (view.status_is_error) colors.accent_coral else colors.text_primary);
+    style.wrap_mode = .none;
+    clay.text(view.status_text, style);
 }

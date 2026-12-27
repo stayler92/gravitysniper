@@ -314,18 +314,7 @@ pub const DesktopApp = struct {
 
     fn pollSceneInput(self: *DesktopApp, surface: *const display_raylib.FrameSurface) app_shell.FrameInput {
         if (self.host.isEditorEditActive()) {
-            const ed_in = controls.pollEditorInput(surface.pointer);
-            const pf_phys = game_render.resolvePlayfieldSlot(
-                self.ui.playfieldBoxPhysical(),
-                surface.width,
-                surface.height,
-                surface.metrics.effective_ui_scale,
-            );
-            return .{
-                .editor_input = ed_in,
-                .editor_playfield_phys = pf_phys,
-                .editor_ui_blocked = self.ui.wantsPointer(ed_in.mouse_pos),
-            };
+            return self.host.editorFrameInput(&self.ui, controls.pollEditorInput(surface.pointer), layoutSurface(surface));
         }
         if (self.host.isEditorPlaytestActive()) {
             return .{
@@ -338,6 +327,14 @@ pub const DesktopApp = struct {
                 self.host.services.capturing_action != null,
                 self.host.isTypingPlayerName(),
             ),
+        };
+    }
+
+    fn layoutSurface(surface: *const display_raylib.FrameSurface) ui_shell.LayoutSurface {
+        return .{
+            .width = surface.screenWidthF32(),
+            .height = surface.screenHeightF32(),
+            .scale = surface.metrics.effective_ui_scale,
         };
     }
 
@@ -386,11 +383,7 @@ pub const DesktopApp = struct {
 
         self.host.buildUi(
             &self.ui,
-            .{
-                .width = surface.screenWidthF32(),
-                .height = surface.screenHeightF32(),
-                .scale = surface.metrics.effective_ui_scale,
-            },
+            layoutSurface(surface),
             controls.pollUiInput(nav_input, surface.pointer),
             .{
                 .snapshot = self.host.activeSnapshot(),

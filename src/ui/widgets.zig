@@ -516,7 +516,27 @@ pub const SliderResult = struct {
     value: f32,
     changed: bool,
     dragging: bool = false,
+    hovered: bool = false,
 };
+
+/// Range and look of a slider rail without its label row.
+pub const TrackConfig = struct {
+    min: f32,
+    max: f32,
+    default: f32,
+    step: f32 = 0.0,
+    accent: clay.Color = colors.accent_cyan,
+    /// A disabled track keeps its size but ignores the pointer.
+    enabled: bool = true,
+};
+
+/// Slider rail alone, for toolbars. Values beyond the range pin the thumb at that end.
+pub fn sliderTrack(ui: *UiShell, comptime id_label: []const u8, value: f32, width: clay.SizingAxis, cfg: TrackConfig) SliderResult {
+    const id = clay.ElementId.initStatic(id_label);
+    const result = trackInput(ui, id, value, cfg);
+    drawTrack(ui, id, result, width, cfg);
+    return result;
+}
 
 /// Draggable horizontal slider with label, live value readout, default tick mark,
 /// and smooth click-and-drag tracking across frames via `UiShell.active_drag_id`.
@@ -546,38 +566,14 @@ fn sliderById(
     value: f32,
     cfg: SliderConfig,
 ) SliderResult {
-    const occluded = ui.isPointerOccluded();
-    const hovered = !occluded and clay.pointerOver(track_id);
-
-    var dragging = ui.continueDrag(track_id);
-    if (!dragging and hovered) {
-        dragging = ui.tryBeginDrag(track_id);
-    }
-
-    var out_val = std.math.clamp(value, cfg.min, cfg.max);
-    var changed = false;
-
-    if (dragging) {
-        const data = clay.getElementData(track_id);
-        if (data.found and data.bounding_box.width > SLIDER_MIN_WIDTH) {
-            const inner_x = data.bounding_box.x + SLIDER_PAD_X;
-            const inner_w = @max(@as(f32, 1.0), data.bounding_box.width - SLIDER_PAD_X * 2.0);
-            const t = std.math.clamp((ui.mouse_pos.x - inner_x) / inner_w, 0.0, 1.0);
-            var next = cfg.min + t * (cfg.max - cfg.min);
-            if (cfg.step > 0.0) {
-                next = cfg.min + @round((next - cfg.min) / cfg.step) * cfg.step;
-            }
-            next = std.math.clamp(next, cfg.min, cfg.max);
-            if (@abs(next - out_val) > 1e-4) {
-                out_val = next;
-                changed = true;
-            }
-        }
-    }
-
-    const span = @max(@as(f32, 1e-5), cfg.max - cfg.min);
-    const ratio = std.math.clamp((out_val - cfg.min) / span, 0.0, 1.0);
-    const default_ratio = std.math.clamp((cfg.default - cfg.min) / span, 0.0, 1.0);
+    const track: TrackConfig = .{
+        .min = cfg.min,
+        .max = cfg.max,
+        .default = cfg.default,
+        .step = cfg.step,
+        .accent = cfg.accent,
+    };
+    const result = trackInput(ui, track_id, value, track);
 
     clay.openAuto(.{
         .layout = .{
@@ -601,43 +597,72 @@ fn sliderById(
 
         clay.text(
             cfg.label,
-            if (dragging) theme.strongText(theme.font.small, colors.text_primary) else theme.mutedText(),
+            if (result.dragging) theme.strongText(theme.font.small, colors.text_primary) else theme.mutedText(),
         );
-        {
-            clay.openAuto(.{ .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(1) } } });
-            defer clay.close();
-        }
+        spacer();
         clay.text(
             cfg.value_text,
-            theme.strongText(theme.font.small, if (dragging or hovered) cfg.accent else colors.text_primary),
+            theme.strongText(theme.font.small, if (result.dragging or result.hovered) cfg.accent else colors.text_primary),
         );
     }
 
-    // Interactive track & thumb rendered via ClayUiPass `.slider` custom payload
-    {
-        clay.open(track_id, .{
-            .layout = .{
-                .sizing = .{
-                    .width = clay.SizingAxis.grow(.{}),
-                    .height = clay.SizingAxis.fixed(22),
-                },
-            },
-            .custom = .{
-                .custom_data = ui.allocCustom(.{
-                    .slider = .{
-                        .ratio = ratio,
-                        .default_ratio = default_ratio,
-                        .accent = cfg.accent,
-                        .hovered = hovered,
-                        .dragging = dragging,
-                    },
-                }),
-            },
-        });
-        defer clay.close();
+    drawTrack(ui, track_id, result, clay.SizingAxis.grow(.{}), track);
+    return result;
+}
+
+fn trackInput(ui: *UiShell, track_id: clay.ElementId, value: f32, cfg: TrackConfig) SliderResult {
+    var out_val = std.math.clamp(value, cfg.min, cfg.max);
+    if (!cfg.enabled) return .{ .value = out_val, .changed = false };
+
+    const hovered = !ui.isPointerOccluded() and clay.pointerOver(track_id);
+
+    var dragging = ui.continueDrag(track_id);
+    if (!dragging and hovered) {
+        dragging = ui.tryBeginDrag(track_id);
     }
 
-    return .{ .value = out_val, .changed = changed, .dragging = dragging };
+    var changed = false;
+
+    if (dragging) {
+        const data = clay.getElementData(track_id);
+        if (data.found and data.bounding_box.width > SLIDER_MIN_WIDTH) {
+            const inner_x = data.bounding_box.x + SLIDER_PAD_X;
+            const inner_w = @max(@as(f32, 1.0), data.bounding_box.width - SLIDER_PAD_X * 2.0);
+            const t = std.math.clamp((ui.mouse_pos.x - inner_x) / inner_w, 0.0, 1.0);
+            var next = cfg.min + t * (cfg.max - cfg.min);
+            if (cfg.step > 0.0) {
+                next = cfg.min + @round((next - cfg.min) / cfg.step) * cfg.step;
+            }
+            next = std.math.clamp(next, cfg.min, cfg.max);
+            if (@abs(next - out_val) > 1e-4) {
+                out_val = next;
+                changed = true;
+            }
+        }
+    }
+
+    return .{ .value = out_val, .changed = changed, .dragging = dragging, .hovered = hovered };
+}
+
+/// Interactive rail and thumb rendered via the ClayUiPass `.slider` custom payload.
+fn drawTrack(ui: *UiShell, track_id: clay.ElementId, state: SliderResult, width: clay.SizingAxis, cfg: TrackConfig) void {
+    const span = @max(@as(f32, 1e-5), cfg.max - cfg.min);
+    clay.open(track_id, .{
+        .layout = .{ .sizing = .{ .width = width, .height = clay.SizingAxis.fixed(22) } },
+        .custom = .{
+            .custom_data = ui.allocCustom(.{
+                .slider = .{
+                    .ratio = std.math.clamp((state.value - cfg.min) / span, 0.0, 1.0),
+                    .default_ratio = std.math.clamp((cfg.default - cfg.min) / span, 0.0, 1.0),
+                    .accent = if (cfg.enabled) cfg.accent else colors.text_disabled,
+                    .hovered = state.hovered,
+                    .dragging = state.dragging,
+                    .enabled = cfg.enabled,
+                },
+            }),
+        },
+    });
+    clay.close();
 }
 
 pub const FloatingWindowOpts = struct {

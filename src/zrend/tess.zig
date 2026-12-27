@@ -360,6 +360,29 @@ pub fn pushLineGradient(
     });
 }
 
+/// Push a filled triangle. Corners may be given in either winding order.
+pub fn pushTriangle(
+    allocator: std.mem.Allocator,
+    verts: *std.ArrayListUnmanaged(Vertex2D),
+    indices: *std.ArrayListUnmanaged(u32),
+    a: ScreenPos,
+    b: ScreenPos,
+    c: ScreenPos,
+    color: Color,
+) !void {
+    const cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if (@abs(cross) <= 1e-6 or color.a == 0) return;
+    // Match the quad winding (counterclockwise on a Y-down screen) so back-face culling keeps it.
+    const second = if (cross < 0.0) b else c;
+    const third = if (cross < 0.0) c else b;
+
+    const base: u32 = @intCast(verts.items.len);
+    for ([_]ScreenPos{ a, second, third }) |p| {
+        try verts.append(allocator, .{ .x = p.x, .y = p.y, .u = white_u, .v = white_v, .color = color });
+    }
+    try indices.appendSlice(allocator, &.{ base + 0, base + 1, base + 2 });
+}
+
 /// Push a filled circle as a triangle fan. Pass `segments == 0` for automatic LOD.
 pub fn pushCircle(
     allocator: std.mem.Allocator,
@@ -543,4 +566,21 @@ test "tessellation emits valid indexed meshes for all 2D primitives" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), verts.items[v_start].v, 1e-6);
     try std.testing.expect(verts.items[v_start].color.eql(blue));
     try verifyMeshValid(verts.items, indices.items);
+
+    // 9. Triangles share the quad winding for either corner order; degenerate ones vanish
+    for ([_][3]ScreenPos{
+        .{ .{ .x = 0, .y = 0 }, .{ .x = 10, .y = 0 }, .{ .x = 0, .y = 10 } },
+        .{ .{ .x = 0, .y = 0 }, .{ .x = 0, .y = 10 }, .{ .x = 10, .y = 0 } },
+    }) |t| {
+        const first = verts.items.len;
+        try pushTriangle(allocator, &verts, &indices, t[0], t[1], t[2], red);
+        const v = verts.items[first..];
+        try std.testing.expectEqual(@as(usize, 3), v.len);
+        const cross = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[1].y - v[0].y) * (v[2].x - v[0].x);
+        try std.testing.expect(cross < 0.0);
+    }
+    try verifyMeshValid(verts.items, indices.items);
+    const before_flat = indices.items.len;
+    try pushTriangle(allocator, &verts, &indices, .{ .x = 0, .y = 0 }, .{ .x = 5, .y = 5 }, .{ .x = 10, .y = 10 }, red);
+    try std.testing.expectEqual(before_flat, indices.items.len);
 }

@@ -231,7 +231,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             };
         };
         errdefer host.deinit();
-        host.setStatus(false, "Ready — open FILES to browse levels, or place entities.", .{});
+        host.setStatus(false, "Ready — open Explorer to browse levels, or place entities.", .{});
         try host.syncPreview();
         try host.refreshLibrary();
         return host;
@@ -340,10 +340,12 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .camera = self.editor.camera,
             .preview_time = self.editor.preview_time,
             .preview_playing = self.editor.preview_playing,
+            .has_motion = self.hasMotion(),
             .cursor_world = self.editor.cursor_world,
             .is_dirty = self.editor.isDirty(),
             .can_undo = self.editor.canUndo(),
             .can_redo = self.editor.canRedo(),
+            .can_paste = !self.editor.clipboard.isEmpty(),
             .playtest_strokes = rs.strokes_this_hole,
             .playtest_par = self.current_hole_spec.par,
             .playtest_cleared = rs.phase == .hole_clear,
@@ -415,9 +417,12 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .toggle_snap => self.editor.camera.grid_snap = !self.editor.camera.grid_snap,
             .fit_view => self.editor.camera.fitToBounds(self.editor.level.bounds),
             .set_grid_spacing => |sp| self.editor.camera.grid_spacing = std.math.clamp(sp, 4.0, 200.0),
-            .toggle_preview_playing => self.editor.togglePreviewPlaying(),
+            .toggle_preview_playing => if (self.hasMotion()) self.editor.togglePreviewPlaying(),
             .reset_preview_time => self.editor.resetPreviewTime(),
-            .set_preview_time => |t| self.editor.setPreviewTime(t),
+            .set_preview_time => |t| {
+                self.editor.preview_playing = false;
+                self.editor.setPreviewTime(t);
+            },
 
             .check_solvable => try self.startSolveCheck(),
             .cancel_solvable => self.cancelSolveCheck(),
@@ -427,6 +432,9 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .set_select_tool => self.editor.setSelectTool(),
             .set_place_tool => |kind| self.editor.setPlaceTool(kind),
             .select_entity => |id| self.editor.selectEntity(id),
+            .select_all => try self.editor.selectAll(),
+            .cut_selected => _ = try self.editor.cutSelected(),
+            .paste_clipboard => _ = try self.editor.paste(),
             .copy_selected => _ = try self.editor.copySelected(),
             .duplicate_selected => _ = try self.editor.duplicateSelected(),
             .delete_selected => _ = try self.editor.deleteSelected(),
@@ -454,6 +462,14 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         defer lvl.deinit(self.allocator);
         try self.applyLoadedLevel(&lvl, null);
         self.setStatus(false, "Loaded {s}", .{label});
+    }
+
+    /// Whether any entity in the active document moves.
+    pub fn hasMotion(self: *const EditorHost) bool {
+        for (self.editor.level.entities.items) |*ent| {
+            if (ent.motion != .static) return true;
+        }
+        return false;
     }
 
     fn commitInspectorDragIfOpen(self: *EditorHost) !void {
@@ -840,6 +856,9 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         if (input.key_save and !was_capturing) {
             try self.saveCurrentLevel();
         }
+        if (input.key_new_level and !was_capturing) {
+            try self.loadStarter();
+        }
         if (input.key_toggle_playtest and !was_capturing) {
             try self.togglePlaytest();
             return;
@@ -943,6 +962,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
 
             self.synced_revision = self.editor.revision;
             self.pinned_shot_dirty = true;
+            if (!self.hasMotion()) self.editor.preview_playing = false;
         }
 
         if (rev_changed or time_changed) {

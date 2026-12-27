@@ -59,7 +59,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
             defer clay.close();
             clay.textStatic("LEVEL BROWSER", theme.strongText(theme.font.heading, colors.accent_cyan));
             if (view.active_file_path) |path| {
-                line(ui, ui.fmt("Open: {s}", .{path}), 550, theme.coloredText(theme.font.small, colors.accent_gold));
+                ew.fitText(ui, ui.fmt("Open: {s}", .{path}), 550, theme.coloredText(theme.font.small, colors.accent_gold), .end);
             } else {
                 clay.textStatic("Open: Unsaved level", theme.mutedText());
             }
@@ -182,30 +182,8 @@ fn openItem(ui: *UiShell, id: clay.ElementId, active: bool) bool {
 fn itemText(ui: *UiShell, title: []const u8, detail: []const u8, width: f32) void {
     clay.openAuto(.{ .layout = .{ .layout_direction = .top_to_bottom, .child_gap = 2 } });
     defer clay.close();
-    line(ui, title, width, theme.labelText());
-    line(ui, detail, width, theme.mutedText());
-}
-
-// Keep long user-authored names on one line without splitting UTF-8 characters.
-fn line(ui: *UiShell, text: []const u8, width: f32, style: clay.TextElementConfig) void {
-    var config = style;
-    config.wrap_mode = .none;
-    const first_line = std.mem.sliceTo(text, '\n');
-    // Dispatch can refresh the library before the renderer consumes the text.
-    if (first_line.len == text.len and fonts.clayMeasureText(text, &config).width <= width) {
-        return clay.text(ui.fmt("{s}", .{text}), config);
-    }
-    const available = width - fonts.clayMeasureText("…", &config).width;
-    var end: usize = 0;
-    var used: f32 = 0;
-    while (end < first_line.len) {
-        const size = std.unicode.utf8ByteSequenceLength(text[end]) catch 1;
-        const next = @min(end + size, first_line.len);
-        used += fonts.clayMeasureText(text[end..next], &config).width;
-        if (used > available) break;
-        end = next;
-    }
-    clay.text(ui.fmt("{s}…", .{text[0..end]}), config);
+    ew.fitText(ui, title, width, theme.labelText(), .end);
+    ew.fitText(ui, detail, width, theme.mutedText(), .end);
 }
 
 test "browser scrolling keeps discovery indices on short, scaled screens" {

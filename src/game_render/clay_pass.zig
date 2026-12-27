@@ -125,7 +125,10 @@ pub fn drawClayCommands(
                         try drawPerfPhaseBar(batch, rect, toColor(data.background_color), toCornerRadiusScaled(data.corner_radius, s), pb.sim_ms, pb.vfx_ms, pb.ui_ms, pb.render_ms, s);
                     },
                     .slider => |sl| {
-                        try drawSlider(batch, rect, sl.ratio, sl.default_ratio, toColor(sl.accent), sl.hovered, sl.dragging, s);
+                        try drawSlider(batch, rect, sl.ratio, sl.default_ratio, toColor(sl.accent), sl.hovered, sl.dragging, sl.enabled, s);
+                    },
+                    .icon => |ic| {
+                        try drawIcon(batch, rect, ic.id, toColor(ic.tint));
                     },
                 }
             },
@@ -303,6 +306,7 @@ fn drawSlider(
     accent: Color,
     hovered: bool,
     dragging: bool,
+    enabled: bool,
     ui_scale: f32,
 ) !void {
     const s = ui_scale;
@@ -354,7 +358,7 @@ fn drawSlider(
             .a = if (dragging) 255 else if (hovered) 240 else 215,
         };
         try batch.drawRect(.{ .x = track_x, .y = track_y, .width = fill_w, .height = track_h }, fill_col);
-        try batch.drawRect(
+        if (enabled) try batch.drawRect(
             .{ .x = track_x, .y = track_y, .width = fill_w, .height = @max(@as(f32, 1.0), 1.5 * s) },
             toColor(ui_theme.colors.text_primary).mulAlpha(if (dragging) 0.75 else 0.51),
         );
@@ -376,7 +380,186 @@ fn drawSlider(
     const knob_r: f32 = (if (dragging) @as(f32, 7.2) else @as(f32, 6.4)) * s;
     try batch.drawCircle(.{ .x = knob_x, .y = cy }, knob_r, accent, 4);
     try batch.drawCircle(.{ .x = knob_x, .y = cy }, knob_r * 0.62, toColor(ui_theme.colors.perf_graph_bg), 4);
-    try batch.drawCircle(.{ .x = knob_x, .y = cy }, knob_r * 0.34, toColor(ui_theme.colors.text_primary), 4);
+    if (enabled) try batch.drawCircle(.{ .x = knob_x, .y = cy }, knob_r * 0.34, toColor(ui_theme.colors.text_primary), 4);
+}
+
+/// Icons are authored on a square grid this many units wide.
+const ICON_GRID: f32 = 16.0;
+
+/// Draws icon geometry given in grid units. Straight edges snap to whole physical pixels.
+const IconPen = struct {
+    batch: *OrderedBatch,
+    x: f32,
+    y: f32,
+    unit: f32,
+    stroke: f32,
+    color: Color,
+
+    fn init(batch: *OrderedBatch, rect: Rect, color: Color) IconPen {
+        const size = @min(rect.width, rect.height);
+        const unit = size / ICON_GRID;
+        return .{
+            .batch = batch,
+            .x = @round(rect.x + (rect.width - size) * 0.5),
+            .y = @round(rect.y + (rect.height - size) * 0.5),
+            .unit = unit,
+            .stroke = @max(1.0, @round(1.25 * unit)),
+            .color = color,
+        };
+    }
+
+    fn point(self: IconPen, x: f32, y: f32) zrend.ScreenPos {
+        return .{ .x = self.x + x * self.unit, .y = self.y + y * self.unit };
+    }
+
+    fn box(self: IconPen, x0: f32, y0: f32, x1: f32, y1: f32) Rect {
+        const left = @round(x0 * self.unit);
+        const top = @round(y0 * self.unit);
+        return .{
+            .x = self.x + left,
+            .y = self.y + top,
+            .width = @max(1.0, @round(x1 * self.unit) - left),
+            .height = @max(1.0, @round(y1 * self.unit) - top),
+        };
+    }
+
+    fn fill(self: IconPen, x0: f32, y0: f32, x1: f32, y1: f32) !void {
+        try self.batch.drawRect(self.box(x0, y0, x1, y1), self.color);
+    }
+
+    fn frame(self: IconPen, x0: f32, y0: f32, x1: f32, y1: f32) !void {
+        try self.batch.drawRectOutline(self.box(x0, y0, x1, y1), self.stroke, self.color);
+    }
+
+    fn hline(self: IconPen, x0: f32, x1: f32, y: f32) !void {
+        var r = self.box(x0, y, x1, y);
+        r.height = self.stroke;
+        try self.batch.drawRect(r, self.color);
+    }
+
+    fn vline(self: IconPen, x: f32, y0: f32, y1: f32) !void {
+        var r = self.box(x, y0, x, y1);
+        r.width = self.stroke;
+        try self.batch.drawRect(r, self.color);
+    }
+
+    fn line(self: IconPen, x0: f32, y0: f32, x1: f32, y1: f32) !void {
+        try self.batch.drawLine(self.point(x0, y0), self.point(x1, y1), self.stroke, self.color);
+    }
+
+    fn triangle(self: IconPen, a: [2]f32, b: [2]f32, c: [2]f32) !void {
+        try self.batch.drawTriangle(self.point(a[0], a[1]), self.point(b[0], b[1]), self.point(c[0], c[1]), self.color);
+    }
+
+    fn arc(self: IconPen, cx: f32, cy: f32, inner: f32, outer: f32, start: f32, end: f32) !void {
+        try self.batch.drawRing(self.point(cx, cy), inner * self.unit, outer * self.unit, start, end, 0, self.color);
+    }
+};
+
+/// Draws a semantic icon centered in `rect`, under the current scissor.
+fn drawIcon(batch: *OrderedBatch, rect: Rect, id: ui_contract.UiIconId, tint: Color) !void {
+    if (tint.a == 0 or rect.width < 1.0 or rect.height < 1.0) return;
+    const pen = IconPen.init(batch, rect, tint);
+    switch (id) {
+        .play => try pen.triangle(.{ 4, 2.5 }, .{ 4, 13.5 }, .{ 13.5, 8 }),
+        .pause => {
+            try pen.fill(4, 3, 7, 13);
+            try pen.fill(9, 3, 12, 13);
+        },
+        .reset_time => {
+            try pen.fill(3, 3, 5, 13);
+            try pen.triangle(.{ 13, 3 }, .{ 13, 13 }, .{ 5.5, 8 });
+        },
+        .chevron_right => {
+            try pen.line(6, 3.5, 10.5, 8);
+            try pen.line(10.5, 8, 6, 12.5);
+        },
+        .chevron_down => {
+            try pen.line(3.5, 6, 8, 10.5);
+            try pen.line(8, 10.5, 12.5, 6);
+        },
+        .explorer => {
+            try pen.frame(5, 1, 14, 11);
+            try pen.vline(2, 4, 15);
+            try pen.hline(2, 11, 14);
+        },
+        .build => {
+            try pen.fill(2, 2, 7, 7);
+            try pen.fill(2, 9, 7, 14);
+            try pen.fill(9, 9, 14, 14);
+            try pen.fill(11, 2, 12, 7);
+            try pen.fill(9, 4, 14, 5);
+        },
+        .sidebar_left => {
+            try pen.frame(1, 2, 15, 14);
+            try pen.fill(1, 2, 6, 14);
+        },
+        .sidebar_right => {
+            try pen.frame(1, 2, 15, 14);
+            try pen.fill(10, 2, 15, 14);
+        },
+        .grid => {
+            try pen.frame(1, 1, 15, 15);
+            for ([_]f32{ 5, 10 }) |at| {
+                try pen.vline(at, 1, 15);
+                try pen.hline(1, 15, at);
+            }
+        },
+        .snap => {
+            for ([_]f32{ 2, 11 }) |x| {
+                try pen.fill(x, 1, x + 3, 3.5);
+                try pen.fill(x, 4.5, x + 3, 9);
+            }
+            try pen.arc(8, 9, 3, 6, 0.0, std.math.pi);
+        },
+        .fit => {
+            for ([_]f32{ 1, 14 }) |edge| {
+                const inner: f32 = if (edge < 8) 1 else 11;
+                try pen.hline(1, 5, edge);
+                try pen.hline(11, 15, edge);
+                try pen.vline(1, inner, inner + 4);
+                try pen.vline(14, inner, inner + 4);
+            }
+            try pen.fill(6, 6, 10, 10);
+        },
+        .file => {
+            try pen.vline(3, 1, 15);
+            try pen.hline(3, 10, 1);
+            try pen.hline(3, 13, 14);
+            try pen.vline(12, 4, 15);
+            try pen.vline(9, 1, 5);
+            try pen.hline(9, 13, 4);
+            try pen.line(9.5, 1.5, 12.5, 4.5);
+        },
+        .folder => {
+            try pen.fill(1, 2, 7, 5);
+            try pen.frame(1, 4, 15, 14);
+        },
+        .folder_open => {
+            try pen.fill(1, 2, 7, 5);
+            try pen.vline(1, 4, 14);
+            try pen.hline(1, 12, 4);
+            try pen.hline(4, 15, 7);
+            try pen.hline(1, 12, 13);
+            try pen.line(1.5, 13.5, 4.5, 7.5);
+            try pen.line(12, 13.5, 14.5, 7.5);
+        },
+        .plus => {
+            try pen.fill(7, 2, 9, 14);
+            try pen.fill(2, 7, 14, 9);
+        },
+        .refresh => {
+            const tip = std.math.pi * 1.6;
+            try pen.arc(8, 8, 4.5, 6, 0.0, tip);
+            try pen.triangle(.{ 9, 0.5 }, .{ 9, 5.8 }, .{ 13, 3.4 });
+        },
+        .collapse_all => {
+            try pen.frame(4, 1, 15, 12);
+            try pen.vline(1, 4, 15);
+            try pen.hline(1, 12, 14);
+            try pen.hline(7, 12, 6);
+        },
+    }
 }
 
 /// Comptime-typed Clay UI render pass parameterized by `FrameCtx` and `Schema`.
@@ -587,4 +770,49 @@ test "ClayUiPass renders floating gravity settings window sliders cleanly" {
     try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);
     try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
     try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+}
+
+test "every icon stays inside its scaled bounds, under the current scissor and in painter order" {
+    const allocator = testing.allocator;
+    const white: TextureHandle = @fromBackingInt(@intCast(1));
+    var batch = try OrderedBatch.init(allocator, .{});
+    defer batch.deinit();
+
+    // A fractional logical position, as produced by centering inside a button.
+    const bb: clay.BoundingBox = .{ .x = 21.5, .y = 9.25, .width = 16.0, .height = 16.0 };
+    const tint = Color.rgb(12, 200, 250);
+    const backdrop = Color.rgb(1, 2, 3);
+    for ([_]f32{ 1.0, 1.25, 1.5, 2.0, 2.5 }) |scale| {
+        const rect = toRectScaled(bb, scale);
+        const clip: Rect = .{ .x = rect.x, .y = rect.y, .width = rect.width * 0.5, .height = rect.height };
+        for (std.enums.values(ui_contract.UiIconId)) |id| {
+            batch.reset(white);
+            try batch.drawRect(rect, backdrop);
+            try batch.pushScissor(clip);
+            try drawIcon(&batch, rect, id, tint);
+            batch.popScissor();
+
+            // The backdrop keeps its own unclipped run and every icon vertex follows it.
+            try testing.expectEqual(@as(usize, 2), batch.runs.items.len);
+            try testing.expect(batch.runs.items[0].material.scissor == null);
+            try testing.expect(batch.runs.items[1].material.scissor.?.eql(clip));
+            try testing.expectEqual(white, batch.runs.items[1].material.texture);
+            for (batch.verts.items[4..]) |v| {
+                try testing.expect(v.x >= rect.x - 0.5 and v.x <= rect.right() + 0.5);
+                try testing.expect(v.y >= rect.y - 0.5 and v.y <= rect.bottom() + 0.5);
+                try testing.expect(v.color.eql(tint));
+            }
+        }
+
+        // Straight edges land on whole physical pixels at fractional scales.
+        batch.reset(white);
+        try drawIcon(&batch, rect, .grid, tint);
+        for (batch.verts.items) |v| {
+            try testing.expectEqual(@round(v.x), v.x);
+            try testing.expectEqual(@round(v.y), v.y);
+        }
+        batch.reset(white);
+        try drawIcon(&batch, rect, .grid, .{ .r = 0, .g = 0, .b = 0, .a = 0 });
+        try testing.expectEqual(@as(usize, 0), batch.runs.items.len);
+    }
 }

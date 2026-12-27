@@ -8,8 +8,9 @@ const theme = @import("../../theme.zig");
 const shell = @import("../../shell.zig");
 const hud = @import("../hud.zig");
 const contract = @import("../../editor_contract.zig");
+const chrome = @import("chrome.zig");
 const toolbar = @import("toolbar.zig");
-const palette = @import("palette.zig");
+const sidebar = @import("sidebar.zig");
 const inspector = @import("inspector.zig");
 const status_bar = @import("status_bar.zig");
 const browser = @import("browser.zig");
@@ -20,10 +21,26 @@ const EditorView = contract.EditorView;
 const colors = theme.colors;
 
 pub const BrowserState = if (app_build_options.enable_editor) browser.State else struct {};
+pub const ChromeState = if (app_build_options.enable_editor) chrome.State else struct {};
+pub const RouteContext = chrome.RouteContext;
+pub const RoutedInput = chrome.RoutedInput;
 pub const TOP_BAR_HEIGHT = toolbar.TOP_BAR_HEIGHT;
 pub const BOTTOM_BAR_HEIGHT = status_bar.BOTTOM_BAR_HEIGHT;
-pub const LEFT_PANEL_WIDTH = palette.LEFT_PANEL_WIDTH;
-pub const RIGHT_PANEL_WIDTH = inspector.RIGHT_PANEL_WIDTH;
+
+/// Applies workspace input policy to one raw frame before the scene sees it.
+pub const routeInput = chrome.routeInput;
+
+/// Whether an editor menu currently outranks every other pointer consumer.
+pub fn ownsPointer(ui: *const UiShell) bool {
+    if (comptime !app_build_options.enable_editor) return false;
+    return ui.chrome.ownsPointer();
+}
+
+/// Refreshes geometry-dependent chrome state after Clay finishes a frame.
+pub fn finishLayout(ui: *UiShell) void {
+    if (comptime !app_build_options.enable_editor) return;
+    chrome.finishLayout(ui);
+}
 
 pub fn build(ui: *UiShell, view: EditorView) void {
     if (comptime !app_build_options.enable_editor) return;
@@ -42,6 +59,13 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     // A canvas gesture released over chrome must not also click the widget beneath it.
     const canvas_captured = view.submode == .edit and view.canvas_captured;
 
+    const state = &ui.chrome;
+    state.built = true;
+    if (modal_open or view.submode == .playtest) state.clearTransient();
+    // Read once: a menu closing on this release must still shield the widgets below it.
+    const menu_owned = state.ownsPointer();
+    const menu_suppressed = modal_open or canvas_captured or state.release_captured;
+
     clay.open(clay.ElementId.initStatic("editor_root"), .{
         .layout = .{
             .layout_direction = .top_to_bottom,
@@ -51,13 +75,13 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     });
     defer clay.close();
 
-    // Suppress pointer interactions on workspace chrome beneath a modal overlay or canvas gesture.
-    ui.setPointerSuppressed(modal_open or canvas_captured);
+    // Suppress workspace chrome beneath a modal overlay, open menu or canvas gesture.
+    ui.setPointerSuppressed(modal_open or canvas_captured or menu_owned);
 
     // 1. Top Toolbar
-    toolbar.build(ui, view);
+    toolbar.build(ui, view, menu_suppressed);
 
-    // 2. Middle Row: [Left Palette/Outliner] [playfield_slot] [Right Inspector]
+    // 2. Middle Row: [Activity Bar] [Left Sidebar] [playfield_slot] [Right Inspector]
     {
         clay.open(clay.ElementId.initStatic("ed_mid_row"), .{
             .layout = .{
@@ -69,7 +93,8 @@ pub fn build(ui: *UiShell, view: EditorView) void {
         defer clay.close();
 
         if (view.submode == .edit) {
-            palette.build(ui, view);
+            sidebar.buildActivityBar(ui);
+            if (state.left_visible) sidebar.build(ui, view);
         }
 
         // Transparent center viewport slot sharing `hud.PLAYFIELD_SLOT_ID`
@@ -81,7 +106,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
             defer clay.close();
         }
 
-        if (view.submode == .edit) {
+        if (view.submode == .edit and state.right_visible) {
             inspector.build(ui, view, &tracker);
         }
     }
@@ -700,6 +725,7 @@ test "selection summary, alignment, start phase capture and canvas capture emit 
     try testing.expect(isRendered(&ui, "ed_grid_step"));
 
     // One selected: the phase slider keeps one uninterrupted capture for either motion.
+    ui.chrome.collapsed.insert(.pinned_shot);
     const target = &lvl.entities.items[count - 1];
     ed_view.selected_id = target.id;
     ed_view.selected_ids = all_ids[count - 1 .. count];

@@ -34,12 +34,21 @@ pub const gravity_obj_fields: []const []const u8 = &(.{"preset"} ++ @typeInfo(ty
 pub const sim_input_fields: []const []const u8 = structFieldNames(components.SimInput);
 pub const ui_nav_fields: []const []const u8 = structFieldNames(ui_contract.NavInput);
 
+/// Modifier and shortcut flags of `EditorInput`; pointer state comes from the shared fields.
+pub const editor_key_fields: []const []const u8 = blk: {
+    var names: []const []const u8 = &.{ "shift_down", "ctrl_down", "alt_down", "space_down" };
+    for (structFieldNames(ui_input.EditorInput)) |name| {
+        if (std.mem.startsWith(u8, name, "key_")) names = names ++ .{name};
+    }
+    break :blk names;
+};
+
 pub const schema_fields = [_][]const u8{"cmd"};
 pub const load_stage_fields = [_][]const u8{ "cmd", "pack", "hole", "mode", "gravity", "phase" };
 pub const set_sniper_fields = [_][]const u8{ "cmd", "aim_rad", "aim_deg", "power" };
 pub const set_gravity_fields: []const []const u8 = &(.{ "cmd", "preset" } ++ @typeInfo(types.GravityParams).@"struct".field_names.*);
 pub const ui_event_fields = [_][]const u8{ "cmd", "event", "pack", "pack_delta", "hole", "tab", "settings_tab", "action", "gravity", "window_mode", "width", "height", "render_scale", "ui_scale", "audio_channel", "volume", "render" };
-pub const ui_input_fields = [_][]const u8{ "cmd", "width", "height", "mouse_x", "mouse_y", "mouse_pressed", "mouse_down", "mouse_released", "nav", "render" };
+pub const ui_input_fields = [_][]const u8{ "cmd", "width", "height", "mouse_x", "mouse_y", "mouse_pressed", "mouse_down", "mouse_released", "wheel_y", "nav", "editor_keys", "render" };
 pub const set_display_fields = [_][]const u8{ "cmd", "width", "height", "window_mode", "render_scale", "ui_scale", "dpi_scale", "render" };
 pub const step_fields = [_][]const u8{ "cmd", "ticks", "input", "render" };
 pub const step_until_fields = [_][]const u8{ "cmd", "outcome", "phase", "projectile_inactive", "max_ticks", "input", "render" };
@@ -274,6 +283,32 @@ pub fn parseSimInput(
         .fire = (try optBool(arena, obj, "fire", ferr)) orelse false,
         .abort_shot = (try optBool(arena, obj, "abort_shot", ferr)) orelse false,
     };
+}
+
+/// Decodes the optional `editor_keys` object into the keyboard half of an `EditorInput`.
+pub fn parseEditorKeys(
+    arena: std.mem.Allocator,
+    maybe_val: ?std.json.Value,
+    ferr: *[]const u8,
+) FieldError!ui_input.EditorInput {
+    var out: ui_input.EditorInput = .{};
+    const val = maybe_val orelse return out;
+    if (val == .null) return out;
+    const obj = switch (val) {
+        .object => |o| o,
+        else => {
+            ferr.* = "field 'editor_keys' must be a JSON object";
+            return error.InvalidField;
+        },
+    };
+    if (validateAllowedKeys(arena, obj, "editor_keys", editor_key_fields)) |msg| {
+        ferr.* = msg;
+        return error.InvalidField;
+    }
+    inline for (editor_key_fields) |name| {
+        @field(out, name) = (try optBool(arena, obj, name, ferr)) orelse false;
+    }
+    return out;
 }
 
 /// Decodes a `ui_event` command payload into a typed `ui_contract.UiEvent` using an exhaustive

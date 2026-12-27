@@ -1,0 +1,135 @@
+//! Workspace commands shared by the File/Edit/View menus, toolbar icons and shortcuts.
+//!
+//! Layout commands change the UI session's own chrome. Document commands become
+//! `EditorEvent`s that `EditorHost` runs through the same operations as its shortcuts.
+const shell = @import("../../shell.zig");
+const contract = @import("../../editor_contract.zig");
+
+const UiShell = shell.UiShell;
+const EditorView = contract.EditorView;
+
+pub const Command = enum {
+    new_level,
+    open_explorer,
+    save,
+    refresh_library,
+    exit_to_title,
+    undo,
+    redo,
+    cut,
+    copy,
+    paste,
+    duplicate,
+    select_all,
+    delete,
+    toggle_left_sidebar,
+    toggle_right_sidebar,
+    toggle_grid,
+    toggle_snap,
+    fit_view,
+
+    pub fn label(self: Command) []const u8 {
+        return switch (self) {
+            .new_level => "New Level",
+            .open_explorer => "Open / Focus Explorer",
+            .save => "Save",
+            .refresh_library => "Refresh Library",
+            .exit_to_title => "Exit to Title",
+            .undo => "Undo",
+            .redo => "Redo",
+            .cut => "Cut",
+            .copy => "Copy",
+            .paste => "Paste",
+            .duplicate => "Duplicate",
+            .select_all => "Select All",
+            .delete => "Delete",
+            .toggle_left_sidebar => "Toggle Left Sidebar",
+            .toggle_right_sidebar => "Toggle Right Sidebar",
+            .toggle_grid => "Toggle Grid",
+            .toggle_snap => "Toggle Snap",
+            .fit_view => "Fit View",
+        };
+    }
+
+    /// Default chord from `platform/controls.zig`, or empty when the command has none.
+    pub fn hint(self: Command) []const u8 {
+        return switch (self) {
+            .new_level => "Ctrl+N",
+            .open_explorer => "Ctrl+O",
+            .save => "Ctrl+S",
+            .refresh_library, .exit_to_title => "",
+            .undo => "Ctrl+Z",
+            .redo => "Ctrl+Y",
+            .cut => "Ctrl+X",
+            .copy => "Ctrl+C",
+            .paste => "Ctrl+V",
+            .duplicate => "Ctrl+D",
+            .select_all => "Ctrl+A",
+            .delete => "Del",
+            .toggle_left_sidebar => "Ctrl+B",
+            .toggle_right_sidebar => "Ctrl+Alt+B",
+            .toggle_grid => "G",
+            .toggle_snap => "X",
+            .fit_view => "F",
+        };
+    }
+
+    pub fn isAvailable(self: Command, view: EditorView) bool {
+        return switch (self) {
+            .undo => view.can_undo,
+            .redo => view.can_redo,
+            .cut, .copy, .duplicate, .delete => view.selected_ids.len > 0,
+            .paste => view.can_paste,
+            .select_all => view.level.entities.items.len > 0,
+            else => true,
+        };
+    }
+
+    pub fn run(self: Command, ui: *UiShell) void {
+        const chrome = &ui.chrome;
+        switch (self) {
+            .open_explorer => chrome.showLeft(.explorer),
+            .toggle_left_sidebar => chrome.left_visible = !chrome.left_visible,
+            .toggle_right_sidebar => chrome.right_visible = !chrome.right_visible,
+
+            .new_level => ui.emitEditor(.load_starter),
+            .save => ui.emitEditor(.save_level),
+            .refresh_library => ui.emitEditor(.refresh_library),
+            .exit_to_title => ui.emitEditor(.exit_editor),
+            .undo => ui.emitEditor(.undo),
+            .redo => ui.emitEditor(.redo),
+            .cut => ui.emitEditor(.cut_selected),
+            .copy => ui.emitEditor(.copy_selected),
+            .paste => ui.emitEditor(.paste_clipboard),
+            .duplicate => ui.emitEditor(.duplicate_selected),
+            .select_all => ui.emitEditor(.select_all),
+            .delete => ui.emitEditor(.delete_selected),
+            .toggle_grid => ui.emitEditor(.toggle_grid),
+            .toggle_snap => ui.emitEditor(.toggle_snap),
+            .fit_view => ui.emitEditor(.fit_view),
+        }
+    }
+};
+
+pub const Menu = enum {
+    file,
+    edit,
+    view,
+
+    pub fn title(self: Menu) []const u8 {
+        return switch (self) {
+            .file => "File",
+            .edit => "Edit",
+            .view => "View",
+        };
+    }
+
+    /// Rows top to bottom, with `null` for a separator.
+    pub fn rows(self: Menu) []const ?Command {
+        return switch (self) {
+            .file => &.{ .new_level, .open_explorer, .save, null, .refresh_library, null, .exit_to_title },
+            .edit => &.{ .undo, .redo, null, .cut, .copy, .paste, .duplicate, null, .select_all, .delete },
+            .view => &.{ .toggle_left_sidebar, .toggle_right_sidebar, null, .toggle_grid, .toggle_snap, .fit_view },
+        };
+    }
+};

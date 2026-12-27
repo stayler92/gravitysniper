@@ -7,6 +7,7 @@
 //! capturing per-command `.sim`/`.zecs` logs into each response's `"logs"` array.
 const std = @import("std");
 const builtin = @import("builtin");
+const app_build_options = @import("app_build_options");
 const ecs = @import("ecs");
 const gravity_sniper = @import("gravity_sniper");
 const zaudio = @import("zaudio");
@@ -26,6 +27,7 @@ const log_raylib = @import("platform/log_raylib.zig");
 const render_raylib = @import("platform/render_raylib.zig");
 const ui_display = @import("ui/display.zig");
 const ui_fonts = @import("ui/fonts.zig");
+const ui_input = @import("ui/input.zig");
 const ui_shell = @import("ui/shell.zig");
 
 const Game = gravity_sniper.Game;
@@ -448,11 +450,7 @@ pub fn DebugSession(comptime Backend: type) type {
             const key_names = self.host.services.bindings.keyNames();
             self.host.buildUi(
                 &self.ui,
-                .{
-                    .width = @floatFromInt(self.width),
-                    .height = @floatFromInt(self.height),
-                    .scale = metrics.effective_ui_scale,
-                },
+                self.layoutSurface(),
                 input,
                 .{
                     .snapshot = self.host.activeSnapshot(),
@@ -517,7 +515,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 .{ .name = "set_gravity", .params = "{ preset? | gravity_g?, softening_radius?, min_accel?, max_accel?, mass_scale? }", .fields = debug_json.set_gravity_fields, .description = "Update runtime GravityParams for physics testing" },
                 .{ .name = "set_display", .params = "{ width?, height?, window_mode?, render_scale?, ui_scale?, dpi_scale?, render? }", .fields = &debug_json.set_display_fields, .description = "Update display surface size, window mode, internal .scene render scale, and UI scale" },
                 .{ .name = "ui_event", .params = "{ event, pack?, pack_delta?, hole?, tab?, settings_tab?, action?, gravity?, window_mode?, width?, height?, render_scale?, ui_scale?, audio_channel?, volume?, render? }", .fields = &debug_json.ui_event_fields, .description = "Dispatch a typed UiEvent through the shared app handler" },
-                .{ .name = "ui_input", .params = "{ width?, height?, mouse_x?, mouse_y?, mouse_pressed?, mouse_down?, mouse_released?, nav?, render? }", .fields = &debug_json.ui_input_fields, .description = "Inject synthetic pointer/navigation input into UiShell" },
+                .{ .name = "ui_input", .params = "{ width?, height?, mouse_x?, mouse_y?, mouse_pressed?, mouse_down?, mouse_released?, wheel_y?, nav?, editor_keys?, render? }", .fields = &debug_json.ui_input_fields, .description = "Inject synthetic pointer/navigation input into UiShell, stepping the Level Editor one frame when it is active" },
                 .{ .name = "step", .params = "{ ticks?, input?, render? }", .fields = &debug_json.step_fields, .description = "Advance fixed simulation ticks with optional SimInput" },
                 .{ .name = "step_until", .params = "{ outcome?, phase?, projectile_inactive?, max_ticks?, input?, render? }", .fields = &debug_json.step_until_fields, .description = "Step fixed ticks until stop condition or bounded max_ticks" },
                 .{ .name = "snapshot_save", .params = "{ name }", .fields = &debug_json.snapshot_save_fields, .description = "Capture a named in-session Game.Snapshot (zecs World.Snapshot)" },
@@ -532,6 +530,7 @@ pub fn DebugSession(comptime Backend: type) type {
             const types_meta = .{
                 .sim_input = debug_json.sim_input_fields,
                 .ui_nav = debug_json.ui_nav_fields,
+                .editor_keys = debug_json.editor_key_fields,
                 .gravity_params = .{
                     .fields = debug_json.gravity_obj_fields,
                     .presets = &debug_json.gravity_preset_names,
@@ -754,8 +753,8 @@ pub fn DebugSession(comptime Backend: type) type {
             const do_render = (debug_json.optBool(arena, root, "render", &ferr) catch return .{ .err = ferr }) orelse false;
             const base_gravity = if (self.host.activeGameConst()) |g| g.gravityParams() else types.GravityParams.defaults;
             const ev = debug_json.parseUiEvent(arena, root, base_gravity, &ferr) catch return .{ .err = ferr };
-            if (ev == .open_editor) {
-                return .{ .err = "open_editor is not supported in --debug-io sessions" };
+            if (ev == .open_editor and !app_build_options.enable_editor) {
+                return .{ .err = "open_editor requires a build with -Denable_editor=true" };
             }
 
             self.host.dispatchEvents(&.{ev}, &.{}) catch return .{ .err = "failed to handle ui_event" };
@@ -804,7 +803,9 @@ pub fn DebugSession(comptime Backend: type) type {
                 .mouse_pressed = (debug_json.optBool(arena, root, "mouse_pressed", &ferr) catch return .{ .err = ferr }) orelse false,
                 .mouse_down = (debug_json.optBool(arena, root, "mouse_down", &ferr) catch return .{ .err = ferr }) orelse false,
                 .mouse_released = (debug_json.optBool(arena, root, "mouse_released", &ferr) catch return .{ .err = ferr }) orelse false,
+                .wheel_y = (debug_json.optF32(arena, root, "wheel_y", &ferr) catch return .{ .err = ferr }) orelse 0.0,
             };
+            const editor_keys = debug_json.parseEditorKeys(arena, root.get("editor_keys"), &ferr) catch return .{ .err = ferr };
             if (root.get("nav")) |nval| {
                 if (nval != .null) {
                     const nobj = switch (nval) {
@@ -828,8 +829,10 @@ pub fn DebugSession(comptime Backend: type) type {
             if (maybe_w) |w| self.width = @max(w, 1);
             if (maybe_h) |h| self.height = @max(h, 1);
 
-            self.last_ui_input = inp;
+            self.stepEditorFrame(inp, editor_keys) catch return .{ .err = "editor step failed" };
             self.buildUiFrame(inp) catch return .{ .err = "buildUiFrame failed" };
+            // Later rebuilds redraw this frame; they must not repeat its clicks or scrolling.
+            self.last_ui_input = .{ .mouse_pos = inp.mouse_pos, .mouse_down = inp.mouse_down };
 
             const events = self.ui.eventsSlice();
             const editor_events = self.ui.editorEventsSlice();
@@ -864,6 +867,32 @@ pub fn DebugSession(comptime Backend: type) type {
             jw.objectField("clay_error_count") catch return .{ .err = "write failed" };
             jw.write(self.ui.error_stats.count) catch return .{ .err = "write failed" };
             return .ok;
+        }
+
+        /// Advances an active editor scene by one desktop frame, under the same input policy.
+        fn stepEditorFrame(self: *Self, inp: ui_shell.UiInput, keys: ui_input.EditorInput) !void {
+            const frame: app_shell.FrameInput = if (self.host.isEditorEditActive()) blk: {
+                var raw = keys;
+                raw.mouse_pos = inp.mouse_pos;
+                raw.left_pressed = inp.mouse_pressed;
+                raw.left_down = inp.mouse_down;
+                raw.left_released = inp.mouse_released;
+                raw.wheel_y = inp.wheel_y;
+                break :blk self.host.editorFrameInput(&self.ui, raw, self.layoutSurface());
+            } else if (self.host.isEditorPlaytestActive())
+                .{ .playtest_toggle = keys.key_toggle_playtest or keys.key_escape }
+            else
+                return;
+            try self.host.stepFrame(frame, types.FIXED_DT);
+            self.vfx_state.update(self.host.activeSnapshot(), types.FIXED_DT);
+        }
+
+        fn layoutSurface(self: *const Self) ui_shell.LayoutSurface {
+            return .{
+                .width = @floatFromInt(self.width),
+                .height = @floatFromInt(self.height),
+                .scale = self.currentDisplayMetrics().effective_ui_scale,
+            };
         }
 
         fn stepOneTick(self: *Self, sim_input: gravity_sniper.components.SimInput) !void {

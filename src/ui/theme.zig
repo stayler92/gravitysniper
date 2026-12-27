@@ -22,6 +22,7 @@ pub const colors = struct {
 
     pub const text_primary = clay.Color.rgb(242, 245, 250);
     pub const text_muted = clay.Color.rgb(162, 175, 193);
+    pub const text_disabled = clay.Color.rgb(84, 98, 118);
     pub const accent_cyan = uiColor(palette.player);
     pub const accent_green = uiColor(palette.target);
     pub const accent_gold = uiColor(palette.shot);

@@ -12,6 +12,7 @@ const scenes = @import("scenes/root.zig");
 const ui_audio = @import("ui/audio.zig");
 const ui_contract = @import("ui/contract.zig");
 const ui_display = @import("ui/display.zig");
+const ui_input = @import("ui/input.zig");
 const ui_shell = @import("ui/shell.zig");
 
 pub const AppServices = scenes.AppServices;
@@ -106,6 +107,37 @@ pub const AppHost = struct {
         return switch (top.*) {
             .editor => |*ed| ed.host.submode == .playtest,
             else => false,
+        };
+    }
+
+    /// Builds the editor's frame input from one raw poll. Open menus and widget drags claim
+    /// their share first, using the last completed layout. Desktop and debug replay both
+    /// enter here so neither can bypass that policy.
+    pub fn editorFrameInput(
+        self: *const AppHost,
+        ui: *ui_shell.UiShell,
+        raw: ui_input.EditorInput,
+        surface: ui_shell.LayoutSurface,
+    ) FrameInput {
+        if (comptime !app_build_options.enable_editor) return .{};
+        const editor_host = switch (self.stack.top().?.*) {
+            .editor => |*ed| ed.host,
+            else => return .{},
+        };
+        const routed = ui_shell.screens.editor.routeInput(ui, raw, .{
+            .surface = surface,
+            .modal_open = editor_host.overlay != .none,
+            .canvas_capturing = editor_host.editor.isCapturing(),
+        });
+        return .{
+            .editor_input = routed.input,
+            .editor_playfield_phys = game_render.resolvePlayfieldSlot(
+                ui.playfieldBoxPhysical(),
+                @intFromFloat(surface.width),
+                @intFromFloat(surface.height),
+                surface.scale,
+            ),
+            .editor_ui_blocked = routed.ui_blocked,
         };
     }
 

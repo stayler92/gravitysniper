@@ -110,6 +110,28 @@ pub const UiSpriteId = enum {
     title_emblem,
 };
 
+/// Semantic vector glyphs drawn by `ClayUiPass` without texture or font assets.
+pub const UiIconId = enum {
+    play,
+    pause,
+    reset_time,
+    chevron_right,
+    chevron_down,
+    explorer,
+    build,
+    sidebar_left,
+    sidebar_right,
+    grid,
+    snap,
+    fit,
+    file,
+    folder,
+    folder_open,
+    plus,
+    refresh,
+    collapse_all,
+};
+
 /// Typed payload stored in `UiShell`'s per-frame scratch buffer and attached to
 /// Clay `.custom` elements so `ClayUiPass` can composite atlas/animated sprites.
 pub const UiCustomPayload = union(enum) {
@@ -135,6 +157,11 @@ pub const UiCustomPayload = union(enum) {
         accent: clay.Color = .{ .r = 0, .g = 232, .b = 255, .a = 255 },
         hovered: bool = false,
         dragging: bool = false,
+        enabled: bool = true,
+    },
+    icon: struct {
+        id: UiIconId,
+        tint: clay.Color,
     },
 };
 

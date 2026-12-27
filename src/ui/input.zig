@@ -130,6 +130,11 @@ pub const EditorInput = struct {
     key_cut: bool = false,
     key_paste: bool = false,
     key_select_tool: bool = false,
+    key_new_level: bool = false,
+    /// Workspace layout keys, resolved by the UI session before the host sees the frame.
+    key_open_explorer: bool = false,
+    key_toggle_left_sidebar: bool = false,
+    key_toggle_right_sidebar: bool = false,
     /// One-based palette position (1-9) pressed this frame.
     palette_digit: ?u8 = null,
     /// Arrow-key press direction per axis: -1, 0 or +1 (`+y` is down).
@@ -137,6 +142,16 @@ pub const EditorInput = struct {
 
     pub fn hasActiveMouseButton(self: EditorInput) bool {
         return self.left_down or self.right_down or self.middle_down;
+    }
+
+    pub fn pressedMouseButton(self: EditorInput) bool {
+        return self.left_pressed or self.right_pressed or self.middle_pressed;
+    }
+
+    /// True until the frame after the last button went up, so a release still counts.
+    pub fn usesMouseButton(self: EditorInput) bool {
+        return self.hasActiveMouseButton() or self.pressedMouseButton() or
+            self.left_released or self.right_released or self.middle_released;
     }
 };
 
@@ -167,6 +182,9 @@ test "EditorInput defaults are clean and track active mouse button state" {
     var ei: EditorInput = .{};
     try testing.expect(!ei.hasActiveMouseButton());
     try testing.expectEqual(@as(f32, 0.0), ei.wheel_y);
+    try testing.expect(!ei.usesMouseButton());
     ei.middle_down = true;
     try testing.expect(ei.hasActiveMouseButton());
+    const released: EditorInput = .{ .right_released = true };
+    try testing.expect(released.usesMouseButton() and !released.hasActiveMouseButton());
 }

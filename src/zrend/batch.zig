@@ -604,6 +604,12 @@ pub const OrderedBatch = struct {
         try self.recordRun(self.white_texture, start);
     }
 
+    pub fn drawTriangle(self: *OrderedBatch, a: ScreenPos, b: ScreenPos, c: ScreenPos, color: Color) !void {
+        const start = self.indices.items.len;
+        try tess.pushTriangle(self.allocator, &self.verts, &self.indices, a, b, c, color);
+        try self.recordRun(self.white_texture, start);
+    }
+
     pub fn drawCircle(self: *OrderedBatch, center: ScreenPos, radius: f32, color: Color, segments: u32) !void {
         const start = self.indices.items.len;
         try tess.pushCircle(self.allocator, &self.verts, &self.indices, center, radius, color, segments);

@@ -86,7 +86,7 @@ pub const UiShell = struct {
     text_used: usize = 0,
 
     // Per-frame backing storage for typed Clay `.custom` payloads (e.g. UI sprites).
-    custom_scratch: [96]UiCustomPayload = undefined,
+    custom_scratch: [128]UiCustomPayload = undefined,
     custom_used: usize = 0,
 
     // Current-frame logical screen and pointer state captured before `beginLayout()` so widgets
@@ -137,6 +137,8 @@ pub const UiShell = struct {
     perf_window: FloatingWindowState = .{},
     gravity_window: FloatingWindowState = .{},
     browser: editor_screen.BrowserState = .{},
+    /// Editor workspace layout for the current editor session.
+    chrome: editor_screen.ChromeState = .{},
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -421,8 +423,9 @@ pub const UiShell = struct {
     /// z-order (`z=41 -> z=40`), ends Clay layout, updates `playfieldBox` and `wantsPointer`
     /// bounds, resolves keyboard focus, and records `feedback()`.
     pub fn endFrame(self: *UiShell, floating: FloatingView) void {
-        // Ensure floating tool windows are never suppressed by an underlying scene layer.
-        self.pointer_suppressed = false;
+        // Floating tool windows ignore suppression from an underlying scene layer. Only an
+        // open editor menu, or the press that dismissed one, outranks them.
+        self.pointer_suppressed = editor_screen.ownsPointer(self);
 
         // Optional floating tool windows evaluated in reverse z-order (z=41 -> z=40) so
         // topmost windows exclusively claim drags and occlude pointer hits on lower windows.
@@ -442,6 +445,7 @@ pub const UiShell = struct {
         }
 
         self.last_commands = clay.endLayout();
+        editor_screen.finishLayout(self);
 
         // Capture fresh floating window bounds after endLayout for `wantsPointer`.
         self.last_floating_occluder_count = 0;
@@ -546,7 +550,7 @@ fn runTestScreen(ui: *UiShell, surface: LayoutSurface, input: UiInput, screen: T
     var view = view_in;
     view.hint_mode = screen.hintMode();
     const Ctx = struct { screen: TestScreen, view: UiView };
-    ui.runFrame(surface, input, @intFromEnum(screen), view.floatingView(), Ctx{ .screen = screen, .view = view }, struct {
+    ui.runFrame(surface, input, @backingInt(screen), view.floatingView(), Ctx{ .screen = screen, .view = view }, struct {
         fn layers(u: *UiShell, c: Ctx) void {
             c.screen.buildLayers(u, c.view);
         }

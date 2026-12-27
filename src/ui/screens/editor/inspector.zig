@@ -1,4 +1,5 @@
-//! Right panel: Tier 2 Pinned Test-Shot controls and schema-driven Entity/Level Inspector.
+//! Right sidebar: Tier 2 Pinned Test-Shot controls and schema-driven Entity/Level Inspector,
+//! as independent accordion sections in one clipped, scrollable column.
 const std = @import("std");
 const clay = @import("clay");
 const gravity_sniper = @import("gravity_sniper");
@@ -7,7 +8,10 @@ const theme = @import("../../theme.zig");
 const widgets = @import("../../widgets.zig");
 const shell = @import("../../shell.zig");
 const contract = @import("../../editor_contract.zig");
+const chrome = @import("chrome.zig");
+const commands = @import("commands.zig");
 const ew = @import("widgets.zig");
+const sidebar = @import("sidebar.zig");
 
 const UiShell = shell.UiShell;
 const EditorView = contract.EditorView;
@@ -15,6 +19,8 @@ const colors = theme.colors;
 const types = gravity_sniper.types;
 
 pub const RIGHT_PANEL_WIDTH: f32 = 258.0;
+const PADDING: u16 = 8;
+const TEXT_WIDTH: f32 = RIGHT_PANEL_WIDTH - 2.0 * @as(f32, PADDING) - 8.0;
 
 pub const DragTracker = struct {
     was_dragging: bool,
@@ -36,55 +42,56 @@ pub fn build(ui: *UiShell, view: EditorView, tracker: *DragTracker) void {
         .layout = .{
             .layout_direction = .top_to_bottom,
             .sizing = .{ .width = clay.SizingAxis.fixed(RIGHT_PANEL_WIDTH), .height = clay.SizingAxis.grow(.{}) },
-            .padding = clay.Padding.all(8),
-            .child_gap = 6,
+            .padding = .{ .left = PADDING, .right = PADDING, .bottom = PADDING },
         },
         .background_color = colors.bar_bg,
         .border = .{ .color = colors.border_subtle, .width = .{ .left = 1 } },
     });
     defer clay.close();
 
-    buildPinnedShotSection(ui, view);
-    widgets.divider();
-
-    switch (view.selected_ids.len) {
-        0 => {},
-        1 => if (view.level.findEntity(view.selected_ids[0])) |ent| {
-            buildEntityInspector(ui, view, ent, tracker);
-            return;
-        },
-        else => {
-            buildSelectionSummary(ui, view);
-            return;
-        },
+    {
+        sidebar.openHeader("INSPECTOR");
+        defer clay.close();
+        if (ew.iconButton(ui, clay.ElementId.initStatic("ed_right_hide"), .{
+            .icon = .sidebar_right,
+            .hint = "Hide Inspector (Ctrl+Alt+B)",
+            .hint_side = .below_left,
+        })) commands.Command.toggle_right_sidebar.run(ui);
     }
 
-    buildLevelInspector(ui, view);
+    const area = &ui.chrome.inspector_area;
+    area.open(ui, chrome.INSPECTOR_SCROLL_ID, null, 6);
+    defer area.close(chrome.INSPECTOR_SCROLL_ID);
+
+    buildPinnedShotSection(ui, view);
+    widgets.divider();
+    switch (view.selected_ids.len) {
+        0 => buildLevelInspector(ui, view),
+        1 => if (view.level.findEntity(view.selected_ids[0])) |ent| buildEntityInspector(ui, view, ent, tracker),
+        else => buildSelectionSummary(ui, view),
+    }
 }
 
 /// Multi-selection panel: per-kind counts, structural commands and alignment.
 fn buildSelectionSummary(ui: *UiShell, view: EditorView) void {
-    clay.text(ui.fmt("{d} selected", .{view.selected_ids.len}), theme.strongText(theme.font.small, colors.accent_cyan));
-
-    for (view.schema.entity_kinds) |kdef| {
-        var count: usize = 0;
-        for (view.selected_ids) |id| {
-            const ent = view.level.findEntity(id) orelse continue;
-            if (std.mem.eql(u8, ent.kind, kdef.kind)) count += 1;
+    if (ew.sectionHeader(ui, .selection, "SELECTION", colors.accent_cyan)) {
+        clay.text(ui.fmt("{d} selected", .{view.selected_ids.len}), theme.strongText(theme.font.small, colors.text_primary));
+        for (view.schema.entity_kinds) |kdef| {
+            var count: usize = 0;
+            for (view.selected_ids) |id| {
+                const ent = view.level.findEntity(id) orelse continue;
+                if (std.mem.eql(u8, ent.kind, kdef.kind)) count += 1;
+            }
+            if (count > 0) clay.text(ui.fmt("{d} x {s}", .{ count, kdef.label }), theme.mutedText());
         }
-        if (count > 0) clay.text(ui.fmt("{d} x {s}", .{ count, kdef.label }), theme.mutedText());
-    }
-
-    {
         openButtonRow();
         defer clay.close();
-        if (ew.toolBtn(ui, "ed_sel_copy", "COPY", false, .ghost)) ui.emitEditor(.copy_selected);
-        if (ew.toolBtn(ui, "ed_sel_dup", "DUPLICATE", false, .ghost)) ui.emitEditor(.duplicate_selected);
-        if (ew.toolBtn(ui, "ed_sel_del", "DELETE", false, .danger)) ui.emitEditor(.delete_selected);
+        if (ew.toolBtn(ui, "ed_sel_copy", "COPY", false, .ghost)) commands.Command.copy.run(ui);
+        if (ew.toolBtn(ui, "ed_sel_dup", "DUPLICATE", false, .ghost)) commands.Command.duplicate.run(ui);
+        if (ew.toolBtn(ui, "ed_sel_del", "DELETE", false, .danger)) commands.Command.delete.run(ui);
     }
 
-    widgets.divider();
-    clay.textStatic("ALIGN", theme.strongText(theme.font.small, colors.accent_cyan));
+    if (!ew.sectionHeader(ui, .alignment, "ALIGN", colors.accent_cyan)) return;
     {
         openButtonRow();
         defer clay.close();
@@ -112,7 +119,7 @@ fn openButtonRow() void {
 }
 
 fn buildPinnedShotSection(ui: *UiShell, view: EditorView) void {
-    {
+    const expanded = blk: {
         clay.openAuto(.{
             .layout = .{
                 .layout_direction = .left_to_right,
@@ -123,16 +130,19 @@ fn buildPinnedShotSection(ui: *UiShell, view: EditorView) void {
         });
         defer clay.close();
 
-        clay.textStatic("PINNED SHOT", theme.strongText(theme.font.small, colors.accent_gold));
-        ew.spacer();
+        const open = ew.sectionHeader(ui, .pinned_shot, "PINNED SHOT", colors.accent_gold);
         if (ew.toolBtn(ui, "ed_pin_tog", if (view.pinned_shot.enabled) "ON" else "OFF", view.pinned_shot.enabled, .ghost)) {
             var next = view.pinned_shot;
             next.enabled = !next.enabled;
             ui.emitEditor(.{ .set_pinned_shot = next });
         }
+        break :blk open;
+    };
+    if (!expanded) return;
+    if (!view.pinned_shot.enabled) {
+        clay.textStatic("Off. Turn on to trace a test shot.", theme.mutedText());
+        return;
     }
-
-    if (!view.pinned_shot.enabled) return;
 
     const outcome_col = switch (view.pinned_outcome) {
         .hit_target => colors.accent_green,
@@ -195,10 +205,10 @@ fn buildPinnedShotSection(ui: *UiShell, view: EditorView) void {
 }
 
 fn buildLevelInspector(ui: *UiShell, view: EditorView) void {
-    clay.textStatic("LEVEL SETTINGS", theme.strongText(theme.font.small, colors.accent_cyan));
+    if (!ew.sectionHeader(ui, .level_settings, "LEVEL SETTINGS", colors.accent_cyan)) return;
     clay.text(ui.fmt("{s} ({s})", .{ view.level.name, view.level.id }), theme.bodyText());
     if (view.active_file_path) |fp| {
-        clay.text(ui.fmt("Path: {s}", .{fp}), theme.coloredText(theme.font.small, colors.accent_gold));
+        ew.fitText(ui, fp, TEXT_WIDTH, theme.coloredText(theme.font.small, colors.accent_gold), .middle);
     } else {
         clay.textStatic("Path: Unsaved (Save creates in levels/)", theme.mutedText());
     }
@@ -209,19 +219,6 @@ fn buildLevelInspector(ui: *UiShell, view: EditorView) void {
         if (next_par != par) {
             ui.emitEditor(.{ .set_par = next_par });
         }
-    }
-
-    const t_res = widgets.slider(ui, "ed_time_scrub", view.preview_time, .{
-        .label = "Motion Time (t)",
-        .value_text = ui.fmt("{d:.2}s", .{view.preview_time}),
-        .min = 0.0,
-        .max = 10.0,
-        .default = 0.0,
-        .step = 0.05,
-        .accent = colors.accent_cyan,
-    });
-    if (t_res.changed) {
-        ui.emitEditor(.{ .set_preview_time = t_res.value });
     }
 
     const grid_res = widgets.slider(ui, "ed_grid_step", view.camera.grid_spacing, .{
@@ -261,7 +258,7 @@ fn buildEntityInspector(
         });
         defer clay.close();
 
-        clay.text(ui.fmt("#{d} {s}", .{ ent.id, kind_label }), theme.strongText(theme.font.small, colors.accent_cyan));
+        clay.text(ui.fmt("#{d} {s}", .{ ent.id, kind_label }), theme.strongText(theme.font.small, colors.text_primary));
         ew.spacer();
         if (ew.toolBtn(ui, "ed_ent_dup", "DUP", false, .ghost)) {
             ui.emitEditor(.duplicate_selected);
@@ -273,7 +270,29 @@ fn buildEntityInspector(
         }
     }
 
-    // Transform X / Y
+    if (ew.sectionHeader(ui, .transform, "TRANSFORM", colors.accent_cyan)) buildTransform(ui, view, ent, kdef, tracker);
+
+    const can_switch_shape = if (kdef) |k| k.allowed_shapes.len > 1 else false;
+    if (ent.shape != .point or can_switch_shape) {
+        if (ew.sectionHeader(ui, .shape, "SHAPE", colors.accent_cyan)) buildShape(ui, ent, kdef, tracker);
+    }
+    if (kdef) |k| {
+        if (k.props.len > 0 and ew.sectionHeader(ui, .properties, "PROPERTIES", colors.accent_cyan)) {
+            buildProperties(ui, ent, k, tracker);
+        }
+    }
+    if (kdef == null or kdef.?.supports_motion) {
+        if (ew.sectionHeader(ui, .motion, "MOTION", colors.accent_cyan)) buildMotion(ui, ent, tracker);
+    }
+}
+
+fn buildTransform(
+    ui: *UiShell,
+    view: EditorView,
+    ent: *const zlevel.format.Entity,
+    kdef: ?*const zlevel.format.EntityKindDef,
+    tracker: *DragTracker,
+) void {
     const x_locked = if (kdef) |k| k.axis_lock == .lock_x else false;
     if (!x_locked) {
         const x_res = widgets.slider(ui, "ed_pos_x", ent.pos.x, .{
@@ -323,8 +342,14 @@ fn buildEntityInspector(
         tracker.noteSlider(ui, rot_res.dragging);
         if (rot_res.changed) ui.emitEditor(.{ .set_selected_rot = rot_res.value });
     }
+}
 
-    // Shape controls
+fn buildShape(
+    ui: *UiShell,
+    ent: *const zlevel.format.Entity,
+    kdef: ?*const zlevel.format.EntityKindDef,
+    tracker: *DragTracker,
+) void {
     if (kdef) |kd| {
         if (kd.allowed_shapes.len > 1) {
             clay.openAuto(.{
@@ -401,61 +426,58 @@ fn buildEntityInspector(
             if (len_res.changed) ui.emitEditor(.{ .set_selected_segment_half_len = len_res.value });
         },
     }
+}
 
-    // Schema-driven typed properties
-    if (kdef) |kd| {
-        for (kd.props, 0..) |pdef, pidx| {
-            switch (pdef.prop_type) {
-                .float => {
-                    const cur = ent.getFloatProp(pdef.name, @floatCast(pdef.default_value.float));
-                    const min_v: f32 = if (pdef.min_value) |v| @floatCast(v) else 0.0;
-                    const max_v: f32 = if (pdef.max_value) |v| @floatCast(v) else 1000.0;
-                    const res = widgets.sliderIndexed(ui, "ed_prop_fl", @intCast(pidx), cur, .{
-                        .label = pdef.label,
-                        .value_text = ui.fmt("{d:.1}", .{cur}),
-                        .min = min_v,
-                        .max = max_v,
-                        .default = @floatCast(pdef.default_value.float),
-                        .step = @floatCast(pdef.step),
-                        .accent = colors.accent_cyan,
-                    });
-                    tracker.noteSlider(ui, res.dragging);
-                    if (res.changed) {
-                        ui.emitEditor(.{ .set_selected_prop_float = .{
+/// Schema-driven typed properties.
+fn buildProperties(
+    ui: *UiShell,
+    ent: *const zlevel.format.Entity,
+    kd: *const zlevel.format.EntityKindDef,
+    tracker: *DragTracker,
+) void {
+    for (kd.props, 0..) |pdef, pidx| {
+        switch (pdef.prop_type) {
+            .float => {
+                const cur = ent.getFloatProp(pdef.name, @floatCast(pdef.default_value.float));
+                const min_v: f32 = if (pdef.min_value) |v| @floatCast(v) else 0.0;
+                const max_v: f32 = if (pdef.max_value) |v| @floatCast(v) else 1000.0;
+                const res = widgets.sliderIndexed(ui, "ed_prop_fl", @intCast(pidx), cur, .{
+                    .label = pdef.label,
+                    .value_text = ui.fmt("{d:.1}", .{cur}),
+                    .min = min_v,
+                    .max = max_v,
+                    .default = @floatCast(pdef.default_value.float),
+                    .step = @floatCast(pdef.step),
+                    .accent = colors.accent_cyan,
+                });
+                tracker.noteSlider(ui, res.dragging);
+                if (res.changed) {
+                    ui.emitEditor(.{ .set_selected_prop_float = .{
+                        .name = pdef.name,
+                        .value = @floatCast(res.value),
+                    } });
+                }
+            },
+            .int => {
+                const cur = ent.getIntProp(pdef.name, pdef.default_value.int);
+                const min_i: i64 = if (pdef.min_value) |v| @intFromFloat(v) else 0;
+                const max_i: i64 = if (pdef.max_value) |v| @intFromFloat(v) else 100;
+                if (ew.stepperRowIndexed(ui, "ed_prop_int", @intCast(pidx), pdef.label, ui.fmt("{d}", .{cur}))) |delta| {
+                    const next = std.math.clamp(cur + delta, min_i, max_i);
+                    if (next != cur) {
+                        ui.emitEditor(.{ .set_selected_prop_int = .{
                             .name = pdef.name,
-                            .value = @floatCast(res.value),
+                            .value = next,
                         } });
                     }
-                },
-                .int => {
-                    const cur = ent.getIntProp(pdef.name, pdef.default_value.int);
-                    const min_i: i64 = if (pdef.min_value) |v| @intFromFloat(v) else 0;
-                    const max_i: i64 = if (pdef.max_value) |v| @intFromFloat(v) else 100;
-                    if (ew.stepperRowIndexed(ui, "ed_prop_int", @intCast(pidx), pdef.label, ui.fmt("{d}", .{cur}))) |delta| {
-                        const next = std.math.clamp(cur + delta, min_i, max_i);
-                        if (next != cur) {
-                            ui.emitEditor(.{ .set_selected_prop_int = .{
-                                .name = pdef.name,
-                                .value = next,
-                            } });
-                        }
-                    }
-                },
-                else => {},
-            }
+                }
+            },
+            else => {},
         }
-    }
-
-    // Motion Path Editor (if supported)
-    if (kdef == null or kdef.?.supports_motion) {
-        buildMotionSection(ui, ent, tracker);
     }
 }
 
-fn buildMotionSection(ui: *UiShell, ent: *const zlevel.format.Entity, tracker: *DragTracker) void {
-    widgets.divider();
-    clay.textStatic("MOTION", theme.strongText(theme.font.small, colors.accent_cyan));
-
+fn buildMotion(ui: *UiShell, ent: *const zlevel.format.Entity, tracker: *DragTracker) void {
     {
         clay.openAuto(.{
             .layout = .{

@@ -63,10 +63,14 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
     camera: zlevel.core.Camera,
     preview_time: f32,
     preview_playing: bool,
+    /// Any entity in the active document moves, so motion preview has something to show.
+    has_motion: bool = false,
     cursor_world: zlevel.format.Vec2,
     is_dirty: bool,
     can_undo: bool,
     can_redo: bool,
+    /// The session clipboard holds something to paste.
+    can_paste: bool = false,
 
     playtest_strokes: u32,
     playtest_par: u32,
@@ -132,6 +136,7 @@ pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
     set_grid_spacing: f32,
     toggle_preview_playing,
     reset_preview_time,
+    /// Seeks the motion preview and pauses playback so placement stays put.
     set_preview_time: f32,
 
     // Tier 2 & 3
@@ -144,7 +149,10 @@ pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
     set_select_tool,
     set_place_tool: []const u8,
     select_entity: zlevel.format.EntityId,
+    select_all,
+    cut_selected,
     copy_selected,
+    paste_clipboard,
     duplicate_selected,
     delete_selected,
     align_selected: zlevel.core.Alignment,
