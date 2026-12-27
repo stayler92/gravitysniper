@@ -100,14 +100,24 @@ pub const PlaytestRecorder = if (!ENABLED) struct {} else struct {
     }
 };
 
+/// Simulation buffers shared by two entity kinds. The generic schema only limits each
+/// kind, so copies are also checked against the capacity both kinds draw from.
+const SHARED_CAPACITIES = if (!ENABLED) .{} else [_]zlevel.core.SharedCapacity{
+    .{ .kinds = &.{ "black_hole", "white_hole" }, .max_count = types.MAX_WELLS },
+    .{ .kinds = &.{ "accelerator", "decelerator" }, .max_count = types.MAX_SPEED_ZONES },
+};
+
 const GizmoCacheKey = if (!ENABLED) struct {} else struct {
     revision: u64 = 0,
+    selection_revision: u64 = 0,
+    /// Covers every in-progress gesture visual: marquee corners, drawn geometry, state.
+    gesture_revision: u64 = 0,
     preview_time: f32 = -1.0,
-    selected_id: ?zlevel.format.EntityId = null,
+    view_scale: f32 = 1.0,
     hovered_id: ?zlevel.format.EntityId = null,
     hovered_handle: ?zlevel.core.HandleKind = null,
-    drag_tag: std.meta.Tag(zlevel.core.ActiveDrag) = .none,
-    tool_tag: std.meta.Tag(zlevel.core.ToolMode) = .select,
+    /// Schema-owned kind name while the Place tool is active.
+    place_kind: ?[]const u8 = null,
     cursor_in_viewport: bool = false,
     cursor_bypass_snap: bool = false,
     cursor_world: zlevel.format.Vec2 = .{},
@@ -117,12 +127,16 @@ const GizmoCacheKey = if (!ENABLED) struct {} else struct {
     fn fromEditor(ed: *const zlevel.core.Editor) @This() {
         return .{
             .revision = ed.revision,
+            .selection_revision = ed.selection.revision,
+            .gesture_revision = ed.gesture_revision,
             .preview_time = ed.preview_time,
-            .selected_id = ed.selected_id,
+            .view_scale = ed.view_scale,
             .hovered_id = ed.hovered_id,
             .hovered_handle = ed.hovered_handle,
-            .drag_tag = std.meta.activeTag(ed.drag),
-            .tool_tag = std.meta.activeTag(ed.tool),
+            .place_kind = switch (ed.tool) {
+                .place => |kind| kind,
+                .select => null,
+            },
             .cursor_in_viewport = ed.cursor_in_viewport,
             .cursor_bypass_snap = if (ed.tool == .place) ed.cursor_bypass_snap else false,
             .cursor_world = if (ed.tool == .place) ed.cursor_world else .{},
@@ -133,17 +147,23 @@ const GizmoCacheKey = if (!ENABLED) struct {} else struct {
 
     fn eql(a: @This(), b: @This()) bool {
         return a.revision == b.revision and
+            a.selection_revision == b.selection_revision and
+            a.gesture_revision == b.gesture_revision and
             @abs(a.preview_time - b.preview_time) <= 1e-4 and
-            a.selected_id == b.selected_id and
+            @abs(a.view_scale - b.view_scale) <= 1e-5 and
             a.hovered_id == b.hovered_id and
             a.hovered_handle == b.hovered_handle and
-            a.drag_tag == b.drag_tag and
-            a.tool_tag == b.tool_tag and
+            samePlaceKind(a.place_kind, b.place_kind) and
             a.cursor_in_viewport == b.cursor_in_viewport and
             a.cursor_bypass_snap == b.cursor_bypass_snap and
             a.cursor_world.approxEql(b.cursor_world, 1e-3) and
             a.grid_visible == b.grid_visible and
             @abs(a.grid_spacing - b.grid_spacing) <= 1e-3;
+    }
+
+    fn samePlaceKind(a: ?[]const u8, b: ?[]const u8) bool {
+        if (a == null or b == null) return a == null and b == null;
+        return std.mem.eql(u8, a.?, b.?);
     }
 };
 
@@ -155,6 +175,8 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     preview_game: gravity_sniper.Game,
 
     submode: SubMode = .edit,
+    /// A canvas gesture owned the pointer this frame, including the frame it was released.
+    canvas_captured: bool = false,
     synced_revision: u64 = 0,
     synced_preview_time: f32 = -1.0,
     last_gizmo_key: ?GizmoCacheKey = null,
@@ -193,6 +215,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         var host: EditorHost = blk: {
             var ed = try zlevel.core.Editor.init(allocator, &adapter.SCHEMA);
             errdefer ed.deinit();
+            ed.shared_capacities = &SHARED_CAPACITIES;
 
             var starter = try adapter.createStarterLevel(allocator);
             defer starter.deinit(allocator);
@@ -416,7 +439,9 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .level = &self.editor.level,
             .schema = self.editor.schema,
             .tool = self.editor.tool,
-            .selected_id = self.editor.selected_id,
+            .selected_id = self.editor.selection.primary(),
+            .selected_ids = self.editor.selection.slice(),
+            .canvas_captured = self.canvas_captured,
             .camera = self.editor.camera,
             .preview_time = self.editor.preview_time,
             .preview_playing = self.editor.preview_playing,
@@ -519,8 +544,10 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .set_select_tool => self.editor.setSelectTool(),
             .set_place_tool => |kind| self.editor.setPlaceTool(kind),
             .select_entity => |id| self.editor.selectEntity(id),
+            .copy_selected => _ = try self.editor.copySelected(),
             .duplicate_selected => _ = try self.editor.duplicateSelected(),
             .delete_selected => _ = try self.editor.deleteSelected(),
+            .align_selected => |alignment| _ = try self.editor.alignSelected(alignment),
 
             .set_par => |next_par| _ = try self.editor.setMetaProp("par", .{ .int = next_par }),
 
@@ -901,9 +928,10 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     /// Cancels any transient pointer drag or hover highlight and clears held playtest
     /// input when the editor scene is suspended beneath a modal overlay (e.g. Settings).
     pub fn cancelTransientInteraction(self: *EditorHost) void {
-        if (self.editor.drag != .none) {
+        if (self.editor.isCapturing()) {
             _ = self.editor.cancel();
         }
+        self.canvas_captured = false;
         self.commitInspectorDragIfOpen() catch {};
         self.editor.hovered_id = null;
         self.editor.hovered_handle = null;
@@ -936,6 +964,8 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         ui_blocked: bool,
         dt: f32,
     ) !void {
+        const was_capturing = self.editor.isCapturing();
+        self.canvas_captured = was_capturing;
         if (self.overlay != .none) {
             if (input.key_escape) {
                 self.overlay = .none;
@@ -943,28 +973,31 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             self.pollSolver();
             return;
         }
-        if (input.key_save) {
+        // Saving or playtesting mid-gesture would capture an uncommitted document.
+        if (input.key_save and !was_capturing) {
             try self.saveCurrentLevel();
         }
-        if (input.key_toggle_playtest) {
+        if (input.key_toggle_playtest and !was_capturing) {
             try self.togglePlaytest();
             return;
         }
 
         const pointer: zlevel.format.Vec2 = .{ .x = input.mouse_pos.x, .y = input.mouse_pos.y };
         const in_vp = !ui_blocked and viewport_phys.contains(pointer);
+        // Widgets that own the pointer also own the keyboard; Escape always gets through.
+        const keys = !ui_blocked;
 
         const canvas_input: zlevel.core.CanvasInput = .{
             .viewport = viewport_phys,
             .pointer_screen = pointer,
             .pointer_in_viewport = in_vp,
-            .left_down = input.left_down and (!ui_blocked or self.editor.drag != .none),
+            .left_down = input.left_down and (!ui_blocked or was_capturing),
             .left_pressed = input.left_pressed and in_vp,
             .left_released = input.left_released,
-            .right_down = input.right_down and (!ui_blocked or self.editor.drag != .none),
+            .right_down = input.right_down and (!ui_blocked or was_capturing),
             .right_pressed = input.right_pressed and in_vp,
             .right_released = input.right_released,
-            .middle_down = input.middle_down and (!ui_blocked or self.editor.drag != .none),
+            .middle_down = input.middle_down and (!ui_blocked or was_capturing),
             .middle_pressed = input.middle_pressed and in_vp,
             .middle_released = input.middle_released,
             .wheel_y = if (in_vp) input.wheel_y else 0.0,
@@ -973,17 +1006,25 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .alt_down = input.alt_down,
             .space_down = input.space_down,
             .key_escape = input.key_escape,
-            .key_delete = input.key_delete,
-            .key_undo = input.key_undo,
-            .key_redo = input.key_redo,
-            .key_duplicate = input.key_duplicate,
-            .key_reset_view = input.key_reset_view,
-            .key_toggle_grid = input.key_toggle_grid,
-            .key_toggle_snap = input.key_toggle_snap,
+            .key_delete = keys and input.key_delete,
+            .key_undo = keys and input.key_undo,
+            .key_redo = keys and input.key_redo,
+            .key_duplicate = keys and input.key_duplicate,
+            .key_reset_view = keys and input.key_reset_view,
+            .key_toggle_grid = keys and input.key_toggle_grid,
+            .key_toggle_snap = keys and input.key_toggle_snap,
+            .key_select_all = keys and input.key_select_all,
+            .key_copy = keys and input.key_copy,
+            .key_cut = keys and input.key_cut,
+            .key_paste = keys and input.key_paste,
+            .key_select_tool = keys and input.key_select_tool,
+            .palette_digit = if (keys) input.palette_digit else null,
+            .nudge = if (keys) .{ .x = input.nudge.x, .y = input.nudge.y } else .{},
             .dt = dt,
         };
 
         const update_res = try self.editor.update(canvas_input);
+        self.canvas_captured = was_capturing or self.editor.isCapturing();
         if (update_res.escape_unhandled) {
             try self.openMenu();
         }
@@ -1116,7 +1157,7 @@ test "EditorHost Tier 1/2/3: Edit <-> Playtest preservation, live pinned traject
 
     // Tier 1: Enter Playtest on unsaved edits, fire a shot, exit Playtest -> document & selection intact!
     const pre_rev = host.editor.revision;
-    const pre_sel = host.editor.selected_id;
+    const pre_sel = host.editor.selection.primary();
     const pre_undo_count = host.editor.history.undoCount();
 
     try host.enterPlaytest();
@@ -1130,7 +1171,7 @@ test "EditorHost Tier 1/2/3: Edit <-> Playtest preservation, live pinned traject
     try host.exitPlaytest();
     try testing.expectEqual(SubMode.edit, host.submode);
     try testing.expectEqual(pre_rev, host.editor.revision);
-    try testing.expectEqual(pre_sel, host.editor.selected_id);
+    try testing.expectEqual(pre_sel, host.editor.selection.primary());
     try testing.expectEqual(pre_undo_count, host.editor.history.undoCount());
     try testing.expect(host.editor.isDirty());
 
@@ -1359,7 +1400,7 @@ test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle
     // 3. Edit Reflector endpoint handle (rotates & resizes reflector)
     host.editor.selectEntity(ref_id);
     const ref_before = host.editor.level.findEntity(ref_id).?.*;
-    const ref_handles = zlevel.core.handles.computeHandles(&ref_before, 0.0);
+    const ref_handles = zlevel.core.handles.computeHandles(&ref_before, 0.0, 1.0);
     var end_world: zlevel.format.Vec2 = .{};
     for (ref_handles.slice()) |h| {
         if (h.kind == .segment_end) end_world = h.world_pos;
@@ -1448,13 +1489,13 @@ test "EditorHost Escape unwinds drag -> place tool -> selection -> menu, and tog
         .left_pressed = true,
     }, vp, false, types.FIXED_DT);
     try testing.expect(host.editor.tool == .place);
-    try testing.expect(host.editor.selected_id != null);
+    try testing.expect(host.editor.selection.primary() != null);
     try testing.expectEqual(EditorOverlay.none, host.overlay);
 
     // 2. Escape #1 cancels Place tool -> returns to Select (entity still selected, menu still closed)
     try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
     try testing.expect(host.editor.tool == .select);
-    try testing.expect(host.editor.selected_id != null);
+    try testing.expect(host.editor.selection.primary() != null);
     try testing.expectEqual(EditorOverlay.none, host.overlay);
 
     // 3. Begin dragging selected entity -> Escape #2 cancels drag without deselecting or opening menu
@@ -1465,12 +1506,12 @@ test "EditorHost Escape unwinds drag -> place tool -> selection -> menu, and tog
     try testing.expect(host.editor.drag != .none);
     try host.updateEdit(.{ .mouse_pos = .{ .x = drag_mid.x, .y = drag_mid.y }, .left_down = true, .key_escape = true }, vp, false, types.FIXED_DT);
     try testing.expect(host.editor.drag == .none);
-    try testing.expect(host.editor.selected_id != null);
+    try testing.expect(host.editor.selection.primary() != null);
     try testing.expectEqual(EditorOverlay.none, host.overlay);
 
     // 4. Escape #3 deselects entity (menu still closed)
     try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
-    try testing.expect(host.editor.selected_id == null);
+    try testing.expect(host.editor.selection.isEmpty());
     try testing.expectEqual(EditorOverlay.none, host.overlay);
 
     // 5. Escape #4 when idle opens the Editor Menu

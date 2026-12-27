@@ -63,7 +63,12 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
     level: *const zlevel.format.Level,
     schema: *const zlevel.format.Schema,
     tool: zlevel.core.ToolMode,
+    /// Primary (last-added) member of the selection.
     selected_id: ?zlevel.format.EntityId,
+    /// Every selected ID in selection order, borrowed from the editor for this frame.
+    selected_ids: []const zlevel.format.EntityId = &.{},
+    /// A canvas gesture owns the pointer, so workspace chrome must ignore it.
+    canvas_captured: bool = false,
     camera: zlevel.core.Camera,
     preview_time: f32,
     preview_playing: bool,
@@ -99,6 +104,13 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
 
     pub fn isSaved(self: *const @This()) bool {
         return self.active_file_path != null and !self.is_dirty;
+    }
+
+    pub fn isSelected(self: *const @This(), id: zlevel.format.EntityId) bool {
+        for (self.selected_ids) |sid| {
+            if (sid == id) return true;
+        }
+        return false;
     }
 };
 
@@ -148,8 +160,10 @@ pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
     set_select_tool,
     set_place_tool: []const u8,
     select_entity: zlevel.format.EntityId,
+    copy_selected,
     duplicate_selected,
     delete_selected,
+    align_selected: zlevel.core.Alignment,
 
     // Level metadata
     set_par: i64,
@@ -172,4 +186,6 @@ pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
     set_selected_patrol_freq: f32,
     set_selected_orbit_radius: f32,
     set_selected_orbit_angular_vel: f32,
+    /// Orbit or Patrol starting angle in degrees; converted to radians when applied.
+    set_selected_start_phase_deg: f32,
 };
