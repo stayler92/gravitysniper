@@ -128,6 +128,8 @@ pub const AppHost = struct {
             .surface = surface,
             .modal_open = editor_host.overlay != .none,
             .canvas_capturing = editor_host.editor.isCapturing(),
+            .naming_save = editor_host.files.naming_save,
+            .field_error = editor_host.files.field_error,
         });
         return .{
             .editor_input = routed.input,

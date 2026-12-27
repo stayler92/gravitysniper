@@ -357,8 +357,8 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .file, .metadata, .save_level, .respond, .exit_editor, .quit_editor, .refresh_library => {
                 self.files.field_error = null;
                 self.documentEvent(ev) catch |err| {
-                    if (ev == .file or ev == .metadata) self.files.field_error = @errorName(err);
-                    self.setStatus(true, "{s} failed: {s}", .{ if (ev == .file) @tagName(ev.file.action) else @tagName(ev), @errorName(err) });
+                    if (ev == .file or ev == .metadata) self.files.field_error = FileActions.errorMessage(err);
+                    self.setStatus(true, "{s} failed: {s}", .{ if (ev == .file) @tagName(ev.file.action) else @tagName(ev), FileActions.errorMessage(err) });
                 };
             },
             .open_menu => try self.openMenu(),
@@ -959,6 +959,9 @@ const testing = std.testing;
 test "EditorHost Tier 1/2/3: Edit <-> Playtest preservation, live pinned trajectory, and async solvability check" {
     if (comptime !ENABLED) return;
     _ = solver_worker;
+    _ = FileActions;
+    _ = @import("content_authoring.zig");
+    _ = library_mod;
 
     const alloc = testing.allocator;
     var mem = zstorage.MemoryBackend.init(alloc);
@@ -1369,10 +1372,13 @@ test "EditorHost Escape unwinds drag -> place tool -> selection -> menu, and tog
     try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
     try testing.expectEqual(EditorOverlay.none, host.overlay);
 
-    // 8. Open menu via Escape, then exit via `.exit_editor` -> resets overlay to `.none`
+    // 8. Open menu via Escape, then exit via `.exit_editor` while dirty -> prompts `.unsaved`; discard exits cleanly
     try host.updateEdit(.{ .key_escape = true }, vp, false, types.FIXED_DT);
     try testing.expectEqual(EditorOverlay.menu, host.overlay);
     try host.handleEvents(&.{.exit_editor});
+    try testing.expectEqual(EditorOverlay.unsaved, host.overlay);
+    try testing.expect(!host.exit_requested);
+    try host.handleEvents(&.{.{ .respond = .discard }});
     try testing.expectEqual(EditorOverlay.none, host.overlay);
     try testing.expect(host.exit_requested);
 }
@@ -1478,6 +1484,7 @@ test "EditorHost PlaytestRecorder: unpublished single/multi-shot saves preserve 
 
     // 1. Open Hole 1, clear in 1 shot, save via EditorEvent.save_reference_clear.
     try host.handleEvents(&.{.{ .file = .{ .action = .open, .generation = host.library.generation, .path = h1_path } }});
+    host.pinned_shot.enabled = false;
     try host.enterPlaytest();
     try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
@@ -1498,6 +1505,7 @@ test "EditorHost PlaytestRecorder: unpublished single/multi-shot saves preserve 
 
     // 2. Open Hole 2, clear in 2 shots (straight + angled down), save and verify both entries + sibling preserved.
     try host.handleEvents(&.{.{ .file = .{ .action = .open, .generation = host.library.generation, .path = h2_path } }});
+    host.pinned_shot.enabled = false;
     try host.enterPlaytest();
     try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
@@ -1588,6 +1596,7 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
     host.pinned_shot.enabled = false;
 
     try host.handleEvents(&.{.{ .file = .{ .action = .open, .generation = host.library.generation, .path = static_path } }});
+    host.pinned_shot.enabled = false;
     try host.enterPlaytest();
     try expectClearBlocked(&host);
     try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
@@ -1609,6 +1618,7 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
     try host.exitPlaytest();
 
     try host.applyLoadedLevel(&lvl_static, null);
+    host.pinned_shot.enabled = false;
     try host.enterPlaytest();
     try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
@@ -1617,6 +1627,7 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
     try host.exitPlaytest();
 
     try host.handleEvents(&.{.{ .file = .{ .action = .open, .generation = host.library.generation, .path = static_path } }});
+    host.pinned_shot.enabled = false;
     try host.handleEvents(&.{.{ .set_par = 3 }}); // dirty!
     try testing.expect(host.editor.isDirty());
     try host.enterPlaytest();

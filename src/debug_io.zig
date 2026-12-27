@@ -814,6 +814,7 @@ pub fn DebugSession(comptime Backend: type) type {
             }
             var editor_keys = debug_json.parseEditorKeys(arena, root.get("editor_keys"), &ferr) catch return .{ .err = ferr };
             editor_keys.right_pressed = (debug_json.optBool(arena, root, "right_pressed", &ferr) catch return .{ .err = ferr }) orelse false;
+            inp.right_pressed = editor_keys.right_pressed;
             inp.text.escape = inp.text.escape or editor_keys.key_escape;
             inp.text.delete = inp.text.delete or editor_keys.key_delete;
             if (root.get("nav")) |nval| {
@@ -1860,4 +1861,59 @@ test "DebugSession replays menu capture, dismissal, resize and editor shortcuts 
         \\{"cmd":"ui_input","editor_keys":{"key_escape":true}}
     );
     try testing.expect(session.host.isEditorEditActive() and !session.ui.chrome.right_visible);
+}
+
+test "DebugSession replays inline text capture, shortcut suppression on acquisition/release, and context menus" {
+    if (comptime !app_build_options.enable_editor) return;
+    var mem = zstorage.MemoryBackend.init(testing.allocator);
+    defer mem.deinit();
+
+    var session = try DebugSession(zrend.NullBackend).init(testing.allocator, testing.io, .{});
+    defer session.deinit();
+    session.host.services.content_store = .{
+        .allocator = testing.allocator,
+        .io = testing.io,
+        .backend = zstorage.backend(&mem),
+    };
+
+    const send = struct {
+        fn send(s: *DebugSession(zrend.NullBackend), line: []const u8) !void {
+            var response = try execCmdJson(s, testing.allocator, line);
+            defer response.deinit();
+            try testing.expect(response.value.object.get("ok").?.bool);
+            try testing.expectEqual(0, s.ui.errorCount());
+        }
+    }.send;
+
+    try send(&session,
+        \\{"cmd":"ui_event","event":"open_editor","render":true}
+    );
+    // Ctrl+N opens inline New Level field in Explorer and immediately claims keyboard.
+    try send(&session,
+        \\{"cmd":"ui_input","editor_keys":{"key_new_level":true,"key_toggle_playtest":true}}
+    );
+    try testing.expect(session.host.isEditorEditActive());
+    try testing.expect(session.ui.capturesKeyboard());
+    try testing.expect(session.ui.chrome.left_view == .explorer);
+
+    // Typing + canvas shortcuts while focused: only text field consumes input!
+    try send(&session,
+        \\{"cmd":"ui_input","text":"replay_lvl","editor_keys":{"key_toggle_playtest":true,"key_delete":false}}
+    );
+    try testing.expect(session.host.isEditorEditActive());
+    try testing.expect(session.ui.capturesKeyboard());
+
+    // Enter commits inline level creation; Escape/Playtest on the commit frame stay suppressed.
+    try send(&session,
+        \\{"cmd":"ui_input","editing":{"enter":true},"editor_keys":{"key_toggle_playtest":true}}
+    );
+    try testing.expect(session.host.isEditorEditActive());
+    const ed_view = session.host.activeEditorView().?;
+    try testing.expectEqualStrings("replay_lvl.level.json", ed_view.active_file_path.?);
+
+    // Next frame resumes normal routing (Playtest works again!).
+    try send(&session,
+        \\{"cmd":"ui_input","editor_keys":{"key_toggle_playtest":true}}
+    );
+    try testing.expect(session.host.isEditorPlaytestActive());
 }

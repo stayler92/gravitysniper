@@ -11,6 +11,7 @@ const contract = @import("../../editor_contract.zig");
 const chrome = @import("chrome.zig");
 const toolbar = @import("toolbar.zig");
 const sidebar = @import("sidebar.zig");
+const explorer = @import("explorer.zig");
 const inspector = @import("inspector.zig");
 const status_bar = @import("status_bar.zig");
 const menu = @import("menu.zig");
@@ -59,8 +60,22 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     const state = &ui.chrome;
     state.built = true;
     state.edit_layout = view.submode == .edit;
-    if (modal_open or view.submode == .playtest) state.clearTransient();
-    // Read once: a menu closing on this release must still shield the widgets below it.
+
+    // Fallback acknowledgment for standalone UI frames that bypass `routeInput`.
+    if (ui.field.submitted) {
+        ui.field.acknowledge(view.field_error);
+        if (ui.field.id == 0) state.explorer.inline_edit = null;
+    }
+
+    if (modal_open or view.submode == .playtest) {
+        state.clearTransient();
+        state.explorer.tree_focused = false;
+        ui.field = .{};
+    } else {
+        explorer.syncState(ui, view);
+    }
+
+    // Read once: a popup closing on this release must still shield the widgets below it.
     const menu_owned = state.ownsPointer();
     const menu_suppressed = modal_open or canvas_captured or state.dismissal != .none;
 
@@ -111,6 +126,12 @@ pub fn build(ui: *UiShell, view: EditorView) void {
 
     // 3. Bottom Status Bar
     status_bar.build(ui, view);
+
+    // Floating Explorer context menu outranks workspace chrome while open.
+    if (view.submode == .edit and state.explorer.context_menu != null) {
+        ui.setPointerSuppressed(menu_suppressed);
+        explorer.buildContextMenu(ui, view);
+    }
 
     // Editor menu and destructive action confirmations.
     ui.setPointerSuppressed(externally_suppressed);

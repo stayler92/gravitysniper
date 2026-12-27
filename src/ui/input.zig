@@ -119,6 +119,7 @@ pub const UiInput = struct {
     mouse_pressed: bool = false,
     mouse_down: bool = false,
     mouse_released: bool = false,
+    right_pressed: bool = false,
     wheel_y: f32 = 0,
     nav: NavInput = .{},
 };

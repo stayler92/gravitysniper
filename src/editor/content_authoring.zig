@@ -99,9 +99,15 @@ pub fn duplicate(store: Store, source: []const u8, parent: []const u8, active: [
     var level = try store.loadLevelJson(source);
     defer level.deinit(a);
     const name = try segment(z.path.basename(source), false);
-    var i: usize = 1;
+    const same_parent = std.mem.eql(u8, parent, z.path.dirname(source) orelse "");
+    var i: usize = if (same_parent) 1 else 0;
     while (true) : (i += 1) {
-        const stem = if (i == 1) try std.fmt.allocPrint(a, "{s}_copy", .{name}) else try std.fmt.allocPrint(a, "{s}_copy_{d}", .{ name, i });
+        const stem = if (i == 0)
+            try a.dupe(u8, name)
+        else if (i == 1)
+            try std.fmt.allocPrint(a, "{s}_copy", .{name})
+        else
+            try std.fmt.allocPrint(a, "{s}_copy_{d}", .{ name, i });
         defer a.free(stem);
         const path = target(store, parent, stem, false) catch |err| if (err == error.PathAlreadyExists) continue else return err;
         errdefer a.free(path);

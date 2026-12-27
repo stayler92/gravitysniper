@@ -139,10 +139,10 @@ pub const Command = enum {
         const chrome = &ui.chrome;
         switch (self) {
             .open_explorer => chrome.showLeft(.explorer),
-            .toggle_left_sidebar => chrome.left_visible = !chrome.left_visible,
+            .toggle_left_sidebar => chrome.toggleLeft(),
             .toggle_right_sidebar => chrome.right_visible = !chrome.right_visible,
 
-            .new_level => ui.emitEditor(.load_starter),
+            .new_level => chrome.startInlineCreate(ui.allocator, .new_level, null),
             .save => ui.emitEditor(.save_level),
             .refresh_library => ui.emitEditor(.refresh_library),
             .exit_to_title => ui.emitEditor(.exit_editor),

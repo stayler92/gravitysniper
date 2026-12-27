@@ -86,7 +86,7 @@ pub const UiShell = struct {
     text_used: usize = 0,
 
     // Per-frame backing storage for typed Clay `.custom` payloads (e.g. UI sprites).
-    custom_scratch: [if (app_build_options.enable_editor) 144 else 96]UiCustomPayload = undefined,
+    custom_scratch: [if (app_build_options.enable_editor) 320 else 96]UiCustomPayload = undefined,
     custom_used: usize = 0,
 
     // Current-frame logical screen and pointer state captured before `beginLayout()` so widgets
@@ -97,11 +97,18 @@ pub const UiShell = struct {
     mouse_pressed: bool = false,
     mouse_down: bool = false,
     mouse_released: bool = false,
+    right_pressed: bool = false,
     wheel_y: f32 = 0,
 
     text_input: @import("input.zig").TextFrame = .{},
     field: @import("widgets.zig").TextField = .{},
+    field_alive_this_frame: bool = false,
     keyboard_claimed: bool = false,
+    text_field_ids: [8]clay.ElementId = undefined,
+    text_field_id_count: usize = 0,
+    last_text_field_boxes: [8]clay.BoundingBox = undefined,
+    last_text_field_ids: [8]u32 = undefined,
+    last_text_field_count: usize = 0,
 
     // Single exclusive pointer drag owner across sliders and floating windows (0 = none).
     active_drag_id: u32 = 0,
@@ -172,6 +179,9 @@ pub const UiShell = struct {
     }
 
     pub fn deinit(self: *UiShell) void {
+        if (comptime app_build_options.enable_editor) {
+            self.chrome.deinit(self.allocator);
+        }
         if (clay.getCurrentContext() == self.ctx) {
             clay.setCurrentContext(null);
         }
@@ -184,6 +194,16 @@ pub const UiShell = struct {
         const written = std.fmt.bufPrint(remaining, format_str, args) catch return "...";
         self.text_used += written.len;
         return written;
+    }
+
+    /// Copies a transient string into per-frame scratch memory valid until the next `beginFrame`.
+    pub fn copyText(self: *UiShell, s: []const u8) []const u8 {
+        if (s.len == 0) return "";
+        const remaining = self.text_scratch[self.text_used..];
+        if (s.len > remaining.len) return "";
+        @memcpy(remaining[0..s.len], s);
+        self.text_used += s.len;
+        return remaining[0..s.len];
     }
 
     /// Allocates a per-frame typed `UiCustomPayload` in scratch memory for a Clay `.custom` element.
@@ -203,15 +223,70 @@ pub const UiShell = struct {
     }
 
     pub fn emitEditor(self: *UiShell, ev: EditorEvent) void {
-        if (comptime !app_build_options.enable_editor) return;
-        if (self.editor_event_count < self.editor_events.len) {
-            self.editor_events[self.editor_event_count] = ev;
+        if (comptime app_build_options.enable_editor) {
+            if (self.editor_event_count >= self.editor_events.len) return;
+            var owned = ev;
+            switch (owned) {
+                .file => |*f| {
+                    f.path = self.copyText(f.path);
+                    f.value = self.copyText(f.value);
+                },
+                .metadata => |*m| {
+                    m.value = self.copyText(m.value);
+                },
+                else => {},
+            }
+            self.editor_events[self.editor_event_count] = owned;
             self.editor_event_count += 1;
         }
     }
 
     pub fn capturesKeyboard(self: *const UiShell) bool {
         return self.field.id != 0 or self.keyboard_claimed;
+    }
+
+    pub fn noteTextField(self: *UiShell, id: clay.ElementId) void {
+        if (self.field.id != 0 and self.field.id == id.id) self.field_alive_this_frame = true;
+        if (self.text_field_id_count < self.text_field_ids.len) {
+            self.text_field_ids[self.text_field_id_count] = id;
+            self.text_field_id_count += 1;
+        }
+    }
+
+    pub fn isOverAnyTextField(self: *const UiShell, mouse_phys: clay.Vector2) bool {
+        const s: f32 = if (std.math.isFinite(self.ui_scale) and self.ui_scale > 1e-3) self.ui_scale else 1.0;
+        const p: clay.Vector2 = .{ .x = mouse_phys.x / s, .y = mouse_phys.y / s };
+        for (self.last_text_field_boxes[0..self.last_text_field_count]) |box| {
+            if (p.x >= box.x and p.x <= box.x + box.width and
+                p.y >= box.y and p.y <= box.y + box.height)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn isOverActiveTextField(self: *const UiShell, mouse_phys: clay.Vector2) bool {
+        if (self.field.id == 0) return false;
+        const s: f32 = if (std.math.isFinite(self.ui_scale) and self.ui_scale > 1e-3) self.ui_scale else 1.0;
+        const p: clay.Vector2 = .{ .x = mouse_phys.x / s, .y = mouse_phys.y / s };
+        for (self.last_text_field_ids[0..self.last_text_field_count], self.last_text_field_boxes[0..self.last_text_field_count]) |fid, box| {
+            if (fid != self.field.id) continue;
+            return p.x >= box.x and p.x <= box.x + box.width and
+                p.y >= box.y and p.y <= box.y + box.height;
+        }
+        return false;
+    }
+
+    pub fn isLogicalOverFloatingWindow(self: *const UiShell, p: clay.Vector2) bool {
+        for (self.last_floating_occluders[0..self.last_floating_occluder_count]) |box| {
+            if (p.x >= box.x and p.x <= box.x + box.width and
+                p.y >= box.y and p.y <= box.y + box.height)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     pub fn isDraggingElement(self: *const UiShell, id: clay.ElementId) bool {
@@ -411,6 +486,7 @@ pub const UiShell = struct {
         self.mouse_pos = logical_mouse;
         self.mouse_pressed = input.mouse_pressed;
         self.mouse_down = input.mouse_down;
+        self.right_pressed = input.right_pressed;
         self.text_used = 0;
         self.custom_used = 0;
         self.event_count = 0;
@@ -418,6 +494,9 @@ pub const UiShell = struct {
         self.mouse_released = input.mouse_released and !had_active_drag;
         self.wheel_y = input.wheel_y;
         self.text_input = input.text;
+        self.field_alive_this_frame = false;
+        self.text_field_id_count = 0;
+        self.keyboard_claimed = false;
         self.nav = if (self.field.id != 0) .{} else input.nav;
         self.prev_hovered_id = self.last_hovered_id;
         self.frame_hovered_id = 0;
@@ -451,9 +530,23 @@ pub const UiShell = struct {
         if (!self.drag_alive_this_frame) {
             self.active_drag_id = 0;
         }
+        if (self.field.id != 0 and !self.field_alive_this_frame) {
+            self.field = .{};
+        }
 
         self.last_commands = clay.endLayout();
         editor_screen.finishLayout(self);
+
+        // Capture fresh text-field bounds for pre-layout focus acquisition & outside-click checks.
+        self.last_text_field_count = 0;
+        for (self.text_field_ids[0..self.text_field_id_count]) |tid| {
+            const data = clay.getElementData(tid);
+            if (data.found) {
+                self.last_text_field_ids[self.last_text_field_count] = tid.id;
+                self.last_text_field_boxes[self.last_text_field_count] = data.bounding_box;
+                self.last_text_field_count += 1;
+            }
+        }
 
         // Capture fresh floating window bounds after endLayout for `wantsPointer`.
         self.last_floating_occluder_count = 0;

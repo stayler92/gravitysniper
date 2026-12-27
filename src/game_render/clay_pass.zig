@@ -544,6 +544,12 @@ fn drawIcon(batch: *OrderedBatch, rect: Rect, id: ui_contract.UiIconId, tint: Co
             try pen.line(1.5, 13.5, 4.5, 7.5);
             try pen.line(12, 13.5, 14.5, 7.5);
         },
+        .folder_plus => {
+            try pen.fill(1, 2, 7, 5);
+            try pen.frame(1, 4, 15, 14);
+            try pen.fill(7.2, 6.2, 8.8, 12.2);
+            try pen.fill(5.0, 8.4, 11.0, 10.0);
+        },
         .plus => {
             try pen.fill(7, 2, 9, 14);
             try pen.fill(2, 7, 14, 9);

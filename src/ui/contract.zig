@@ -127,6 +127,7 @@ pub const UiIconId = enum {
     file,
     folder,
     folder_open,
+    folder_plus,
     plus,
     refresh,
     collapse_all,

@@ -971,9 +971,16 @@ pub const TextField = struct {
     pub fn draw(ui: *UiShell, id: clay.ElementId, value: []const u8) Result {
         const field = &ui.field;
         const over = clay.pointerOver(id);
-        if (field.id == 0 and ui.mouse_pressed and over and !ui.isPointerOccluded() and !ui.isAnyDragging()) field.focus(id.id, value);
+        if (field.id == 0 and ui.mouse_pressed and over and !ui.isPointerOccluded() and !ui.isAnyDragging()) {
+            field.focus(id.id, value);
+            ui.keyboard_claimed = true;
+        }
+        ui.noteTextField(id);
         const focused = field.id == id.id;
-        const result: Result = if (focused) field.edit(ui.text_input, ui.mouse_pressed and !over) else .none;
+        const result: Result = if (focused) blk: {
+            ui.keyboard_claimed = true;
+            break :blk field.edit(ui.text_input, ui.mouse_pressed and !over);
+        } else .none;
         const active = field.id == id.id;
         const err = active and field.message.len > 0;
         clay.open(id, .{
