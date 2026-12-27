@@ -1125,7 +1125,7 @@ pub fn DebugSession(comptime Backend: type) type {
 
             const shader_id_str = (debug_json.optString(arena, root, "id", &ferr) catch return .{ .err = ferr }) orelse "black_hole";
             const shader_id = std.meta.stringToEnum(game_render.ShaderId, shader_id_str) orelse
-                return .{ .err = "unknown shader id (expected 'starfield'|'gravity_lens'|'black_hole'|'bloom_extract'|'bloom_blur'|'present')" };
+                return .{ .err = "unknown shader id (expected 'starfield'|'warped_grid'|'gravity_lens'|'black_hole'|'bloom_extract'|'bloom_blur'|'present')" };
 
             const maybe_source = debug_json.optString(arena, root, "source", &ferr) catch return .{ .err = ferr };
             const maybe_path = debug_json.optString(arena, root, "path", &ferr) catch return .{ .err = ferr };
@@ -1479,6 +1479,12 @@ test "DebugSession(NullBackend) - reload_shader success/failure and headless scr
         defer p.deinit();
         try testing.expect(p.value.object.get("ok").?.bool);
         try testing.expectEqualStrings("assets/shaders/starfield.fs", p.value.object.get("source_origin").?.string);
+    }
+    {
+        var p = try execCmdJson(&session, allocator, "{\"cmd\":\"reload_shader\",\"id\":\"warped_grid\"}");
+        defer p.deinit();
+        try testing.expect(p.value.object.get("ok").?.bool);
+        try testing.expectEqualStrings("assets/shaders/warped_grid.fs", p.value.object.get("source_origin").?.string);
     }
     {
         var p = try execCmdJson(&session, allocator, "{\"cmd\":\"reload_shader\",\"id\":\"gravity_lens\"}");

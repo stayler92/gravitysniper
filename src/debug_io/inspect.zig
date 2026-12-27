@@ -204,6 +204,11 @@ pub fn writeRenderJson(session: anytype, jw: *std.json.Stringify) !void {
     try jw.write(scene_sz[0]);
     try jw.objectField("scene_height");
     try jw.write(scene_sz[1]);
+    const fm = session.pipeline.lastFrameMetrics();
+    try jw.objectField("pipeline_total_ms");
+    try jw.write(fm.total_ms);
+    try jw.objectField("passes");
+    try jw.write(fm.slice());
     if (comptime SessionType.is_headless) {
         try jw.objectField("stats");
         try jw.write(session.backend.stats);

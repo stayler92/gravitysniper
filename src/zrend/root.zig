@@ -42,6 +42,7 @@ pub const GlyphMetric = font.GlyphMetric;
 pub const FontAtlas = font.FontAtlas;
 pub const SortedBatch = batch.SortedBatch;
 pub const OrderedBatch = batch.OrderedBatch;
+pub const FlushStats = batch.FlushStats;
 pub const BackendCapabilities = backend.BackendCapabilities;
 pub const PixelFormat = backend.PixelFormat;
 pub const TextureFilter = backend.TextureFilter;
@@ -63,6 +64,8 @@ pub const ReadTarget = pipeline.ReadTarget;
 pub const UseAtlas = pipeline.UseAtlas;
 pub const UseFont = pipeline.UseFont;
 pub const UseShader = pipeline.UseShader;
+pub const PassMetrics = pipeline.PassMetrics;
+pub const FrameMetrics = pipeline.FrameMetrics;
 pub const Pipeline = pipeline.Pipeline;
 
 test {

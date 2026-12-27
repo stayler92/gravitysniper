@@ -7,6 +7,30 @@ const std = @import("std");
 
 /// Number of recent frames retained in the rolling history ring buffer.
 pub const HISTORY_LEN: usize = 120;
+/// Maximum number of render passes tracked in the rolling per-pass breakdown.
+pub const MAX_RENDER_PASSES: usize = 12;
+/// Rolling window (frames) used to average per-pass render timings.
+pub const PASS_HISTORY_LEN: usize = 30;
+
+/// Per-pass render telemetry sample (mirrors `zrend.PassMetrics` without coupling `ui` to `zrend`).
+pub const RenderPassSample = struct {
+    name: []const u8 = "",
+    target: []const u8 = "",
+    build_ms: f32 = 0.0,
+    flush_ms: f32 = 0.0,
+    pass_io_ms: f32 = 0.0,
+    total_ms: f32 = 0.0,
+    vertices: u32 = 0,
+    triangles: u32 = 0,
+    draw_calls: u32 = 0,
+};
+
+const PassTiming = struct {
+    build_ms: f32 = 0.0,
+    flush_ms: f32 = 0.0,
+    pass_io_ms: f32 = 0.0,
+    total_ms: f32 = 0.0,
+};
 
 /// Frame-time budget classification shared between the Performance window KPIs
 /// and `ClayUiPass` frame-time graph bars.
@@ -64,6 +88,21 @@ pub const PerfSummary = struct {
     avg_ui_ms: f32 = 0.0,
     avg_render_ms: f32 = 0.0,
     avg_cpu_ms: f32 = 0.0,
+
+    /// Rolling per-pass render breakdown (populated via `PerfMetrics.recordRenderPasses`).
+    pass_count: usize = 0,
+    passes: [MAX_RENDER_PASSES]RenderPassSample = @splat(.{}),
+    avg_render_build_ms: f32 = 0.0,
+    avg_render_flush_ms: f32 = 0.0,
+    avg_render_io_ms: f32 = 0.0,
+    avg_render_passes_ms: f32 = 0.0,
+    total_triangles: u32 = 0,
+    total_vertices: u32 = 0,
+    total_draw_calls: u32 = 0,
+
+    pub fn passSlice(self: *const PerfSummary) []const RenderPassSample {
+        return self.passes[0..self.pass_count];
+    }
 };
 
 /// Fixed-capacity ring buffer of per-frame performance samples.
@@ -71,6 +110,11 @@ pub const PerfMetrics = struct {
     samples: [HISTORY_LEN]PerfSample = @splat(.{}),
     head: usize = 0,
     count: usize = 0,
+    pass_history: [PASS_HISTORY_LEN][MAX_RENDER_PASSES]PassTiming = @splat(@splat(.{})),
+    pass_latest: [MAX_RENDER_PASSES]RenderPassSample = @splat(.{}),
+    pass_head: usize = 0,
+    pass_history_count: usize = 0,
+    pass_count: usize = 0,
     summary: PerfSummary = .{},
 
     pub fn init() PerfMetrics {
@@ -90,6 +134,112 @@ pub const PerfMetrics = struct {
             self.count += 1;
         }
         self.recomputeSummary(sample);
+    }
+
+    /// Records one frame's per-pass render breakdown and refreshes rolling pass averages.
+    pub fn recordRenderPasses(self: *PerfMetrics, passes: []const RenderPassSample) void {
+        const n = @min(passes.len, MAX_RENDER_PASSES);
+        if (n != self.pass_count) {
+            self.pass_count = n;
+            self.pass_head = 0;
+            self.pass_history_count = 0;
+        }
+        if (n == 0) {
+            self.summary.pass_count = 0;
+            self.summary.avg_render_build_ms = 0.0;
+            self.summary.avg_render_flush_ms = 0.0;
+            self.summary.avg_render_io_ms = 0.0;
+            self.summary.avg_render_passes_ms = 0.0;
+            self.summary.total_triangles = 0;
+            self.summary.total_vertices = 0;
+            self.summary.total_draw_calls = 0;
+            return;
+        }
+
+        for (0..n) |i| {
+            const p = passes[i];
+            const b = sanitizeMs(p.build_ms);
+            const f = sanitizeMs(p.flush_ms);
+            const io = sanitizeMs(p.pass_io_ms);
+            const tot = sanitizeMs(p.total_ms);
+            self.pass_history[self.pass_head][i] = .{
+                .build_ms = b,
+                .flush_ms = f,
+                .pass_io_ms = io,
+                .total_ms = tot,
+            };
+            self.pass_latest[i] = .{
+                .name = p.name,
+                .target = p.target,
+                .build_ms = b,
+                .flush_ms = f,
+                .pass_io_ms = io,
+                .total_ms = tot,
+                .vertices = p.vertices,
+                .triangles = p.triangles,
+                .draw_calls = p.draw_calls,
+            };
+        }
+        self.pass_head = (self.pass_head + 1) % PASS_HISTORY_LEN;
+        if (self.pass_history_count < PASS_HISTORY_LEN) {
+            self.pass_history_count += 1;
+        }
+
+        const denom: f64 = @floatFromInt(self.pass_history_count);
+        var sum_all_build: f64 = 0.0;
+        var sum_all_flush: f64 = 0.0;
+        var sum_all_io: f64 = 0.0;
+        var sum_all_total: f64 = 0.0;
+        var total_tris: u32 = 0;
+        var total_verts: u32 = 0;
+        var total_draws: u32 = 0;
+
+        for (0..n) |i| {
+            var sb: f64 = 0.0;
+            var sf: f64 = 0.0;
+            var sio: f64 = 0.0;
+            var stot: f64 = 0.0;
+            for (0..self.pass_history_count) |h| {
+                const t = self.pass_history[h][i];
+                sb += t.build_ms;
+                sf += t.flush_ms;
+                sio += t.pass_io_ms;
+                stot += t.total_ms;
+            }
+            const ab: f32 = @floatCast(sb / denom);
+            const af: f32 = @floatCast(sf / denom);
+            const aio: f32 = @floatCast(sio / denom);
+            const atot: f32 = @floatCast(stot / denom);
+
+            const latest = self.pass_latest[i];
+            self.summary.passes[i] = .{
+                .name = latest.name,
+                .target = latest.target,
+                .build_ms = ab,
+                .flush_ms = af,
+                .pass_io_ms = aio,
+                .total_ms = atot,
+                .vertices = latest.vertices,
+                .triangles = latest.triangles,
+                .draw_calls = latest.draw_calls,
+            };
+            sum_all_build += ab;
+            sum_all_flush += af;
+            sum_all_io += aio;
+            sum_all_total += atot;
+            total_tris += latest.triangles;
+            total_verts += latest.vertices;
+            total_draws += latest.draw_calls;
+        }
+
+        self.summary.pass_count = n;
+        self.summary.avg_render_build_ms = @floatCast(sum_all_build);
+        self.summary.avg_render_flush_ms = @floatCast(sum_all_flush);
+        self.summary.avg_render_io_ms = @floatCast(sum_all_io);
+        self.summary.avg_render_passes_ms = @floatCast(sum_all_total);
+        self.summary.total_triangles = total_tris;
+        self.summary.total_vertices = total_verts;
+        self.summary.total_draw_calls = total_draws;
     }
 
     /// Returns the sample at chronological index `idx` where `0` is the oldest retained
@@ -164,21 +314,19 @@ pub const PerfMetrics = struct {
         const avg_ui: f32 = @floatCast(sum_ui / denom);
         const avg_render: f32 = @floatCast(sum_render / denom);
 
-        self.summary = .{
-            .sample_count = n,
-            .current_frame_ms = latest.frame_ms,
-            .avg_frame_ms = avg_frame,
-            .min_frame_ms = min_frame,
-            .max_frame_ms = max_frame,
-            .fps_avg = if (avg_frame > 0.0001) 1000.0 / avg_frame else 0.0,
-            .fps_1pct_low = if (p99_ms > 0.0001) 1000.0 / p99_ms else 0.0,
-            .p99_frame_ms = p99_ms,
-            .avg_sim_ms = avg_sim,
-            .avg_vfx_ms = avg_vfx,
-            .avg_ui_ms = avg_ui,
-            .avg_render_ms = avg_render,
-            .avg_cpu_ms = avg_sim + avg_vfx + avg_ui + avg_render,
-        };
+        self.summary.sample_count = n;
+        self.summary.current_frame_ms = latest.frame_ms;
+        self.summary.avg_frame_ms = avg_frame;
+        self.summary.min_frame_ms = min_frame;
+        self.summary.max_frame_ms = max_frame;
+        self.summary.fps_avg = if (avg_frame > 0.0001) 1000.0 / avg_frame else 0.0;
+        self.summary.fps_1pct_low = if (p99_ms > 0.0001) 1000.0 / p99_ms else 0.0;
+        self.summary.p99_frame_ms = p99_ms;
+        self.summary.avg_sim_ms = avg_sim;
+        self.summary.avg_vfx_ms = avg_vfx;
+        self.summary.avg_ui_ms = avg_ui;
+        self.summary.avg_render_ms = avg_render;
+        self.summary.avg_cpu_ms = avg_sim + avg_vfx + avg_ui + avg_render;
     }
 };
 
@@ -269,4 +417,29 @@ test "frameBudgetTier classifies good, warn, and slow thresholds" {
     try testing.expectEqual(FrameBudgetTier.warn, frameBudgetTier(17.3));
     try testing.expectEqual(FrameBudgetTier.warn, frameBudgetTier(34.0));
     try testing.expectEqual(FrameBudgetTier.slow, frameBudgetTier(34.1));
+}
+
+test "PerfMetrics - aggregates per-pass render averages and preserves them across record()" {
+    var m = PerfMetrics.init();
+    m.recordRenderPasses(&.{
+        .{ .name = "Backdrop", .target = "scene_raw", .build_ms = 2.0, .flush_ms = 1.0, .pass_io_ms = 0.2, .total_ms = 3.2, .vertices = 13760, .triangles = 6880, .draw_calls = 2 },
+        .{ .name = "World", .target = "scene", .build_ms = 0.4, .flush_ms = 0.2, .pass_io_ms = 0.1, .total_ms = 0.7, .vertices = 800, .triangles = 400, .draw_calls = 4 },
+    });
+    m.recordRenderPasses(&.{
+        .{ .name = "Backdrop", .target = "scene_raw", .build_ms = 4.0, .flush_ms = 3.0, .pass_io_ms = 0.4, .total_ms = 7.4, .vertices = 13760, .triangles = 6880, .draw_calls = 2 },
+        .{ .name = "World", .target = "scene", .build_ms = 0.6, .flush_ms = 0.4, .pass_io_ms = 0.1, .total_ms = 1.1, .vertices = 900, .triangles = 450, .draw_calls = 4 },
+    });
+    m.record(.{ .frame_ms = 16.0, .render_ms = 6.2 });
+
+    try testing.expectEqual(@as(usize, 2), m.summary.pass_count);
+    try testing.expectEqualStrings("Backdrop", m.summary.passSlice()[0].name);
+    try testing.expectApproxEqAbs(@as(f32, 3.0), m.summary.passSlice()[0].build_ms, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 2.0), m.summary.passSlice()[0].flush_ms, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 0.3), m.summary.passSlice()[0].pass_io_ms, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 5.3), m.summary.passSlice()[0].total_ms, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 3.5), m.summary.avg_render_build_ms, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 2.3), m.summary.avg_render_flush_ms, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 0.4), m.summary.avg_render_io_ms, 0.001);
+    try testing.expectEqual(@as(u32, 7330), m.summary.total_triangles);
+    try testing.expectEqual(@as(u32, 6), m.summary.total_draw_calls);
 }

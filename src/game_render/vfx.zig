@@ -419,6 +419,7 @@ pub const VfxState = struct {
 /// Keep contact feedback at the unwarped collision point.
 pub fn VfxPass(comptime FrameCtx: type) type {
     return struct {
+        pub const pass_name = "Vfx";
         pub fn run(
             ctx: *const FrameCtx,
             out: zrend.WriteTarget(.scene, .{ .load = .load }),

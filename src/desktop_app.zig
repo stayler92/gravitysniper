@@ -15,6 +15,7 @@ const storage = @import("platform/storage.zig");
 const game_audio = @import("game_audio/root.zig");
 const game_render = @import("game_render/root.zig");
 const ui_fonts = @import("ui/fonts.zig");
+const ui_perf = @import("ui/perf.zig");
 const ui_shell = @import("ui/shell.zig");
 
 const AppHost = app_shell.AppHost;
@@ -26,6 +27,7 @@ const DesktopAudio = game_audio.GameAudio(audio_raylib.RaylibAudioBackend);
 pub const InitOptions = struct {
     storage_options: storage.Options = .{},
     start_in_editor: bool = false,
+    log_render_perf: bool = false,
 };
 
 pub const DesktopApp = struct {
@@ -42,6 +44,8 @@ pub const DesktopApp = struct {
     ui: UiShell,
     host: AppHost,
     vfx_state: game_render.VfxState,
+    log_render_perf: bool = false,
+    render_perf_log_accum: f32 = 0.0,
 
     /// Heap-allocates and initializes `DesktopApp` in place so internal pointers
     /// (`&self.audio_backend` held by `DesktopAudio`, `&self.fonts` registered with
@@ -124,6 +128,8 @@ pub const DesktopApp = struct {
         try self.host.replaceCatalog(try self.files.content().loadCatalog());
 
         self.vfx_state = game_render.VfxState.init();
+        self.log_render_perf = opts.log_render_perf;
+        self.render_perf_log_accum = 0.0;
         return self;
     }
 
@@ -208,7 +214,25 @@ pub const DesktopApp = struct {
             .editor_overlay = if (overlay) |*ov| ov else null,
         });
 
-        // 5. Record per-frame timing & CPU phase breakdown for the F3 performance window.
+        // 5. Record per-frame timing, CPU phases, and per-pass render metrics.
+        const pass_metrics = self.pipeline.lastFrameMetrics().slice();
+        var pass_samples: [ui_perf.MAX_RENDER_PASSES]ui_perf.RenderPassSample = undefined;
+        const pass_count = @min(pass_metrics.len, ui_perf.MAX_RENDER_PASSES);
+        for (pass_metrics[0..pass_count], 0..) |pm, i| {
+            pass_samples[i] = .{
+                .name = pm.name,
+                .target = pm.target,
+                .build_ms = pm.build_ms,
+                .flush_ms = pm.flush_ms,
+                .pass_io_ms = pm.pass_io_ms,
+                .total_ms = pm.total_ms,
+                .vertices = pm.vertices,
+                .triangles = pm.triangles,
+                .draw_calls = pm.draw_calls,
+            };
+        }
+        self.host.services.perf_metrics.recordRenderPasses(pass_samples[0..pass_count]);
+
         if (raw_frame_dt > 0.0) {
             self.host.services.perf_metrics.record(.{
                 .frame_ms = raw_frame_dt * 1000.0,
@@ -217,6 +241,56 @@ pub const DesktopApp = struct {
                 .ui_ms = @floatCast(@max(0.0, (t_ui_end - t_ui_start) * 1000.0)),
                 .render_ms = self.backend.last_render_ms,
             });
+        }
+
+        if (self.log_render_perf) {
+            self.render_perf_log_accum += frame_dt;
+            if (self.render_perf_log_accum >= 1.0) {
+                self.render_perf_log_accum = 0.0;
+                self.emitRenderPerfLog();
+            }
+        }
+    }
+
+    fn emitRenderPerfLog(self: *const DesktopApp) void {
+        const render_log = std.log.scoped(.render);
+        const s = &self.host.services.perf_metrics.summary;
+        const scene_sz = self.pipeline.targetSize(.scene);
+        render_log.info(
+            "frame_perf fps={d:.1} frame_ms={d:.2} cpu_ms={d:.2} sim_ms={d:.2} vfx_ms={d:.2} ui_ms={d:.2} render_ms={d:.2} (build={d:.2} flush={d:.2} io={d:.2}) scene={d}x{d} tris={d} verts={d} draws={d}",
+            .{
+                s.fps_avg,
+                s.avg_frame_ms,
+                s.avg_cpu_ms,
+                s.avg_sim_ms,
+                s.avg_vfx_ms,
+                s.avg_ui_ms,
+                s.avg_render_ms,
+                s.avg_render_build_ms,
+                s.avg_render_flush_ms,
+                s.avg_render_io_ms,
+                scene_sz[0],
+                scene_sz[1],
+                s.total_triangles,
+                s.total_vertices,
+                s.total_draw_calls,
+            },
+        );
+        for (s.passSlice()) |p| {
+            render_log.info(
+                "  pass={s:<12} target={s:<9} total={d:.3}ms build={d:.3}ms flush={d:.3}ms io={d:.3}ms tris={d} verts={d} draws={d}",
+                .{
+                    p.name,
+                    p.target,
+                    p.total_ms,
+                    p.build_ms,
+                    p.flush_ms,
+                    p.pass_io_ms,
+                    p.triangles,
+                    p.vertices,
+                    p.draw_calls,
+                },
+            );
         }
     }
 

@@ -249,6 +249,76 @@ pub fn build(ui: *UiShell, metrics: *const PerfMetrics) void {
             phaseRow(ui, "Clay UI", sum.avg_ui_ms, sum.avg_ui_ms / total_cpu, colors.perf_ui);
             phaseRow(ui, "Render", sum.avg_render_ms, sum.avg_render_ms / total_cpu, colors.perf_render);
         }
+
+        // 4. Per-Pass Render Breakdown (when pipeline telemetry is populated)
+        if (sum.pass_count > 0) {
+            widgets.divider();
+
+            clay.openAuto(.{
+                .layout = .{
+                    .layout_direction = .top_to_bottom,
+                    .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                    .child_gap = 4,
+                },
+            });
+            defer clay.close();
+
+            // Section header with aggregate Build / Flush / FBO-IO split
+            {
+                clay.openAuto(.{
+                    .layout = .{
+                        .layout_direction = .left_to_right,
+                        .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                        .child_alignment = .{ .x = .left, .y = .center },
+                    },
+                });
+                defer clay.close();
+
+                clay.textStatic("RENDER PASSES", theme.mutedText());
+                {
+                    clay.openAuto(.{ .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(1) } } });
+                    defer clay.close();
+                }
+                clay.text(
+                    ui.fmt("B {d:.2}  F {d:.2}  IO {d:.2}", .{
+                        sum.avg_render_build_ms,
+                        sum.avg_render_flush_ms,
+                        sum.avg_render_io_ms,
+                    }),
+                    theme.mutedText(),
+                );
+            }
+
+            const pass_denom = @max(sum.avg_render_passes_ms, 0.0001);
+            for (sum.passSlice()) |p| {
+                passRow(ui, p, p.total_ms / pass_denom);
+            }
+
+            // Geometry totals footer
+            {
+                clay.openAuto(.{
+                    .layout = .{
+                        .layout_direction = .left_to_right,
+                        .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+                        .child_alignment = .{ .x = .left, .y = .center },
+                    },
+                });
+                defer clay.close();
+
+                clay.text(
+                    ui.fmt("{d} tris  {d} draws", .{ sum.total_triangles, sum.total_draw_calls }),
+                    theme.mutedText(),
+                );
+                {
+                    clay.openAuto(.{ .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(1) } } });
+                    defer clay.close();
+                }
+                clay.text(
+                    ui.fmt("{d:.2} ms", .{sum.avg_render_passes_ms}),
+                    theme.strongText(theme.font.small, colors.perf_render),
+                );
+            }
+        }
     }
 }
 
@@ -349,5 +419,86 @@ fn phaseRow(ui: *UiShell, label: []const u8, ms: f32, share: f32, accent: clay.C
         });
         defer clay.close();
         clay.text(ui.fmt("{d}%", .{pct}), theme.mutedText());
+    }
+}
+
+fn passRow(ui: *UiShell, p: perf.RenderPassSample, share: f32) void {
+    const clamped = std.math.clamp(share, 0.0, 1.0);
+    const track_w: f32 = 46.0;
+    const fill_w: f32 = if (p.total_ms > 0.0005) @max(@as(f32, 2.0), track_w * clamped) else 0.0;
+
+    clay.openAuto(.{
+        .layout = .{
+            .layout_direction = .left_to_right,
+            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+            .child_gap = 6,
+            .child_alignment = .{ .x = .left, .y = .center },
+        },
+    });
+    defer clay.close();
+
+    // Pass name
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .sizing = .{ .width = clay.SizingAxis.fixed(86), .height = clay.SizingAxis.fit(.{}) },
+                .child_alignment = .{ .x = .left, .y = .center },
+            },
+        });
+        defer clay.close();
+        clay.text(p.name, theme.coloredText(theme.font.small, colors.text_primary));
+    }
+
+    // Mini share bar
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .sizing = clay.Sizing.fixed(track_w, 5),
+                .child_alignment = .{ .x = .left, .y = .center },
+            },
+            .background_color = colors.perf_graph_bg,
+            .corner_radius = clay.CornerRadius.all(radius.sm),
+            .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
+        });
+        defer clay.close();
+
+        if (fill_w > 0.0) {
+            clay.openAuto(.{
+                .layout = .{ .sizing = clay.Sizing.fixed(fill_w, 5) },
+                .background_color = colors.perf_render,
+                .corner_radius = clay.CornerRadius.all(radius.sm),
+            });
+            defer clay.close();
+        }
+    }
+
+    // Spacer
+    {
+        clay.openAuto(.{ .layout = .{ .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(1) } } });
+        defer clay.close();
+    }
+
+    // Triangle count
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .sizing = .{ .width = clay.SizingAxis.fixed(50), .height = clay.SizingAxis.fit(.{}) },
+                .child_alignment = .{ .x = .right, .y = .center },
+            },
+        });
+        defer clay.close();
+        clay.text(ui.fmt("{d}t", .{p.triangles}), theme.mutedText());
+    }
+
+    // Pass total ms
+    {
+        clay.openAuto(.{
+            .layout = .{
+                .sizing = .{ .width = clay.SizingAxis.fixed(54), .height = clay.SizingAxis.fit(.{}) },
+                .child_alignment = .{ .x = .right, .y = .center },
+            },
+        });
+        defer clay.close();
+        clay.text(ui.fmt("{d:.2} ms", .{p.total_ms}), theme.strongText(theme.font.small, colors.perf_render));
     }
 }

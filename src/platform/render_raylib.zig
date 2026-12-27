@@ -346,6 +346,10 @@ pub const RaylibBackend = struct {
         }
     }
 
+    pub fn nowSeconds(_: *const RaylibBackend) f64 {
+        return rl.GetTime();
+    }
+
     pub fn beginFrame(self: *RaylibBackend, _: u32, _: u32) void {
         self.frame_start_time = rl.GetTime();
         if (!self.capture_active) {

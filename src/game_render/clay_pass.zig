@@ -382,6 +382,7 @@ fn drawSlider(
 /// Comptime-typed Clay UI render pass parameterized by `FrameCtx` and `Schema`.
 pub fn ClayUiPass(comptime FrameCtx: type, comptime Schema: type) type {
     return struct {
+        pub const pass_name = "ClayUi";
         pub fn run(
             ctx: *const FrameCtx,
             _: zrend.WriteTarget(.swapchain, .{ .load = .load }),
@@ -490,6 +491,11 @@ test "ClayUiPass renders floating performance window graph and CPU phase bar wit
             .render_ms = 1.1,
         });
     }
+    pm.recordRenderPasses(&.{
+        .{ .name = "Backdrop", .target = "scene_raw", .build_ms = 0.45, .flush_ms = 0.30, .pass_io_ms = 0.05, .total_ms = 0.80, .vertices = 13764, .triangles = 6882, .draw_calls = 2 },
+        .{ .name = "World", .target = "scene", .build_ms = 0.12, .flush_ms = 0.08, .pass_io_ms = 0.04, .total_ms = 0.24, .vertices = 1200, .triangles = 600, .draw_calls = 5 },
+        .{ .name = "ClayUi", .target = "swapchain", .build_ms = 0.03, .flush_ms = 0.02, .pass_io_ms = 0.01, .total_ms = 0.06, .vertices = 400, .triangles = 200, .draw_calls = 4 },
+    });
 
     const kb = ui_shell.ActionKeyNames.defaults();
     const snap: gravity_sniper.RenderSnapshot = .{

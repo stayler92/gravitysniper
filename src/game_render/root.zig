@@ -91,6 +91,7 @@ pub const GameRenderSchema = zrend.Schema(.{
     },
     .shaders = .{
         .starfield = .{ .Uniforms = background.StarfieldUniforms },
+        .warped_grid = .{ .Uniforms = grid.WarpedGridUniforms },
         .gravity_lens = .{ .Uniforms = background.GravityLensUniforms },
         .black_hole = .{ .Uniforms = world_pass.WellUniforms },
         .bloom_extract = .{ .Uniforms = BloomExtractUniforms },
@@ -120,6 +121,7 @@ pub const DEFAULT_ORDERED_BATCH: zrend.OrderedBatch.InitOptions = .{
 pub fn headlessShaders() GameRenderSchema.ShadersInit {
     return .{
         .starfield = .{},
+        .warped_grid = .{},
         .gravity_lens = .{},
         .black_hole = .{},
         .bloom_extract = .{},
@@ -186,6 +188,7 @@ pub fn resizeSceneTargets(pipeline: anytype, backend: anytype, width: u32, heigh
 /// Refract only the sky and grid. Gameplay and contact effects follow this pass.
 pub fn GravityLensPass(comptime FrameCtxType: type, comptime SchemaType: type) type {
     return struct {
+        pub const pass_name = "GravityLens";
         pub fn run(
             ctx: *const FrameCtxType,
             scene_in: zrend.ReadTarget(.scene_raw),
@@ -225,6 +228,7 @@ pub fn GravityLensPass(comptime FrameCtxType: type, comptime SchemaType: type) t
 /// Pass 5: Downsamples `.scene` into half-res `.bloom_a` and extracts emissive neon highlights.
 pub fn BloomExtractPass(comptime FrameCtxType: type, comptime SchemaType: type) type {
     return struct {
+        pub const pass_name = "BloomExtract";
         pub fn run(
             ctx: *const FrameCtxType,
             scene_in: zrend.ReadTarget(.scene),
@@ -263,6 +267,10 @@ pub fn BloomBlurPass(
     comptime axis: BlurAxis,
 ) type {
     return struct {
+        pub const pass_name: []const u8 = switch (axis) {
+            .horizontal => "BloomBlurH",
+            .vertical => "BloomBlurV",
+        };
         pub fn run(
             bloom_in: zrend.ReadTarget(in_target),
             out: zrend.WriteTarget(out_target, .{ .load = .clear, .clear_color = zrend.Color.black }),
@@ -290,6 +298,7 @@ pub fn BloomBlurPass(
 /// into the physical swapchain `playfield_slot` with subtle grid-glass scanline & vignette polish.
 pub fn PresentPass(comptime FrameCtxType: type, comptime SchemaType: type) type {
     return struct {
+        pub const pass_name = "Present";
         pub fn run(
             ctx: *const FrameCtxType,
             scene_in: zrend.ReadTarget(.scene),
@@ -469,6 +478,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
 
     const fixed_uniform_uploads: u32 = @intCast(
         zrend.backend.uniformFieldCount(background.StarfieldUniforms) +
+            zrend.backend.uniformFieldCount(grid.WarpedGridUniforms) +
             zrend.backend.uniformFieldCount(background.GravityLensUniforms) +
             zrend.backend.uniformFieldCount(BloomExtractUniforms) +
             2 * zrend.backend.uniformFieldCount(BloomBlurUniforms) +
@@ -502,13 +512,25 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     const title_wells: u32 = @intCast(game.renderSnapshot().well_count);
     try pipe.renderFrame(&nb, 1280, 800, &title_ctx);
     try testing.expectEqual(PIPELINE_PASS_COUNT, nb.stats.pass_count);
-    try testing.expect(nb.stats.triangle_count > 4000);
+    try testing.expect(nb.stats.triangle_count > 500);
     const well_uniform_count: u32 = @intCast(zrend.backend.uniformFieldCount(world_pass.WellUniforms));
     try testing.expectEqual(@as(u32, well_uniform_count * title_wells + fixed_uniform_uploads), nb.stats.uniform_uploads);
     try testing.expect(nb.stats.batch_count > 0 and nb.stats.batch_count < 64);
     try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);
     try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
     try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
+
+    const fm = pipe.lastFrameMetrics();
+    try testing.expectEqual(@as(usize, PIPELINE_PASS_COUNT), fm.slice().len);
+    const expected_names = [_][]const u8{
+        "Backdrop", "GravityLens", "World", "Vfx", "BloomExtract", "BloomBlurH", "BloomBlurV", "Present", "ClayUi",
+    };
+    for (expected_names, fm.slice()) |name, pm| {
+        try testing.expectEqualStrings(name, pm.name);
+    }
+    try testing.expectEqual(@as(usize, fm.totalTriangles()), nb.stats.triangle_count);
+    try testing.expectEqual(fm.totalDrawCalls(), nb.stats.batch_count);
+    try testing.expectEqual(@as(u32, 4), fm.passes[0].triangles); // Backdrop: starfield quad + warped_grid quad.
 
     // 2. Start Course Mode `.playing` with a clear shot at goal, fire immediately -> muzzle VFX + projectile!
     try game.startCourse();
@@ -553,7 +575,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     try pipe.renderFrame(&nb, 1280, 800, &play_ctx);
     try testing.expectEqual(PIPELINE_PASS_COUNT, nb.stats.pass_count);
     try testing.expect(nb.stats.batch_count > 1 and nb.stats.batch_count < 64);
-    try testing.expect(nb.stats.triangle_count > 4200);
+    try testing.expect(nb.stats.triangle_count > 500);
     try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
 
     // 3. Advance until goal is sunk -> `.hole_clear` with live impact VFX + scorecard modal.
@@ -588,7 +610,7 @@ test "GamePipeline renders full .title, .playing, and .hole_clear frames headles
     };
     try pipe.renderFrame(&nb, 1280, 800, &clear_ctx);
     try testing.expectEqual(PIPELINE_PASS_COUNT, nb.stats.pass_count);
-    try testing.expect(nb.stats.triangle_count > 4500);
+    try testing.expect(nb.stats.triangle_count > 500);
     try testing.expect(nb.stats.batch_count < 64);
     try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);
     try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
@@ -706,7 +728,7 @@ test "GamePipeline renders across varied swapchain sizes, decoupled .scene + blo
         try testing.expectEqual(expected_bloom, pipe.targetSize(.bloom_a));
         try testing.expectEqual(expected_bloom, pipe.targetSize(.bloom_b));
         try testing.expectEqual(PIPELINE_PASS_COUNT, nb.stats.pass_count);
-        try testing.expect(nb.stats.triangle_count > 4500);
+        try testing.expect(nb.stats.triangle_count > 500);
         try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);
         try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
         try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
@@ -826,7 +848,7 @@ test "GamePipeline renders 1 to 4 wormhole pairs across approach, mid-transit, a
             };
             try pipe.renderFrame(&nb, 1280, 800, &ctx);
             try testing.expectEqual(PIPELINE_PASS_COUNT, nb.stats.pass_count);
-            try testing.expect(nb.stats.triangle_count > 4500);
+            try testing.expect(nb.stats.triangle_count > 500);
             try testing.expectEqual(@as(u32, 0), nb.stats.current_scissor_depth);
             try testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
             try testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);

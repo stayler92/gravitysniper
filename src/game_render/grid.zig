@@ -5,20 +5,91 @@ const zrend = @import("zrend");
 const style = @import("style.zig");
 
 const types = gravity_sniper.types;
+const RenderSnapshot = gravity_sniper.RenderSnapshot;
 const WellView = gravity_sniper.snapshot.WellView;
 
 pub const Color = zrend.Color;
 pub const WorldPos = zrend.WorldPos;
+pub const ViewportTransform = zrend.ViewportTransform;
 
 /// Warped grid geometry and shading parameters (world space).
 pub const GRID_LINE_STEP: f32 = 40.0;
-pub const GRID_SAMPLE_STEP: f32 = 12.0;
 pub const GRID_EDGE_MARGIN: f32 = 72.0;
 pub const GRID_MAX_SINK_DEPTH: f32 = 340.0;
 pub const GRID_DEPTH_KNEE: f32 = 0.72;
 pub const GRID_COLOR_REF_DEPTH: f32 = 210.0;
 pub const GRID_MAX_PINCH_FRAC: f32 = 0.95;
 pub const GRID_PINCH_KNEE: f32 = 0.39;
+
+/// Typed uniforms for `assets/shaders/warped_grid.fs`.
+pub const WarpedGridUniforms = struct {
+    u_world_size: [2]f32,
+    u_grid_step: f32,
+    u_cols: i32,
+    u_rows: i32,
+    u_major_stride: i32,
+    u_line_width_px: f32,
+    u_softening_sq: f32,
+    u_well_count: i32,
+    /// Per-well packed `(world_x, world_y, mass * field_scale, 0.0)`.
+    u_wells: [types.MAX_WELLS][4]f32,
+    u_flat_minor: [4]f32,
+    u_flat_major: [4]f32,
+    u_bh_mild: [4]f32,
+    u_bh_mid: [4]f32,
+    u_bh_deep: [4]f32,
+    u_wh_mild: [4]f32,
+    u_wh_mid: [4]f32,
+    u_wh_peak: [4]f32,
+};
+
+fn colorToVec4(c: Color) [4]f32 {
+    return .{
+        @as(f32, @floatFromInt(c.r)) / 255.0,
+        @as(f32, @floatFromInt(c.g)) / 255.0,
+        @as(f32, @floatFromInt(c.b)) / 255.0,
+        @as(f32, @floatFromInt(c.a)) / 255.0,
+    };
+}
+
+/// Packs active wells, runtime `GravityParams`, viewport line width, and `GridStyle`
+/// palette into `WarpedGridUniforms` for `assets/shaders/warped_grid.fs`.
+pub fn buildWarpedGridUniforms(
+    snap: *const RenderSnapshot,
+    vp: ViewportTransform,
+    st: *const style.RenderStyle,
+) WarpedGridUniforms {
+    const gs = &st.grid;
+    const field_scale = snap.gravity.fieldScale();
+    const grid_soft = snap.gravity.softening_radius * 3.0;
+    const wells = snap.wellSlice();
+    const count: usize = @min(wells.len, types.MAX_WELLS);
+
+    var packed_wells: [types.MAX_WELLS][4]f32 = @splat(.{ 0.0, 0.0, 0.0, 0.0 });
+    for (wells[0..count], 0..) |w, i| {
+        packed_wells[i] = .{ w.pos.x, w.pos.y, w.mass * field_scale, 0.0 };
+    }
+
+    return .{
+        .u_world_size = .{ types.WORLD_WIDTH, types.WORLD_HEIGHT },
+        .u_grid_step = GRID_LINE_STEP,
+        .u_cols = @intFromFloat(types.WORLD_WIDTH / GRID_LINE_STEP),
+        .u_rows = @intFromFloat(types.WORLD_HEIGHT / GRID_LINE_STEP),
+        .u_major_stride = @intCast(@max(gs.major_stride, 1)),
+        .u_line_width_px = @max(1.0, vp.scaleLen(gs.line_width)),
+        .u_softening_sq = grid_soft * grid_soft,
+        .u_well_count = @intCast(count),
+        .u_wells = packed_wells,
+        .u_flat_minor = colorToVec4(gs.flat_minor),
+        .u_flat_major = colorToVec4(gs.flat_major),
+        .u_bh_mild = colorToVec4(gs.bh_mild),
+        .u_bh_mid = colorToVec4(gs.bh_mid),
+        .u_bh_deep = colorToVec4(gs.bh_deep),
+        .u_wh_mild = colorToVec4(gs.wh_mild),
+        .u_wh_mid = colorToVec4(gs.wh_mid),
+        .u_wh_peak = colorToVec4(gs.wh_peak),
+    };
+}
 
 pub const GridSample = struct {
     pos: WorldPos,
@@ -165,4 +236,37 @@ test "gridDepthColorStyled distinguishes major/minor hierarchy and warm vs cool 
     const wh_peak = gridDepthColorStyled(-220.0, true, gs);
     try testing.expect(bh_deep.r > bh_deep.b);
     try testing.expect(wh_peak.b > wh_peak.r and wh_peak.g > wh_peak.r);
+}
+
+test "buildWarpedGridUniforms packs wells, polarity, GravityParams scaling, and GridStyle colors" {
+    var snap: RenderSnapshot = .{};
+    snap.wells[0] = .{ .pos = .{ .x = 400.0, .y = 200.0 }, .core_radius = 24.0, .mass = 2400.0 };
+    snap.wells[1] = .{ .pos = .{ .x = 800.0, .y = 500.0 }, .core_radius = 24.0, .mass = -1800.0 };
+    snap.well_count = 2;
+
+    const vp = ViewportTransform.fitBox(.{ .x = 0, .y = 0, .width = 1200, .height = 720 }, types.WORLD_WIDTH, types.WORLD_HEIGHT);
+    const u_def = buildWarpedGridUniforms(&snap, vp, &style.tidal_arcs);
+    try testing.expectEqual(@as(i32, 2), u_def.u_well_count);
+    try testing.expectEqual(@as(i32, 30), u_def.u_cols);
+    try testing.expectEqual(@as(i32, 18), u_def.u_rows);
+    try testing.expectEqual(@as(i32, 3), u_def.u_major_stride);
+    try testing.expectApproxEqAbs(@as(f32, 1.0), u_def.u_line_width_px, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 400.0), u_def.u_wells[0][0], 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 200.0), u_def.u_wells[0][1], 1e-5);
+    try testing.expect(u_def.u_wells[0][2] > 0.0);
+    try testing.expect(u_def.u_wells[1][2] < 0.0);
+
+    // GravityParams presets scale effective well mass monotonically (classic < defaults < hyper).
+    snap.gravity = types.GravityParams.classic;
+    const u_classic = buildWarpedGridUniforms(&snap, vp, &style.tidal_arcs);
+    snap.gravity = types.GravityParams.hyper;
+    const u_hyper = buildWarpedGridUniforms(&snap, vp, &style.tidal_arcs);
+    try testing.expect(u_classic.u_wells[0][2] < u_def.u_wells[0][2]);
+    try testing.expect(u_hyper.u_wells[0][2] > u_def.u_wells[0][2]);
+    try testing.expect(u_hyper.u_wells[1][2] < u_def.u_wells[1][2]);
+
+    // Scaled viewport scales line width proportionally.
+    const vp_2x = ViewportTransform.fitBox(.{ .x = 0, .y = 0, .width = 2400, .height = 1440 }, types.WORLD_WIDTH, types.WORLD_HEIGHT);
+    const u_2x = buildWarpedGridUniforms(&snap, vp_2x, &style.tidal_arcs);
+    try testing.expectApproxEqAbs(@as(f32, 2.0), u_2x.u_line_width_px, 1e-5);
 }

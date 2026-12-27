@@ -43,6 +43,7 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try desktop_app.DesktopApp.create(gpa, init.io, .{
         .start_in_editor = cli_opts.editor,
+        .log_render_perf = cli_opts.log_render_perf,
         .storage_options = .{ .env = init.environ_map, .portable = cli_opts.portable },
     });
     defer app.destroy();

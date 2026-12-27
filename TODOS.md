@@ -19,3 +19,12 @@ Tracked backlog of bugs and UX improvements split out for focused sessions.
 Candidate reusable `z*` engine subsystems surfaced while evolving Gravity Sniper.
 
 - [x] **3a. Scene Stack & Overlay Flow (`zscene`):** Implemented standalone pure-Zig `src/zscene/` (`Stack`, `Policy`, `CommandQueue`) and migrated Gravity Sniper (`src/scenes/`, `AppHost`/`AppServices`, pure `src/sim/` `RunPhase`, layered `UiShell`, opaque `FocusNavigator` scopes, `AudioSceneDirective`, `DesktopApp`, and `--debug-io`) onto the unified scene stack.
+
+## 4. Rendering Performance & `zrend` Pipeline
+
+Post-procedural-grid baseline (`01_black_hole` Hole 5, 1280×800): **~0.34 ms** ReleaseFast / **~2.12 ms** Debug (`Flush` is 47% of ReleaseFast and 74% of Debug).
+
+- [ ] **4a. Optimize C deps (`raylib`, `clay_zig`) in Debug builds (`build.zig`):** Build `raylib` and `clay_zig` with `.optimize = .release_fast` by default even in Debug (optionally gated behind a `-Ddebug_deps` build flag) for a trivial Debug-mode `Flush` + UI layout speedup without sacrificing debuggability of Zig code.
+- [ ] **4b. Dynamic indexed VBO/EBO in `RaylibBackend.submitMesh` (`src/platform/render_raylib.zig`):** Replace the per-index `rlColor4ub` / `rlTexCoord2f` / `rlVertex2f` immediate-mode loop with a reusable VAO + dynamic VBO/EBO (`rlUpdateVertexBuffer` + `rlDrawVertexArrayElements`, chunked for `u16` indices if >65k verts) to remove the linear-in-vertex CPU bottleneck (~2.1 ms → <0.5 ms Debug; ~0.34 → ~0.20 ms ReleaseFast; keeps headroom as particles/trails/editor overlays grow).
+- [ ] **4c. `zrend.Pipeline` FBO & empty-pass hygiene (`src/zrend/pipeline.zig`):** Coalesce consecutive passes writing the same render target (`GravityLens → World → Vfx` on `.scene`, `Present → ClayUi` on `.swapchain`) to avoid redundant `EndTextureMode`/`BeginTextureMode` + batch flushes, and skip binding/unbinding FBOs for empty `.load` passes (e.g., `Vfx` with 0 items).
+- [ ] **4d. Reduce `ClayUi` draw-call interleaving (`src/game_render/clay_pass.zig`) *(low priority — revisit only if heavy screens like Level Editor regress)*:** Currently ~38 draws in HUD / ~83 with F3 open (~0.09 ms ReleaseFast) due to alternating white-texture rects and font-atlas glyph quads in painter's order.

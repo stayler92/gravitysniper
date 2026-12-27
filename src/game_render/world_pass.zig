@@ -40,7 +40,6 @@ pub const WellUniforms = struct {
 pub const Layer = struct {
     pub const arena_bg: u16 = 0;
     pub const warped_grid: u16 = 10;
-    pub const warped_grid_major: u16 = 12;
     pub const speed_zones: u16 = 15;
     pub const ghost_trails: u16 = 30;
     pub const wormholes: u16 = 35;
@@ -93,6 +92,7 @@ pub const DrawWorldOpts = struct {
 pub fn drawBackdrop(
     snap: *const RenderSnapshot,
     starfield_shader: anytype,
+    warped_grid_shader: anytype,
     opts: DrawWorldOpts,
     batch: *SortedBatch,
 ) !void {
@@ -117,7 +117,17 @@ pub fn drawBackdrop(
     );
     try starfield_shader.unbind(batch);
 
-    try drawWarpedGrid(vp, snap, st, batch);
+    try warped_grid_shader.bind(batch, grid.buildWarpedGridUniforms(snap, vp, st));
+    try batch.drawSprite(
+        Layer.warped_grid,
+        arena_rect,
+        batch.white_texture,
+        .full,
+        Color.white,
+        0.0,
+        .{ 0.5, 0.5 },
+    );
+    try warped_grid_shader.unbind(batch);
 }
 
 /// Draw collision shapes, flight cues and editor handles in the same coordinate system.
@@ -154,54 +164,6 @@ pub fn drawWorld(
 
     if (opts.editor_overlay) |ov| {
         try editor_overlay.drawEditorOverlay(vp, ov, opts.editor_pixel_scale, batch);
-    }
-}
-
-fn drawWarpedGrid(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const RenderStyle, batch: *SortedBatch) !void {
-    const gs = &st.grid;
-    const wells = snap.wellSlice();
-    const cols: usize = @intFromFloat(types.WORLD_WIDTH / grid.GRID_LINE_STEP);
-    const rows: usize = @intFromFloat(types.WORLD_HEIGHT / grid.GRID_LINE_STEP);
-    const samples_x: usize = @intFromFloat(types.WORLD_WIDTH / grid.GRID_SAMPLE_STEP);
-    const samples_y: usize = @intFromFloat(types.WORLD_HEIGHT / grid.GRID_SAMPLE_STEP);
-    const stride = @max(gs.major_stride, 1);
-
-    const line_w = @max(1.0, vp.scaleLen(gs.line_width));
-
-    for (1..cols) |ci| {
-        const is_major = (ci % stride == 0);
-        const layer = if (is_major) Layer.warped_grid_major else Layer.warped_grid;
-        const gx = @as(f32, @floatFromInt(ci)) * grid.GRID_LINE_STEP;
-        var prev = grid.projectGridVertex(.{ .x = gx, .y = 0.0 }, wells, snap.gravity);
-        var prev_screen = vp.toScreen(prev.pos);
-
-        for (1..samples_y + 1) |sy| {
-            const gy = @min(@as(f32, @floatFromInt(sy)) * grid.GRID_SAMPLE_STEP, types.WORLD_HEIGHT);
-            const curr = grid.projectGridVertex(.{ .x = gx, .y = gy }, wells, snap.gravity);
-            const curr_screen = vp.toScreen(curr.pos);
-            const col = grid.gridDepthColorStyled((prev.depth + curr.depth) * 0.5, is_major, gs);
-            try batch.drawLine(layer, prev_screen, curr_screen, line_w, col);
-            prev = curr;
-            prev_screen = curr_screen;
-        }
-    }
-
-    for (1..rows) |ri| {
-        const is_major = (ri % stride == 0);
-        const layer = if (is_major) Layer.warped_grid_major else Layer.warped_grid;
-        const gy = @as(f32, @floatFromInt(ri)) * grid.GRID_LINE_STEP;
-        var prev = grid.projectGridVertex(.{ .x = 0.0, .y = gy }, wells, snap.gravity);
-        var prev_screen = vp.toScreen(prev.pos);
-
-        for (1..samples_x + 1) |sx| {
-            const gx = @min(@as(f32, @floatFromInt(sx)) * grid.GRID_SAMPLE_STEP, types.WORLD_WIDTH);
-            const curr = grid.projectGridVertex(.{ .x = gx, .y = gy }, wells, snap.gravity);
-            const curr_screen = vp.toScreen(curr.pos);
-            const col = grid.gridDepthColorStyled((prev.depth + curr.depth) * 0.5, is_major, gs);
-            try batch.drawLine(layer, prev_screen, curr_screen, line_w, col);
-            prev = curr;
-            prev_screen = curr_screen;
-        }
     }
 }
 
@@ -424,10 +386,12 @@ fn drawTrail(vp: ViewportTransform, snap: *const RenderSnapshot, st: *const Rend
 /// Prepare the background for lensing.
 pub fn BackdropPass(comptime FrameCtx: type, comptime SchemaType: type) type {
     return struct {
+        pub const pass_name = "Backdrop";
         pub fn run(
             ctx: *const FrameCtx,
             out: zrend.WriteTarget(.scene_raw, .{ .load = .clear, .clear_color = clear_color }),
             starfield: zrend.UseShader(SchemaType, .starfield),
+            warped_grid: zrend.UseShader(SchemaType, .warped_grid),
             batch: *SortedBatch,
         ) !void {
             const scene_rect: Rect = .{
@@ -436,7 +400,7 @@ pub fn BackdropPass(comptime FrameCtx: type, comptime SchemaType: type) type {
                 .width = @floatFromInt(@max(out.width, 1)),
                 .height = @floatFromInt(@max(out.height, 1)),
             };
-            try drawBackdrop(ctx.snapshot, starfield, .{
+            try drawBackdrop(ctx.snapshot, starfield, warped_grid, .{
                 .slot = scene_rect,
                 .shake_offset = ctx.shake_offset,
                 .display_time = ctx.display_time,
@@ -450,6 +414,7 @@ pub fn BackdropPass(comptime FrameCtx: type, comptime SchemaType: type) type {
 /// Composite gameplay and editor geometry after lensing.
 pub fn WorldPass(comptime FrameCtx: type, comptime SchemaType: type) type {
     return struct {
+        pub const pass_name = "World";
         pub fn run(
             ctx: *const FrameCtx,
             out: zrend.WriteTarget(.scene, .{ .load = .load }),
@@ -483,10 +448,12 @@ test "BackdropPass and WorldPass render Hole 10 with all six obstacle types in m
     const TestSchema = zrend.Schema(.{
         .shaders = .{
             .starfield = .{ .Uniforms = background.StarfieldUniforms },
+            .warped_grid = .{ .Uniforms = grid.WarpedGridUniforms },
             .black_hole = .{ .Uniforms = WellUniforms },
         },
     });
     const StarfieldBinding = zrend.UseShader(TestSchema, .starfield);
+    const GridBinding = zrend.UseShader(TestSchema, .warped_grid);
     const WellBinding = zrend.UseShader(TestSchema, .black_hole);
 
     var nb = zrend.NullBackend.init(allocator);
@@ -494,9 +461,12 @@ test "BackdropPass and WorldPass render Hole 10 with all six obstacle types in m
 
     const sf_handle = try nb.createShader(.{});
     defer nb.destroyShader(sf_handle);
+    const wg_handle = try nb.createShader(.{});
+    defer nb.destroyShader(wg_handle);
     const bh_handle = try nb.createShader(.{});
     defer nb.destroyShader(bh_handle);
     const sf_shader: StarfieldBinding = .{ .handle = sf_handle };
+    const wg_shader: GridBinding = .{ .handle = wg_handle };
     const bh_shader: WellBinding = .{ .handle = bh_handle };
 
     var game = try gravity_sniper.Game.init(allocator, .{});
@@ -520,7 +490,7 @@ test "BackdropPass and WorldPass render Hole 10 with all six obstacle types in m
     nb.beginFrame(1280, 720);
     nb.beginPass(null, clear_color);
     batch.reset(nb.whiteTexture());
-    try drawBackdrop(snap, sf_shader, .{
+    try drawBackdrop(snap, sf_shader, wg_shader, .{
         .slot = slot,
         .shake_offset = .{ 1.0, -0.5 },
         .display_time = 1.25,
@@ -538,17 +508,17 @@ test "BackdropPass and WorldPass render Hole 10 with all six obstacle types in m
     nb.endPass();
     nb.endFrame();
 
-    // Sky, grid, fields, two well shader bindings, then the remaining geometry.
+    // Sky, grid shader quad, fields, two well shader bindings, then the remaining geometry.
     try std.testing.expectEqual(@as(u32, 6), nb.stats.batch_count);
     const expected_uniforms: u32 = @intCast(
         zrend.backend.uniformFieldCount(background.StarfieldUniforms) +
+            zrend.backend.uniformFieldCount(grid.WarpedGridUniforms) +
             snap.wellSlice().len * zrend.backend.uniformFieldCount(WellUniforms),
     );
     try std.testing.expectEqual(expected_uniforms, nb.stats.uniform_uploads);
-    try std.testing.expect(nb.stats.triangle_count > 4000);
+    try std.testing.expect(nb.stats.triangle_count > 500);
     try std.testing.expectEqual(@as(u32, 0), nb.unbalanced_scissor_passes);
     try std.testing.expectEqual(@as(u32, 0), nb.invalid_handle_uses);
-    _ = grid;
 }
 
 test "Tidal arcs share a 4.2 second cycle and reverse travel at the same fixed radius" {

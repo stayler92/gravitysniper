@@ -16,6 +16,13 @@ pub const Vertex2D = types.Vertex2D;
 pub const UniformBinding = types.UniformBinding;
 pub const FontAtlas = font.FontAtlas;
 
+/// Geometry and submission counts recorded by `SortedBatch.flush` / `OrderedBatch.flush`.
+pub const FlushStats = struct {
+    vertices: u32 = 0,
+    triangles: u32 = 0,
+    draw_calls: u32 = 0,
+};
+
 fn optRectEql(a: ?Rect, b: ?Rect) bool {
     if (a) |ra| {
         if (b) |rb| return ra.eql(rb);
@@ -148,6 +155,7 @@ pub const SortedBatch = struct {
     scissor: ?Rect = null,
     sub_order: u16 = 0,
     next_seq: u32 = 0,
+    last_flush_stats: FlushStats = .{},
 
     pub const InitOptions = struct {
         initial_verts: usize = 4096,
@@ -190,6 +198,7 @@ pub const SortedBatch = struct {
         self.scissor = null;
         self.sub_order = 0;
         self.next_seq = 0;
+        self.last_flush_stats = .{};
     }
 
     pub fn setBlendMode(self: *SortedBatch, mode: BlendMode) void {
@@ -370,6 +379,7 @@ pub const SortedBatch = struct {
 
     /// Sort items by `(sort_key, seq)`, coalesce adjacent compatible runs, and submit to `backend`.
     pub fn flush(self: *SortedBatch, backend: anytype) !void {
+        self.last_flush_stats = .{};
         if (self.items.items.len == 0) return;
 
         std.mem.sort(DrawItem, self.items.items, {}, struct {
@@ -383,6 +393,7 @@ pub const SortedBatch = struct {
         try self.sorted_indices.ensureTotalCapacity(self.allocator, self.raw_indices.items.len);
 
         var tracker: PassStateTracker = .{};
+        var stats: FlushStats = .{ .vertices = @intCast(self.verts.items.len) };
 
         var i: usize = 0;
         while (i < self.items.items.len) {
@@ -401,11 +412,14 @@ pub const SortedBatch = struct {
             const run_slice = self.sorted_indices.items[run_start..];
             if (run_slice.len > 0) {
                 backend.submitMesh(self.verts.items, run_slice, first.material.texture);
+                stats.draw_calls += 1;
+                stats.triangles += @intCast(run_slice.len / 3);
             }
             i = j;
         }
 
         tracker.restoreDefaults(backend);
+        self.last_flush_stats = stats;
     }
 };
 
@@ -432,6 +446,7 @@ pub const OrderedBatch = struct {
     shader: ?ShaderHandle = null,
     uniform_start: u32 = 0,
     uniform_len: u16 = 0,
+    last_flush_stats: FlushStats = .{},
 
     pub const InitOptions = struct {
         initial_verts: usize = 2048,
@@ -470,6 +485,7 @@ pub const OrderedBatch = struct {
         self.shader = null;
         self.uniform_start = 0;
         self.uniform_len = 0;
+        self.last_flush_stats = .{};
     }
 
     pub fn setBlendMode(self: *OrderedBatch, mode: BlendMode) void {
@@ -653,19 +669,24 @@ pub const OrderedBatch = struct {
     /// Submit all painter-ordered runs to `backend` in exact submission order.
     pub fn flush(self: *OrderedBatch, backend: anytype) void {
         std.debug.assert(self.scissor_stack.items.len == 0);
+        self.last_flush_stats = .{};
         if (self.runs.items.len == 0) return;
 
         var tracker: PassStateTracker = .{};
+        var stats: FlushStats = .{ .vertices = @intCast(self.verts.items.len) };
 
         for (self.runs.items) |run| {
             tracker.apply(backend, run.material, self.uniforms.items);
             const slice = self.indices.items[run.first_index .. run.first_index + run.index_count];
             if (slice.len > 0) {
                 backend.submitMesh(self.verts.items, slice, run.material.texture);
+                stats.draw_calls += 1;
+                stats.triangles += @intCast(slice.len / 3);
             }
         }
 
         tracker.restoreDefaults(backend);
+        self.last_flush_stats = stats;
     }
 };
 

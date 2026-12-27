@@ -13,6 +13,7 @@ pub const CliOptions = struct {
     visible: bool = false,
     editor: bool = false,
     portable: bool = false,
+    log_render_perf: bool = false,
 };
 
 const CliParser = struct {
@@ -41,6 +42,8 @@ const CliParser = struct {
             self.opts.portable = true;
         } else if (std.mem.eql(u8, arg, "--editor")) {
             self.opts.editor = true;
+        } else if (std.mem.eql(u8, arg, "--log-render-perf")) {
+            self.opts.log_render_perf = true;
         } else if (std.mem.indexOfScalar(u8, arg, '=')) |eq_idx| {
             applyCliFlag(arg[0..eq_idx], arg[eq_idx + 1 ..]);
         } else if (isValueFlag(arg)) {
@@ -147,8 +150,9 @@ test "CLI log flags configure sim and zecs runtime filters" {
     try std.testing.expect(opts.editor);
 }
 
-test "portable is opt-in and independent of run mode" {
+test "portable and log_render_perf are opt-in and independent of run mode" {
     try std.testing.expect(!applyCliLogSlice(&.{}).portable);
-    const opts = applyCliLogSlice(&.{ "--debug-io", "--portable", "--headless", "--editor" });
-    try std.testing.expect(opts.portable and opts.headless and opts.debug_io and opts.editor);
+    try std.testing.expect(!applyCliLogSlice(&.{}).log_render_perf);
+    const opts = applyCliLogSlice(&.{ "--debug-io", "--portable", "--headless", "--editor", "--log-render-perf" });
+    try std.testing.expect(opts.portable and opts.headless and opts.debug_io and opts.editor and opts.log_render_perf);
 }

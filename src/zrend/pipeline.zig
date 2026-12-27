@@ -13,6 +13,78 @@ pub const UniformBinding = types.UniformBinding;
 pub const FontAtlas = font_mod.FontAtlas;
 pub const SortedBatch = batch_mod.SortedBatch;
 pub const OrderedBatch = batch_mod.OrderedBatch;
+pub const FlushStats = batch_mod.FlushStats;
+
+/// Per-pass CPU timing and geometry breakdown recorded automatically by `Pipeline.renderFrame`.
+pub const PassMetrics = struct {
+    name: []const u8 = "",
+    target: []const u8 = "",
+    /// CPU time (ms) spent inside `Pass.run(...)` (projection, tessellation, batching).
+    build_ms: f32 = 0.0,
+    /// CPU time (ms) spent flushing batches (`SortedBatch.flush` / `OrderedBatch.flush` -> `submitMesh`).
+    flush_ms: f32 = 0.0,
+    /// CPU time (ms) spent in `beginPass` + `endPass` (FBO bind/unbind, clear, final backend flush).
+    pass_io_ms: f32 = 0.0,
+    /// Total CPU time (ms) for this pass (`beginPass` through `endPass`).
+    total_ms: f32 = 0.0,
+    /// Total vertices emitted into batches during this pass.
+    vertices: u32 = 0,
+    /// Total triangles submitted during this pass (`indices / 3`).
+    triangles: u32 = 0,
+    /// Number of `backend.submitMesh` calls issued during this pass.
+    draw_calls: u32 = 0,
+};
+
+/// Fixed-size per-frame telemetry container owned by `Pipeline` (zero steady-state allocations).
+pub fn FrameMetrics(comptime pass_count: usize) type {
+    return struct {
+        passes: [pass_count]PassMetrics = @splat(.{}),
+        /// Total CPU time (ms) across all passes in `renderFrame` (excluding swap wait).
+        total_ms: f32 = 0.0,
+
+        pub fn slice(self: *const @This()) []const PassMetrics {
+            return &self.passes;
+        }
+
+        pub fn totalTriangles(self: *const @This()) u32 {
+            var total: u32 = 0;
+            for (self.passes) |p| total += p.triangles;
+            return total;
+        }
+
+        pub fn totalVertices(self: *const @This()) u32 {
+            var total: u32 = 0;
+            for (self.passes) |p| total += p.vertices;
+            return total;
+        }
+
+        pub fn totalDrawCalls(self: *const @This()) u32 {
+            var total: u32 = 0;
+            for (self.passes) |p| total += p.draw_calls;
+            return total;
+        }
+    };
+}
+
+fn shortPassTypeName(comptime full: []const u8) []const u8 {
+    const end = std.mem.indexOfScalar(u8, full, '(') orelse full.len;
+    const prefix = full[0..end];
+    if (std.mem.lastIndexOfScalar(u8, prefix, '.')) |dot| {
+        return prefix[dot + 1 ..];
+    }
+    return prefix;
+}
+
+fn resolvePassName(comptime Pass: type) []const u8 {
+    if (@hasDecl(Pass, "pass_name")) {
+        return Pass.pass_name;
+    }
+    return shortPassTypeName(@typeName(Pass));
+}
+
+fn elapsedMs(start_s: f64, end_s: f64) f32 {
+    return @floatCast(@max(0.0, (end_s - start_s) * 1000.0));
+}
 
 pub const LoadOp = enum {
     clear,
@@ -253,11 +325,15 @@ pub fn Pipeline(
         }
     }
 
+    const pass_count: usize = @typeInfo(@TypeOf(passes)).@"struct".field_names.len;
+
     return struct {
         const Self = @This();
 
         pub const Schema = SchemaType;
         pub const BackendType = Backend;
+        pub const num_passes: usize = pass_count;
+        pub const Metrics = FrameMetrics(pass_count);
 
         pub const InitOptions = struct {
             sorted: SortedBatch.InitOptions = .{},
@@ -268,6 +344,7 @@ pub fn Pipeline(
         resources: SchemaType.Resources,
         sorted_batch: SortedBatch,
         ordered_batch: OrderedBatch,
+        last_frame_metrics: Metrics = .{},
 
         pub fn init(
             allocator: std.mem.Allocator,
@@ -322,6 +399,17 @@ pub fn Pipeline(
             return self.resources.targetSize(id);
         }
 
+        pub fn lastFrameMetrics(self: *const Self) *const Metrics {
+            return &self.last_frame_metrics;
+        }
+
+        fn nowSeconds(backend: *const Backend) f64 {
+            if (comptime @hasDecl(Backend, "nowSeconds")) {
+                return backend.nowSeconds();
+            }
+            return 0.0;
+        }
+
         /// Execute every declared render pass in order for a single frame.
         pub fn renderFrame(
             self: *Self,
@@ -333,14 +421,16 @@ pub fn Pipeline(
             const w = @max(frame_width, 1);
             const h = @max(frame_height, 1);
 
+            const t_frame_start = nowSeconds(backend);
             backend.beginFrame(w, h);
             defer backend.endFrame();
 
             try self.resources.resizeViewportTargets(backend, w, h);
 
-            inline for (passes) |Pass| {
-                try self.executePass(Pass, backend, w, h, frame_ctx);
+            inline for (passes, 0..) |Pass, pass_idx| {
+                self.last_frame_metrics.passes[pass_idx] = try self.executePass(Pass, backend, w, h, frame_ctx);
             }
+            self.last_frame_metrics.total_ms = elapsedMs(t_frame_start, nowSeconds(backend));
         }
 
         fn passWriteInfo(comptime Pass: type) struct {
@@ -392,7 +482,7 @@ pub fn Pipeline(
             frame_w: u32,
             frame_h: u32,
             frame_ctx: anytype,
-        ) !void {
+        ) !PassMetrics {
             const pinfo = comptime passWriteInfo(Pass);
             const target_handle = self.resources.target(pinfo.target_id);
             const clear_col: ?Color = if (pinfo.load == .clear) pinfo.clear_color else null;
@@ -401,8 +491,11 @@ pub fn Pipeline(
             if (pinfo.uses_sorted) self.sorted_batch.reset(white);
             if (pinfo.uses_ordered) self.ordered_batch.reset(white);
 
+            const t0 = nowSeconds(backend);
             backend.beginPass(target_handle, clear_col);
-            defer backend.endPass();
+            var pass_ended = false;
+            errdefer if (!pass_ended) backend.endPass();
+            const t1 = nowSeconds(backend);
 
             const run_info = @typeInfo(@TypeOf(Pass.run)).@"fn";
             var args: std.meta.ArgsTuple(@TypeOf(Pass.run)) = undefined;
@@ -465,9 +558,40 @@ pub fn Pipeline(
             } else {
                 @call(.auto, Pass.run, args);
             }
+            const t2 = nowSeconds(backend);
 
-            if (pinfo.uses_sorted) try self.sorted_batch.flush(backend);
-            if (pinfo.uses_ordered) self.ordered_batch.flush(backend);
+            var vertices: u32 = 0;
+            var triangles: u32 = 0;
+            var draw_calls: u32 = 0;
+            if (pinfo.uses_sorted) {
+                try self.sorted_batch.flush(backend);
+                vertices += self.sorted_batch.last_flush_stats.vertices;
+                triangles += self.sorted_batch.last_flush_stats.triangles;
+                draw_calls += self.sorted_batch.last_flush_stats.draw_calls;
+            }
+            if (pinfo.uses_ordered) {
+                self.ordered_batch.flush(backend);
+                vertices += self.ordered_batch.last_flush_stats.vertices;
+                triangles += self.ordered_batch.last_flush_stats.triangles;
+                draw_calls += self.ordered_batch.last_flush_stats.draw_calls;
+            }
+            const t3 = nowSeconds(backend);
+
+            backend.endPass();
+            pass_ended = true;
+            const t4 = nowSeconds(backend);
+
+            return .{
+                .name = comptime resolvePassName(Pass),
+                .target = comptime @tagName(pinfo.target_id),
+                .build_ms = elapsedMs(t1, t2),
+                .flush_ms = elapsedMs(t2, t3),
+                .pass_io_ms = elapsedMs(t0, t1) + elapsedMs(t3, t4),
+                .total_ms = elapsedMs(t0, t4),
+                .vertices = vertices,
+                .triangles = triangles,
+                .draw_calls = draw_calls,
+            };
         }
     };
 }
@@ -843,4 +967,161 @@ test "Pipeline resizes .dynamic targets explicitly and normalizes ReadTarget.uv 
         try std.testing.expectApproxEqAbs(@as(f32, 1.0), obs.read_uv.u1, 1e-6);
         try std.testing.expectApproxEqAbs(@as(f32, 0.0), obs.read_uv.v1, 1e-6);
     }
+}
+
+test "Pipeline records per-pass build, flush, pass_io timings and geometry counts" {
+    const NullBackend = @import("null_backend.zig").NullBackend;
+    const schema_mod = @import("schema.zig");
+    const allocator = std.testing.allocator;
+
+    const TimedBackend = struct {
+        pub const capabilities: backend_mod.BackendCapabilities = NullBackend.capabilities;
+        inner: NullBackend,
+        clock_s: f64 = 10.0,
+
+        pub fn init(alloc: std.mem.Allocator) @This() {
+            return .{ .inner = NullBackend.init(alloc) };
+        }
+        pub fn deinit(self: *@This()) void {
+            self.inner.deinit();
+        }
+        pub fn nowSeconds(self: *const @This()) f64 {
+            return self.clock_s;
+        }
+        pub fn whiteTexture(self: *const @This()) TextureHandle {
+            return self.inner.whiteTexture();
+        }
+        pub fn createTexture(self: *@This(), desc: backend_mod.TextureDesc) !TextureHandle {
+            return self.inner.createTexture(desc);
+        }
+        pub fn destroyTexture(self: *@This(), h: TextureHandle) void {
+            self.inner.destroyTexture(h);
+        }
+        pub fn createTarget(self: *@This(), desc: backend_mod.TargetDesc, w: u32, h: u32) !TargetHandle {
+            return self.inner.createTarget(desc, w, h);
+        }
+        pub fn resizeTarget(self: *@This(), h: TargetHandle, w: u32, height: u32) !void {
+            return self.inner.resizeTarget(h, w, height);
+        }
+        pub fn destroyTarget(self: *@This(), h: TargetHandle) void {
+            self.inner.destroyTarget(h);
+        }
+        pub fn targetTexture(self: *const @This(), h: TargetHandle) TextureHandle {
+            return self.inner.targetTexture(h);
+        }
+        pub fn createShader(self: *@This(), src: backend_mod.ShaderSource) !ShaderHandle {
+            return self.inner.createShader(src);
+        }
+        pub fn destroyShader(self: *@This(), h: ShaderHandle) void {
+            self.inner.destroyShader(h);
+        }
+        pub fn beginFrame(self: *@This(), w: u32, h: u32) void {
+            self.inner.beginFrame(w, h);
+        }
+        pub fn endFrame(self: *@This()) void {
+            self.inner.endFrame();
+        }
+        pub fn beginPass(self: *@This(), t: ?TargetHandle, c: ?Color) void {
+            self.clock_s += 0.0002; // 0.2 ms beginPass
+            self.inner.beginPass(t, c);
+        }
+        pub fn endPass(self: *@This()) void {
+            self.clock_s += 0.0003; // 0.3 ms endPass
+            self.inner.endPass();
+        }
+        pub fn setScissor(self: *@This(), r: ?types.Rect) void {
+            self.inner.setScissor(r);
+        }
+        pub fn setBlendMode(self: *@This(), m: types.BlendMode) void {
+            self.inner.setBlendMode(m);
+        }
+        pub fn setShader(self: *@This(), s: ?ShaderHandle, u: []const UniformBinding) void {
+            self.inner.setShader(s, u);
+        }
+        pub fn submitMesh(self: *@This(), v: []const types.Vertex2D, idx: []const u32, t: TextureHandle) void {
+            self.clock_s += 0.0010; // 1.0 ms submitMesh
+            self.inner.submitMesh(v, idx, t);
+        }
+    };
+
+    const TestSchema = schema_mod.Schema(.{
+        .targets = .{
+            .scene = backend_mod.TargetDesc{ .sizing = .viewport },
+        },
+    });
+
+    const Ctx = struct {
+        backend: *TimedBackend,
+    };
+
+    const WorldPass = struct {
+        pub const pass_name = "World";
+        pub fn run(
+            ctx: *const Ctx,
+            _: WriteTarget(.scene, .{ .load = .clear, .clear_color = Color.black }),
+            batch: *SortedBatch,
+        ) !void {
+            ctx.backend.clock_s += 0.0025; // 2.5 ms build
+            try batch.drawRect(0, .{ .x = 0, .y = 0, .width = 100, .height = 100 }, Color.white);
+            try batch.drawRect(0, .{ .x = 10, .y = 10, .width = 20, .height = 20 }, Color.white);
+        }
+    };
+
+    const PresentPass = struct {
+        pub fn run(
+            scene_in: ReadTarget(.scene),
+            _: WriteTarget(.swapchain, .{ .load = .clear, .clear_color = Color.black }),
+            batch: *OrderedBatch,
+        ) !void {
+            try batch.drawSprite(.{ .x = 0, .y = 0, .width = 100, .height = 100 }, scene_in.texture, scene_in.uv, Color.white, 0.0, .{ 0.5, 0.5 });
+        }
+    };
+
+    const TimedPipe = Pipeline(TestSchema, TimedBackend, Ctx, .{ WorldPass, PresentPass });
+
+    var tb = TimedBackend.init(allocator);
+    defer tb.deinit();
+
+    var pipe = try TimedPipe.init(allocator, &tb, .{
+        .initial_width = 320,
+        .initial_height = 240,
+    }, .{});
+    defer {
+        pipe.deinit(&tb);
+        std.debug.assert(!tb.inner.hasLeaks());
+    }
+
+    const ctx: Ctx = .{ .backend = &tb };
+    try pipe.renderFrame(&tb, 320, 240, &ctx);
+
+    const m = pipe.lastFrameMetrics();
+    try std.testing.expectEqual(@as(usize, 2), m.slice().len);
+
+    // Pass 0: World (explicit pass_name, 2 rects = 8 verts, 4 tris, 1 draw call)
+    try std.testing.expectEqualStrings("World", m.passes[0].name);
+    try std.testing.expectEqualStrings("scene", m.passes[0].target);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.5), m.passes[0].build_ms, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), m.passes[0].flush_ms, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), m.passes[0].pass_io_ms, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 4.0), m.passes[0].total_ms, 0.01);
+    try std.testing.expectEqual(@as(u32, 8), m.passes[0].vertices);
+    try std.testing.expectEqual(@as(u32, 4), m.passes[0].triangles);
+    try std.testing.expectEqual(@as(u32, 1), m.passes[0].draw_calls);
+
+    // Pass 1: PresentPass (auto short name, 1 sprite = 4 verts, 2 tris, 1 draw call)
+    try std.testing.expectEqualStrings("PresentPass", m.passes[1].name);
+    try std.testing.expectEqualStrings("swapchain", m.passes[1].target);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), m.passes[1].build_ms, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), m.passes[1].flush_ms, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), m.passes[1].pass_io_ms, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.5), m.passes[1].total_ms, 0.01);
+    try std.testing.expectEqual(@as(u32, 4), m.passes[1].vertices);
+    try std.testing.expectEqual(@as(u32, 2), m.passes[1].triangles);
+    try std.testing.expectEqual(@as(u32, 1), m.passes[1].draw_calls);
+
+    // Frame totals
+    try std.testing.expectApproxEqAbs(@as(f32, 5.5), m.total_ms, 0.01);
+    try std.testing.expectEqual(@as(u32, 6), m.totalTriangles());
+    try std.testing.expectEqual(@as(u32, 12), m.totalVertices());
+    try std.testing.expectEqual(@as(u32, 2), m.totalDrawCalls());
 }
