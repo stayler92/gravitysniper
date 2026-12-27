@@ -29,7 +29,8 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     widgets.openModalBackdrop("ed_browser_backdrop");
     defer clay.close();
 
-    widgets.openCard("ed_browser_card", 860);
+    const width = @min(860, ui.screen_dims.width - 2 * @as(f32, space.lg));
+    widgets.openCard("ed_browser_card", width);
     defer clay.close();
 
     // Account for both backdrop and card padding, header, divider, and list chrome.
@@ -59,7 +60,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
             defer clay.close();
             clay.textStatic("LEVEL BROWSER", theme.strongText(theme.font.heading, colors.accent_cyan));
             if (view.active_file_path) |path| {
-                ew.fitText(ui, ui.fmt("Open: {s}", .{path}), 550, theme.coloredText(theme.font.small, colors.accent_gold), .end);
+                ew.fitText(ui, ui.fmt("Open: {s}", .{path}), width - 310, theme.coloredText(theme.font.small, colors.accent_gold), .end);
             } else {
                 clay.textStatic("Open: Unsaved level", theme.mutedText());
             }
@@ -85,11 +86,11 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     for (list.first..list.end) |idx| {
         const file = files[idx];
         const is_open = if (view.active_file_path) |path| std.mem.eql(u8, path, file.path) else false;
-        if (openItem(ui, clay.ElementId.initIndex("ed_br_open", @intCast(idx)), is_open)) {
+        if (openItem(ui, clay.ElementId.initIndex("ed_br_open", @intCast(idx)), is_open) and file.valid) {
             ui.emitEditor(.{ .open_level = idx });
         }
         defer clay.close();
-        itemText(ui, file.name, file.path, 710);
+        itemText(ui, file.name, file.path, width - 150);
         widgets.spacer();
         if (file.valid) {
             clay.text(ui.fmt("Par {d}", .{file.par}), theme.coloredText(theme.font.small, colors.accent_green));

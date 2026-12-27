@@ -85,5 +85,5 @@ fn buildRow(ui: *UiShell, view: EditorView, level: *const contract.BrowserLevelI
         ew.spacer();
         clay.textStatic("Error", theme.strongText(theme.font.small, colors.accent_coral));
     }
-    if (it.hovered) ew.tooltip(ui, level.path, .right);
+    if (it.hovered) ew.tooltip(ui, id, level.path, .right);
 }

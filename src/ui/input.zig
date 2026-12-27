@@ -95,6 +95,8 @@ pub const UiInput = struct {
     nav: NavInput = .{},
 };
 
+pub const PlaytestAction = enum { none, replay, exit };
+
 /// Platform-agnostic per-frame canvas gestures and shortcuts for the Level Editor.
 /// Kept Raylib-free so `src/ui/` and headless editor tests run without a GPU or window.
 pub const EditorInput = struct {
@@ -125,6 +127,7 @@ pub const EditorInput = struct {
     key_toggle_grid: bool = false,
     key_toggle_snap: bool = false,
     key_toggle_playtest: bool = false,
+    key_replay: bool = false,
     key_select_all: bool = false,
     key_copy: bool = false,
     key_cut: bool = false,
@@ -139,6 +142,11 @@ pub const EditorInput = struct {
     palette_digit: ?u8 = null,
     /// Arrow-key press direction per axis: -1, 0 or +1 (`+y` is down).
     nudge: clay.Vector2 = .{ .x = 0, .y = 0 },
+
+    pub fn playtestAction(self: EditorInput) PlaytestAction {
+        if (self.key_toggle_playtest or self.key_escape) return .exit;
+        return if (self.key_replay) .replay else .none;
+    }
 
     pub fn hasActiveMouseButton(self: EditorInput) bool {
         return self.left_down or self.right_down or self.middle_down;

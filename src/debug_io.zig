@@ -836,8 +836,8 @@ pub fn DebugSession(comptime Backend: type) type {
 
             const events = self.ui.eventsSlice();
             const editor_events = self.ui.editorEventsSlice();
-            const dispatched_count = events.len;
-            if (dispatched_count > 0 or editor_events.len > 0) {
+            const dispatched_count = events.len + editor_events.len;
+            if (dispatched_count > 0) {
                 self.host.dispatchEvents(events, editor_events) catch return .{ .err = "dispatchEvents failed" };
                 if (self.host.activeGame()) |g| {
                     g.refreshSnapshot(0.0) catch return .{ .err = "refreshSnapshot failed" };
@@ -880,7 +880,7 @@ pub fn DebugSession(comptime Backend: type) type {
                 raw.wheel_y = inp.wheel_y;
                 break :blk self.host.editorFrameInput(&self.ui, raw, self.layoutSurface());
             } else if (self.host.isEditorPlaytestActive())
-                .{ .playtest_toggle = keys.key_toggle_playtest or keys.key_escape }
+                .{ .playtest_action = keys.playtestAction() }
             else
                 return;
             try self.host.stepFrame(frame, types.FIXED_DT);
@@ -1797,4 +1797,57 @@ test "DebugSession(NullBackend) - drives AppHost scene stack parity and exposes 
         try testing.expectEqualStrings("gameplay", scenes[0].string);
         try testing.expectEqualStrings("pause", scenes[1].string);
     }
+}
+
+test "DebugSession replays menu capture, dismissal, resize and editor shortcuts without repeating input" {
+    if (comptime !app_build_options.enable_editor) return;
+    var session = try DebugSession(zrend.NullBackend).init(testing.allocator, testing.io, .{});
+    defer session.deinit();
+    const send = struct {
+        fn send(s: *DebugSession(zrend.NullBackend), line: []const u8) !void {
+            var response = try execCmdJson(s, testing.allocator, line);
+            defer response.deinit();
+            try testing.expect(response.value.object.get("ok").?.bool);
+            try testing.expectEqual(0, s.ui.errorCount());
+        }
+    }.send;
+    try send(&session,
+        \\{"cmd":"ui_event","event":"open_editor","render":true}
+    );
+    try send(&session,
+        \\{"cmd":"ui_input","mouse_x":30,"mouse_y":22,"mouse_released":true,"render":true}
+    );
+    try testing.expect(session.ui.chrome.open_menu == .file);
+    try send(&session,
+        \\{"cmd":"ui_input","mouse_x":600,"mouse_y":400,"wheel_y":1,"editor_keys":{"key_toggle_playtest":true,"key_toggle_left_sidebar":true}}
+    );
+    try testing.expect(session.host.isEditorEditActive() and session.ui.chrome.left_visible);
+    try testing.expectEqual(1, session.host.activeEditorView().?.camera.zoom);
+    try send(&session,
+        \\{"cmd":"ui_input","mouse_pressed":true,"mouse_down":true}
+    );
+    try send(&session,
+        \\{"cmd":"ui_input","mouse_x":1250,"mouse_y":22,"mouse_released":true,"render":true}
+    );
+    try testing.expect(session.host.isEditorEditActive() and session.ui.chrome.open_menu == null);
+    try send(&session,
+        \\{"cmd":"ui_input","mouse_x":30,"mouse_y":22,"mouse_released":true}
+    );
+    try send(&session,
+        \\{"cmd":"ui_input","width":640,"height":480,"mouse_x":310,"mouse_y":230,"wheel_y":2}
+    );
+    try testing.expect(session.ui.chrome.open_menu == null);
+    try testing.expectEqual(1, session.host.activeEditorView().?.camera.zoom);
+    try send(&session,
+        \\{"cmd":"ui_input","editor_keys":{"key_open_explorer":true,"key_toggle_right_sidebar":true}}
+    );
+    try testing.expect(session.ui.chrome.left_view == .explorer and !session.ui.chrome.right_visible);
+    try send(&session,
+        \\{"cmd":"ui_input","editor_keys":{"key_toggle_playtest":true}}
+    );
+    try testing.expect(session.host.isEditorPlaytestActive());
+    try send(&session,
+        \\{"cmd":"ui_input","editor_keys":{"key_escape":true}}
+    );
+    try testing.expect(session.host.isEditorEditActive() and !session.ui.chrome.right_visible);
 }

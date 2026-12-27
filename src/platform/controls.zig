@@ -218,11 +218,6 @@ pub fn isEnterPressed() bool {
     return rl.IsKeyPressed(rl.KEY_ENTER) or rl.IsKeyPressed(rl.KEY_KP_ENTER);
 }
 
-/// Polls whether the editor playtest exit shortcut (`Tab` or `Escape`) was pressed.
-pub fn isPlaytestTogglePressed() bool {
-    return rl.IsKeyPressed(rl.KEY_TAB) or rl.IsKeyPressed(rl.KEY_ESCAPE);
-}
-
 /// Polls Raylib mouse, wheel, modifier, and shortcut state into platform-agnostic `EditorInput`.
 pub fn pollEditorInput(mouse: clay.Vector2) EditorInput {
     var out = mapEditorKeys(struct {
@@ -280,7 +275,7 @@ fn mapEditorKeys(keyboard: anytype) EditorInput {
         .space_down = keyboard.down(rl.KEY_SPACE),
 
         .key_escape = keyboard.pressed(rl.KEY_ESCAPE),
-        .key_delete = keyboard.pressed(rl.KEY_DELETE) or keyboard.pressed(rl.KEY_BACKSPACE),
+        .key_delete = bare and (keyboard.pressed(rl.KEY_DELETE) or keyboard.pressed(rl.KEY_BACKSPACE)),
         .key_undo = ctrl_only and z_pressed,
         .key_redo = (ctrl and shift and !alt and z_pressed) or (ctrl_only and y_pressed),
         .key_duplicate = ctrl_only and keyboard.pressed(rl.KEY_D),
@@ -297,7 +292,8 @@ fn mapEditorKeys(keyboard: anytype) EditorInput {
         .key_toggle_grid = bare and keyboard.pressed(rl.KEY_G),
         .key_toggle_snap = bare and x_pressed,
         .key_select_tool = bare and v_pressed,
-        .key_toggle_playtest = !ctrl and !alt and keyboard.pressed(rl.KEY_TAB),
+        .key_toggle_playtest = bare and keyboard.pressed(rl.KEY_TAB),
+        .key_replay = bare and keyboard.pressed(rl.KEY_R),
         .palette_digit = palette_digit,
         .nudge = .{
             .x = pressedAxis(keyboard, rl.KEY_LEFT, rl.KEY_RIGHT),
@@ -512,5 +508,7 @@ test "workspace chords require their exact modifiers" {
     const extra = mapEditorKeys(FakeKeyboard{ .held = ctrl, .held2 = alt, .key = rl.KEY_X });
     try testing.expect(!extra.key_cut and !extra.key_toggle_snap);
     try testing.expect(!mapEditorKeys(FakeKeyboard{ .held = alt, .key = rl.KEY_TAB }).key_toggle_playtest);
-    try testing.expect(mapEditorKeys(FakeKeyboard{ .key = rl.KEY_TAB }).key_toggle_playtest);
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .key = rl.KEY_TAB }).playtestAction() == .exit);
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .key = rl.KEY_R }).playtestAction() == .replay);
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_R }).playtestAction() == .none);
 }

@@ -93,7 +93,7 @@ pub const EditorScene = if (!app_build_options.enable_editor) struct {
         } else {
             try self.host.updatePlaytest(
                 ctx.input.game_input.sim_input,
-                ctx.input.playtest_toggle,
+                ctx.input.playtest_action,
                 dt,
             );
         }

@@ -86,7 +86,7 @@ pub const UiShell = struct {
     text_used: usize = 0,
 
     // Per-frame backing storage for typed Clay `.custom` payloads (e.g. UI sprites).
-    custom_scratch: [128]UiCustomPayload = undefined,
+    custom_scratch: [if (app_build_options.enable_editor) 144 else 96]UiCustomPayload = undefined,
     custom_used: usize = 0,
 
     // Current-frame logical screen and pointer state captured before `beginLayout()` so widgets

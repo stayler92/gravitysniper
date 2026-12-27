@@ -2,11 +2,59 @@
 //!
 //! Layout commands change the UI session's own chrome. Document commands become
 //! `EditorEvent`s that `EditorHost` runs through the same operations as its shortcuts.
+const std = @import("std");
+const batch = @import("zlevel_editor").core.batch;
 const shell = @import("../../shell.zig");
 const contract = @import("../../editor_contract.zig");
 
 const UiShell = shell.UiShell;
 const EditorView = contract.EditorView;
+
+/// Check the same batch plans as the canvas, including required pairs, protected
+/// survivors and shared insertion limits. Only an open Edit menu needs these plans.
+pub const EditAvailability = struct {
+    copy: bool = false,
+    remove: bool = false,
+    duplicate: bool = false,
+    paste: bool = false,
+
+    pub fn resolve(view: EditorView, fallback: std.mem.Allocator) EditAvailability {
+        var scratch: [16 * 1024]u8 = undefined;
+        var buffer = std.heap.FixedBufferAllocator.init(&scratch);
+        return plan(view, buffer.allocator()) catch plan(view, fallback) catch .{};
+    }
+
+    fn plan(view: EditorView, alloc: std.mem.Allocator) !EditAvailability {
+        const entities = view.level.entities.items;
+        var result: EditAvailability = .{ .paste = try canInsert(view, alloc, view.clipboard) };
+        if (view.selected_ids.len == 0) return result;
+        const removable = try batch.planRemoval(alloc, view.schema, entities, view.selected_ids);
+        defer alloc.free(removable);
+        result.remove = batch.acceptedCount(removable) > 0;
+
+        const mask = try batch.planCopy(alloc, view.schema, entities, view.selected_ids);
+        defer alloc.free(mask);
+        // Shallow references suffice for planning. Only an actual command clones data.
+        const copies = try alloc.alloc(batch.Entity, batch.acceptedCount(mask));
+        defer alloc.free(copies);
+        var i: usize = 0;
+        for (entities, mask) |entity, include| {
+            if (!include) continue;
+            copies[i] = entity;
+            i += 1;
+        }
+        result.copy = copies.len > 0;
+        result.duplicate = try canInsert(view, alloc, copies);
+        return result;
+    }
+
+    fn canInsert(view: EditorView, alloc: std.mem.Allocator, source: []const batch.Entity) !bool {
+        if (source.len == 0) return false;
+        const accepted = try batch.planInsertion(alloc, view.schema, view.shared_capacities, view.level.entities.items, source);
+        defer alloc.free(accepted);
+        return batch.acceptedCount(accepted) > 0;
+    }
+};
 
 pub const Command = enum {
     new_level,
@@ -74,12 +122,14 @@ pub const Command = enum {
         };
     }
 
-    pub fn isAvailable(self: Command, view: EditorView) bool {
+    pub fn isAvailable(self: Command, view: EditorView, edit: EditAvailability) bool {
         return switch (self) {
             .undo => view.can_undo,
             .redo => view.can_redo,
-            .cut, .copy, .duplicate, .delete => view.selected_ids.len > 0,
-            .paste => view.can_paste,
+            .cut, .delete => edit.remove,
+            .copy => edit.copy,
+            .duplicate => edit.duplicate,
+            .paste => edit.paste,
             .select_all => view.level.entities.items.len > 0,
             else => true,
         };

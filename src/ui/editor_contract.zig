@@ -69,8 +69,9 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
     is_dirty: bool,
     can_undo: bool,
     can_redo: bool,
-    /// The session clipboard holds something to paste.
-    can_paste: bool = false,
+    /// Borrowed inputs for the Edit menu's read-only batch eligibility checks.
+    clipboard: []const zlevel.format.Entity = &.{},
+    shared_capacities: []const zlevel.core.SharedCapacity = &.{},
 
     playtest_strokes: u32,
     playtest_par: u32,

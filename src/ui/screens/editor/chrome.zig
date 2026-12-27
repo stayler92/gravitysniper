@@ -46,7 +46,9 @@ pub const State = struct {
 
     open_menu: ?commands.Menu = null,
     /// A press dismissed a menu; nothing else may react until every button is up again.
-    release_captured: bool = false,
+    dismissal: enum { none, held, released } = .none,
+    /// Only use a slot measured for Edit, never stale Playtest or title geometry.
+    edit_layout: bool = false,
     /// Menu geometry from the last completed layout.
     menu_bar_box: clay.BoundingBox = .{},
     menu_panel_box: clay.BoundingBox = .{},
@@ -69,12 +71,12 @@ pub const State = struct {
     /// Menus outrank the canvas and every widget beneath them, including while a dismissing
     /// press is still held.
     pub fn ownsPointer(self: *const State) bool {
-        return self.open_menu != null or self.release_captured;
+        return self.open_menu != null or self.dismissal != .none;
     }
 
     pub fn clearTransient(self: *State) void {
         self.open_menu = null;
-        self.release_captured = false;
+        self.dismissal = .none;
     }
 };
 
@@ -114,18 +116,19 @@ pub const RoutedInput = struct {
 pub fn routeInput(ui: *UiShell, raw: EditorInput, ctx: RouteContext) RoutedInput {
     const state = &ui.chrome;
     if (ctx.modal_open) state.clearTransient();
-    if (!raw.usesMouseButton()) state.release_captured = false;
+    if (state.dismissal == .released or !raw.usesMouseButton()) state.dismissal = .none;
+    if (state.dismissal == .held and !raw.hasActiveMouseButton()) state.dismissal = .released;
 
     if (state.open_menu != null) {
         // A resize leaves the recorded geometry stale, so the menu closes with it.
         const pressed_outside = raw.pressedMouseButton() and !overMenu(ui, raw.mouse_pos);
         if (raw.key_escape or pressed_outside or ui.needsResizeRefresh(ctx.surface)) {
             state.open_menu = null;
-            state.release_captured = raw.usesMouseButton();
+            state.dismissal = if (raw.hasActiveMouseButton() or raw.pressedMouseButton()) .held else .released;
         }
         return consumed(raw);
     }
-    if (state.release_captured) return consumed(raw);
+    if (state.dismissal != .none) return consumed(raw);
 
     var input = raw;
     if (ui.isAnyDragging()) {
@@ -141,6 +144,15 @@ pub fn routeInput(ui: *UiShell, raw: EditorInput, ctx: RouteContext) RoutedInput
     input.key_open_explorer = false;
     input.key_toggle_left_sidebar = false;
     input.key_toggle_right_sidebar = false;
+    // Never start a gesture or zoom using the previous surface's playfield.
+    // Existing gestures must still receive their release.
+    const stale = !state.edit_layout or ui.needsResizeRefresh(ctx.surface);
+    if (stale and !ctx.canvas_capturing) {
+        input.left_pressed = false;
+        input.middle_pressed = false;
+        input.right_pressed = false;
+        input.wheel_y = 0;
+    }
     return .{ .input = input, .ui_blocked = ui.wantsPointer(raw.mouse_pos) };
 }
 

@@ -96,6 +96,7 @@ test "executable modules test discovery" {
     }
     if (comptime app_build_options.enable_editor) {
         _ = @import("editor/canvas_tools_tests.zig");
+        _ = @import("editor/workspace_tests.zig");
         _ = @import("editor/content_authoring.zig");
         _ = @import("editor/host.zig");
         _ = @import("editor/inspector_events.zig");

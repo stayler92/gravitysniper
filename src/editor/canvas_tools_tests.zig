@@ -163,7 +163,7 @@ test "keyboard commands respect widget capture, overlays, playtest and gestures"
     const edited = host.editor.revision;
     try rig.key(.{ .key_toggle_playtest = true });
     try testing.expect(host.submode == .playtest);
-    try host.updatePlaytest(.{ .aim_cw = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .aim_cw = true }, .none, types.FIXED_DT);
     try host.exitPlaytest();
     try testing.expectEqual(edited, host.editor.revision);
     try testing.expectEqual(@as(?EntityId, target), host.editor.selection.single());

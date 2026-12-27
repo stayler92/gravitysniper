@@ -319,7 +319,7 @@ pub const DesktopApp = struct {
         if (self.host.isEditorPlaytestActive()) {
             return .{
                 .game_input = .{ .sim_input = self.host.services.bindings.pollSimInput() },
-                .playtest_toggle = controls.isPlaytestTogglePressed(),
+                .playtest_action = controls.pollEditorInput(surface.pointer).playtestAction(),
             };
         }
         return .{

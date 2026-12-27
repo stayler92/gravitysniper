@@ -3,6 +3,7 @@
 const std = @import("std");
 const clay = @import("clay");
 const theme = @import("../../theme.zig");
+const ew = @import("widgets.zig");
 const widgets = @import("../../widgets.zig");
 const shell = @import("../../shell.zig");
 const contract = @import("../../editor_contract.zig");
@@ -33,12 +34,15 @@ pub fn build(ui: *UiShell, view: EditorView) void {
         clay.textStatic("EDITOR MENU", theme.strongText(theme.font.heading, colors.accent_cyan));
         const file_label: []const u8 = if (view.active_file_path) |p| std.fs.path.basename(p) else "New level";
         const state_label: []const u8 = if (view.isSaved()) "Saved" else "Unsaved changes";
-        clay.text(
+        ew.fitText(
+            ui,
             ui.fmt("{s}  |  {s}", .{ file_label, state_label }),
+            330,
             theme.coloredText(theme.font.small, if (view.isSaved()) colors.text_muted else colors.accent_gold),
+            .middle,
         );
         if (view.status_is_error and view.status_text.len > 0) {
-            clay.text(view.status_text, theme.coloredText(theme.font.small, colors.accent_coral));
+            ew.fitText(ui, view.status_text, 330, theme.coloredText(theme.font.small, colors.accent_coral), .middle);
         }
     }
 

@@ -109,7 +109,7 @@ pub fn iconButton(ui: *UiShell, id: clay.ElementId, opts: IconButtonOpts) bool {
     else if (lit) colors.text_primary else colors.text_muted;
     icon(ui, opts.icon, ICON_SIZE, tint);
     if (opts.label) |label| clay.text(label, theme.strongText(theme.font.small, if (opts.active) colors.text_primary else colors.text_muted));
-    if (it.hovered and !ui.isAnyDragging()) tooltip(ui, opts.hint, opts.hint_side);
+    if (it.hovered and !ui.isAnyDragging()) tooltip(ui, id, opts.hint, opts.hint_side);
     return opts.enabled and it.activated;
 }
 
@@ -123,9 +123,12 @@ pub fn icon(ui: *UiShell, id: UiIconId, size: f32, tint: clay.Color) void {
 }
 
 /// Floating hint attached to the open element. It never intercepts the pointer.
-pub fn tooltip(ui: *UiShell, text: []const u8, side: HintSide) void {
+pub fn tooltip(ui: *UiShell, id: clay.ElementId, text: []const u8, side: HintSide) void {
+    const anchor = clay.getElementData(id).bounding_box;
+    const above = anchor.y > ui.screen_dims.height / 2;
+    const width = @max(1, ui.screen_dims.width - anchor.x - anchor.width - 30);
     clay.openAuto(.{
-        .layout = .{ .padding = clay.Padding.axes(8, 4) },
+        .layout = .{ .layout_direction = .top_to_bottom, .padding = clay.Padding.axes(8, 4) },
         .background_color = colors.card_bg,
         .corner_radius = clay.CornerRadius.all(radius.sm),
         .border = .{ .color = colors.border_accent, .width = clay.BorderWidth.outside(1) },
@@ -134,7 +137,7 @@ pub fn tooltip(ui: *UiShell, text: []const u8, side: HintSide) void {
             .attach_points = switch (side) {
                 .below => .{ .element = .left_top, .parent = .left_bottom },
                 .below_left => .{ .element = .right_top, .parent = .right_bottom },
-                .right => .{ .element = .left_center, .parent = .right_center },
+                .right => if (above) .{ .element = .left_bottom, .parent = .right_bottom } else .{ .element = .left_top, .parent = .right_top },
             },
             .offset = if (side == .right) .{ .x = 6, .y = 0 } else .{ .x = 0, .y = 6 },
             .z_index = 30,
@@ -144,7 +147,25 @@ pub fn tooltip(ui: *UiShell, text: []const u8, side: HintSide) void {
     defer clay.close();
     var style = theme.coloredText(theme.font.small, colors.text_primary);
     style.wrap_mode = .none;
-    clay.text(ui.fmt("{s}", .{text}), style);
+    // A path may contain no spaces. Break it on character boundaries so even a
+    // distinguishing directory in the middle stays visible at the minimum width.
+    if (side == .right and measure(text, &style) > width) {
+        var start: usize = 0;
+        var end: usize = 0;
+        var used: f32 = 0;
+        while (end < text.len) {
+            const next = @min(text.len, end + (std.unicode.utf8ByteSequenceLength(text[end]) catch 1));
+            const advance = measure(text[end..next], &style);
+            if (used + advance > width and end > start) {
+                clay.text(ui.fmt("{s}", .{text[start..end]}), style);
+                start = end;
+                used = 0;
+            }
+            used += advance;
+            end = next;
+        }
+        clay.text(ui.fmt("{s}", .{text[start..]}), style);
+    } else clay.text(ui.fmt("{s}", .{text}), style);
 }
 
 /// Accordion heading. Returns whether the section's body should be built. The heading fills

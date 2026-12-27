@@ -24,7 +24,6 @@ pub const BrowserState = if (app_build_options.enable_editor) browser.State else
 pub const ChromeState = if (app_build_options.enable_editor) chrome.State else struct {};
 pub const RouteContext = chrome.RouteContext;
 pub const RoutedInput = chrome.RoutedInput;
-pub const TOP_BAR_HEIGHT = toolbar.TOP_BAR_HEIGHT;
 pub const BOTTOM_BAR_HEIGHT = status_bar.BOTTOM_BAR_HEIGHT;
 
 /// Applies workspace input policy to one raw frame before the scene sees it.
@@ -61,10 +60,11 @@ pub fn build(ui: *UiShell, view: EditorView) void {
 
     const state = &ui.chrome;
     state.built = true;
+    state.edit_layout = view.submode == .edit;
     if (modal_open or view.submode == .playtest) state.clearTransient();
     // Read once: a menu closing on this release must still shield the widgets below it.
     const menu_owned = state.ownsPointer();
-    const menu_suppressed = modal_open or canvas_captured or state.release_captured;
+    const menu_suppressed = modal_open or canvas_captured or state.dismissal != .none;
 
     clay.open(clay.ElementId.initStatic("editor_root"), .{
         .layout = .{
@@ -289,7 +289,7 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     ed_view.playtest_clear_saved = true;
     runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
-    try testing.expect(clay.getElementData(clay.ElementId.initStatic("ed_pt_save_clear")).found);
+    try testing.expect(!isRendered(&ui, "ed_pt_save_clear"));
     ed_view.playtest_cleared = false;
     ed_view.playtest_can_save_clear = false;
     ed_view.playtest_clear_saved = false;

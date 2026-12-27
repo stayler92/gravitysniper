@@ -39,7 +39,9 @@ pub const RowList = struct {
         const fitting = @floor((height + @as(f32, @floatFromInt(gap))) / pitch);
         const visible: usize = @intFromFloat(@max(1.0, fitting));
         const max_first: f32 = @floatFromInt(count -| visible);
-        self.offset = std.math.clamp(self.offset - takeWheel(ui, id) * ROWS_PER_NOTCH, 0.0, max_first);
+        // A single wheel notch must never skip unseen rows on short screens.
+        const step = @min(ROWS_PER_NOTCH, @as(f32, @floatFromInt(visible)));
+        self.offset = std.math.clamp(self.offset - takeWheel(ui, id) * step, 0.0, max_first);
         const first: usize = @intFromFloat(@floor(self.offset));
 
         clay.open(id, .{ .layout = .{

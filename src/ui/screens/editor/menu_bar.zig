@@ -78,12 +78,13 @@ fn buildPanel(ui: *UiShell, view: EditorView, menu: Menu) void {
     });
     defer clay.close();
 
+    const edit: commands.EditAvailability = if (menu == .edit) commands.EditAvailability.resolve(view, ui.allocator) else .{};
     for (menu.rows()) |row| {
         const command = row orelse {
             widgets.divider();
             continue;
         };
-        if (buildRow(ui, command, command.isAvailable(view))) {
+        if (buildRow(ui, command, command.isAvailable(view, edit))) {
             ui.chrome.open_menu = null;
             command.run(ui);
         }

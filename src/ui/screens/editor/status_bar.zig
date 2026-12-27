@@ -69,5 +69,5 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     defer clay.close();
     var style = theme.coloredText(theme.font.small, if (view.status_is_error) colors.accent_coral else colors.text_primary);
     style.wrap_mode = .none;
-    clay.text(view.status_text, style);
+    clay.text(ui.fmt("{s}", .{view.status_text}), style);
 }

@@ -62,7 +62,7 @@ pub const FrameInput = struct {
     editor_input: ?ui_input.EditorInput = null,
     editor_playfield_phys: zrend.Rect = .{ .x = 0, .y = 0, .width = 1280, .height = 800 },
     editor_ui_blocked: bool = false,
-    playtest_toggle: bool = false,
+    playtest_action: ui_input.PlaytestAction = .none,
 };
 
 /// Shared cross-scene services: settings, bindings, display confirm timer, audio mix,

@@ -345,7 +345,8 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .is_dirty = self.editor.isDirty(),
             .can_undo = self.editor.canUndo(),
             .can_redo = self.editor.canRedo(),
-            .can_paste = !self.editor.clipboard.isEmpty(),
+            .clipboard = self.editor.clipboard.entities.items,
+            .shared_capacities = self.editor.shared_capacities,
             .playtest_strokes = rs.strokes_this_hole,
             .playtest_par = self.current_hole_spec.par,
             .playtest_cleared = rs.phase == .hole_clear,
@@ -917,16 +918,17 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     pub fn updatePlaytest(
         self: *EditorHost,
         sim_input: gravity_sniper.components.SimInput,
-        toggle_playtest: bool,
+        action: ui_input.PlaytestAction,
         dt: f32,
     ) !void {
         self.pollSolver();
-        if (toggle_playtest) {
-            try self.exitPlaytest();
-            return;
+        switch (action) {
+            .exit => return self.exitPlaytest(),
+            .replay => return self.replayPlaytest(),
+            .none => {},
         }
         if (self.preview_game.runState().phase == .hole_clear) {
-            // Allow quick replay during playtest via R (abort_shot) or fire
+            // Keep the rebound abort action available after a clear.
             if (sim_input.abort_shot) {
                 try self.replayPlaytest();
             }
@@ -1047,8 +1049,8 @@ test "EditorHost Tier 1/2/3: Edit <-> Playtest preservation, live pinned traject
     try testing.expectEqual(SubMode.playtest, host.submode);
     // Entering Playtest emits a single `.stage_loaded` cue.
     try testing.expect(host.activeSnapshot().eventSlice().len > events_before_move);
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
-    try host.updatePlaytest(.{}, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
+    try host.updatePlaytest(.{}, .none, types.FIXED_DT);
     try testing.expectEqual(@as(u32, 1), host.preview_game.runState().strokes_this_hole);
 
     try host.exitPlaytest();
@@ -1315,8 +1317,8 @@ test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle
     try host.togglePlaytest();
     try testing.expectEqual(SubMode.playtest, host.submode);
     try testing.expect(host.buildRenderOverlay() == null);
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
-    try host.updatePlaytest(.{}, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
+    try host.updatePlaytest(.{}, .none, types.FIXED_DT);
     try testing.expectEqual(@as(u32, 1), host.preview_game.runState().strokes_this_hole);
     try host.togglePlaytest();
     try testing.expectEqual(SubMode.edit, host.submode);
@@ -1458,7 +1460,7 @@ test "EditorHost.cancelTransientInteraction clears active gizmo drag and hover s
 
 fn stepPlaytestUntilResolved(host: *EditorHost, max_ticks: usize) !void {
     for (0..max_ticks) |_| {
-        try host.updatePlaytest(.{}, false, types.FIXED_DT);
+        try host.updatePlaytest(.{}, .none, types.FIXED_DT);
         if (host.preview_game.runState().phase != .playing) break;
         if (!host.preview_game.renderSnapshot().projectile.active) break;
     }
@@ -1516,7 +1518,7 @@ test "EditorHost PlaytestRecorder: unpublished single/multi-shot saves preserve 
     // 1. Open Hole 1, clear in 1 shot, save via EditorEvent.save_reference_clear.
     try host.handleEvents(&.{.{ .open_level = 0 }});
     try host.enterPlaytest();
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
     try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
     try testing.expectEqual(@as(usize, 1), host.playtest_recorder.shots.count);
@@ -1536,7 +1538,7 @@ test "EditorHost PlaytestRecorder: unpublished single/multi-shot saves preserve 
     // 2. Open Hole 2, clear in 2 shots (straight + angled down), save and verify both entries + sibling preserved.
     try host.handleEvents(&.{.{ .open_level = 1 }});
     try host.enterPlaytest();
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
     try testing.expectEqual(types.RunPhase.playing, host.preview_game.runState().phase);
     try testing.expectEqual(@as(usize, 1), host.playtest_recorder.shots.count);
@@ -1544,9 +1546,9 @@ test "EditorHost PlaytestRecorder: unpublished single/multi-shot saves preserve 
     // Steer down toward (800, 500) -> atan2(140, 728) = +0.190 rad (~10.9 deg).
     const aim_target = std.math.atan2(@as(f32, 140.0), @as(f32, 800.0 - types.SNIPER_RAIL_X));
     while (host.preview_game.renderSnapshot().sniper.aim_angle < aim_target - 0.01) {
-        try host.updatePlaytest(.{ .aim_cw = true }, false, types.FIXED_DT);
+        try host.updatePlaytest(.{ .aim_cw = true }, .none, types.FIXED_DT);
     }
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
     try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
     try testing.expectEqual(@as(usize, 2), host.playtest_recorder.shots.count);
@@ -1627,7 +1629,7 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
     try host.handleEvents(&.{.{ .open_level = 1 }});
     try host.enterPlaytest();
     try expectClearBlocked(&host);
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
     try testing.expect(host.buildUiView().playtest_can_save_clear);
     host.playtest_recorder.had_abort = true;
@@ -1647,7 +1649,7 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
 
     try host.applyLoadedLevel(&lvl_static, null);
     try host.enterPlaytest();
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
     try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
     try expectClearBlocked(&host);
@@ -1657,7 +1659,7 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
     try host.handleEvents(&.{.{ .set_par = 3 }}); // dirty!
     try testing.expect(host.editor.isDirty());
     try host.enterPlaytest();
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
     try expectClearBlocked(&host);
     try host.exitPlaytest();
@@ -1666,10 +1668,10 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
 
     // Aborted shot marks attempt unclean and rejects save even if cleared on stroke 2 (also >= par 2).
     try host.enterPlaytest();
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
-    try host.updatePlaytest(.{ .abort_shot = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
+    try host.updatePlaytest(.{ .abort_shot = true }, .none, types.FIXED_DT);
     try testing.expect(host.playtest_recorder.had_abort);
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
     try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
     try expectClearBlocked(&host);
@@ -1678,14 +1680,14 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
     try host.replayPlaytest();
     try testing.expect(!host.playtest_recorder.had_abort);
     // Miss high on stroke 1, then return to 0 and hit on stroke 2 (2 strokes == par 2 -> not under par).
-    for (0..35) |_| try host.updatePlaytest(.{ .aim_ccw = true }, false, types.FIXED_DT);
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    for (0..35) |_| try host.updatePlaytest(.{ .aim_ccw = true }, .none, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 300);
     try testing.expectEqual(types.RunPhase.playing, host.preview_game.runState().phase);
     while (host.preview_game.renderSnapshot().sniper.aim_angle < -0.01) {
-        try host.updatePlaytest(.{ .aim_cw = true }, false, types.FIXED_DT);
+        try host.updatePlaytest(.{ .aim_cw = true }, .none, types.FIXED_DT);
     }
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
     try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
     try testing.expectEqual(@as(u32, 2), host.preview_game.runState().strokes_this_hole);
@@ -1699,7 +1701,7 @@ test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinn
     host.setPinnedShot(.{ .enabled = true, .angle = pin_angle, .power = types.DEFAULT_POWER, .start_t = 0.0 });
     try host.enterPlaytest();
     // Fire immediately on tick 0 from pinned angle -0.80 rad -> releases at tick 19!
-    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try host.updatePlaytest(.{ .fire = true }, .none, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
     try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
     try testing.expectEqual(@as(usize, 1), host.playtest_recorder.shots.count);

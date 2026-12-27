@@ -14,7 +14,12 @@ const EditorView = contract.EditorView;
 const Command = commands.Command;
 const colors = theme.colors;
 
-pub const TOP_BAR_HEIGHT: f32 = 44.0;
+// Below this width the full solver group would crowd out the scrubber.
+const TWO_ROW_WIDTH: f32 = 800;
+
+pub fn height(width: f32) f32 {
+    return if (width < TWO_ROW_WIDTH) 72 else 44;
+}
 
 /// Range of the motion scrubber. Playback runs past it on the editor's own longer cycle.
 pub const SCRUB_MAX: f32 = 10.0;
@@ -43,6 +48,13 @@ const Fit = struct {
 
     /// Shortens the filename first, then drops quick-action labels, then narrows the track.
     fn init(width: f32, view: EditorView, right_hidden: bool) Fit {
+        if (width < TWO_ROW_WIDTH) {
+            // A separate preview row leaves the full track and all solver actions accessible
+            // even at 640px. Keep the menu and file on the first row with the quick actions.
+            const file = width - 2 * @as(f32, PAD) - menu_bar.WIDTH - 1 -
+                3 * QUICK_LABEL_WIDTH - 2 * @as(f32, TIGHT_GAP) - 3 * @as(f32, GAP);
+            return .{ .file = @min(file, FILE_MAX), .track = TRACK_MAX, .quick_labels = true };
+        }
         const icon = ew.ICON_BUTTON_SIZE;
         const separators = 2.0;
         var fixed: f32 = 2.0 * @as(f32, PAD) + menu_bar.WIDTH + separators + SOLVE_WIDTH + PLAYTEST_WIDTH;
@@ -78,10 +90,11 @@ fn hasWinningShot(view: EditorView) bool {
 }
 
 pub fn build(ui: *UiShell, view: EditorView, menu_suppressed: bool) void {
+    const narrow = ui.screen_dims.width < TWO_ROW_WIDTH;
     clay.open(clay.ElementId.initStatic("ed_top_bar"), .{
         .layout = .{
-            .layout_direction = .left_to_right,
-            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(TOP_BAR_HEIGHT) },
+            .layout_direction = if (narrow) .top_to_bottom else .left_to_right,
+            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(height(ui.screen_dims.width)) },
             .padding = clay.Padding.axes(PAD, 5),
             .child_gap = GAP,
             .child_alignment = .{ .x = .left, .y = .center },
@@ -91,10 +104,25 @@ pub fn build(ui: *UiShell, view: EditorView, menu_suppressed: bool) void {
     });
     defer clay.close();
 
+    if (narrow) openRow();
+    defer if (narrow) clay.close();
     switch (view.submode) {
         .playtest => buildPlaytest(ui, view),
         .edit => buildEdit(ui, view, menu_suppressed),
     }
+}
+
+fn openRow() void {
+    clay.openAuto(.{ .layout = .{
+        .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fixed(28) },
+        .child_gap = GAP,
+        .child_alignment = .{ .x = .left, .y = .center },
+    } });
+}
+
+fn nextRow() void {
+    clay.close();
+    openRow();
 }
 
 fn buildPlaytest(ui: *UiShell, view: EditorView) void {
@@ -107,6 +135,7 @@ fn buildPlaytest(ui: *UiShell, view: EditorView) void {
         clay.textStatic("HOLE CLEARED!", theme.strongText(theme.font.body, colors.accent_green));
     }
 
+    if (ui.screen_dims.width < TWO_ROW_WIDTH) nextRow();
     ew.spacer();
 
     if (view.playtest_clear_saved) {
@@ -136,7 +165,7 @@ fn buildEdit(ui: *UiShell, view: EditorView, menu_suppressed: bool) void {
     buildFileLabel(ui, view, fit.file);
     ew.barSep();
     buildQuickActions(ui, view, fit.quick_labels);
-    ew.barSep();
+    if (ui.screen_dims.width < TWO_ROW_WIDTH) nextRow() else ew.barSep();
     buildPreview(ui, view, fit.track);
     ew.spacer();
 
@@ -279,7 +308,7 @@ test "toolbar gives up the filename, then labels, then track width" {
 
     var previous = wide;
     var width: f32 = 1600;
-    while (width > 500) : (width -= 10) {
+    while (width >= TWO_ROW_WIDTH) : (width -= 10) {
         const fit = Fit.init(width, view, true);
         // Labels only go once the filename is short, and the track only once both have given way.
         if (!fit.quick_labels and previous.quick_labels) try std.testing.expect(previous.file < Fit.FILE_MAX);
@@ -287,6 +316,6 @@ test "toolbar gives up the filename, then labels, then track width" {
         try std.testing.expect(fit.track <= previous.track);
         previous = fit;
     }
-    // The smallest supported logical width keeps a usable scrubber with every action shown.
+    try std.testing.expectEqual(Fit.TRACK_MAX, Fit.init(640, view, true).track);
     try std.testing.expect(Fit.init(960, view, true).track > 100.0);
 }

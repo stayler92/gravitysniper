@@ -18,8 +18,8 @@ const GAP: u16 = 4;
 const ITEM_HEIGHT = ew.SECTION_HEADER_HEIGHT;
 const ROW_HEIGHT: f32 = 22.0;
 const ROW_GAP: u16 = 3;
-/// The list keeps this many rows on short windows; the whole sidebar scrolls instead.
-const MIN_ROWS: f32 = 4.0;
+/// If not even a single row fits, make the whole Build column scrollable.
+const OVERFLOW_ROWS: f32 = 4.0;
 
 pub fn build(ui: *UiShell, view: EditorView) void {
     {
@@ -42,7 +42,8 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     const entities = view.level.entities.items;
     if (!ew.sectionHeader(ui, .entities, ui.fmt("ENTITIES ({d})", .{entities.len}), colors.accent_cyan)) return;
     const used = @as(f32, @floatFromInt(above)) * (ITEM_HEIGHT + @as(f32, GAP));
-    const height = @max(MIN_ROWS * (ROW_HEIGHT + @as(f32, ROW_GAP)), sidebar.bodyHeight(ui) - used);
+    const remaining = sidebar.bodyHeight(ui) - used;
+    const height = if (remaining >= ROW_HEIGHT) remaining else OVERFLOW_ROWS * (ROW_HEIGHT + @as(f32, ROW_GAP));
 
     const window = ui.chrome.entity_list.open(ui, list_id, entities.len, height, ROW_HEIGHT, ROW_GAP);
     defer scroll.RowList.close(window);

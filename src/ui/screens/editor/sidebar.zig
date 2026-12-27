@@ -77,6 +77,6 @@ pub fn openHeader(title: []const u8) void {
 
 /// Height left for a sidebar body below its heading. Row lists need it before layout runs.
 pub fn bodyHeight(ui: *const UiShell) f32 {
-    const chrome_height = toolbar.TOP_BAR_HEIGHT + status_bar.BOTTOM_BAR_HEIGHT + HEADER_HEIGHT + @as(f32, PANEL_PADDING);
+    const chrome_height = toolbar.height(ui.screen_dims.width) + status_bar.BOTTOM_BAR_HEIGHT + HEADER_HEIGHT + @as(f32, PANEL_PADDING);
     return @max(1.0, ui.screen_dims.height - chrome_height);
 }

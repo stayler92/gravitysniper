@@ -206,7 +206,7 @@ fn buildPinnedShotSection(ui: *UiShell, view: EditorView) void {
 
 fn buildLevelInspector(ui: *UiShell, view: EditorView) void {
     if (!ew.sectionHeader(ui, .level_settings, "LEVEL SETTINGS", colors.accent_cyan)) return;
-    clay.text(ui.fmt("{s} ({s})", .{ view.level.name, view.level.id }), theme.bodyText());
+    ew.fitText(ui, ui.fmt("{s} ({s})", .{ view.level.name, view.level.id }), TEXT_WIDTH, theme.bodyText(), .middle);
     if (view.active_file_path) |fp| {
         ew.fitText(ui, fp, TEXT_WIDTH, theme.coloredText(theme.font.small, colors.accent_gold), .middle);
     } else {
