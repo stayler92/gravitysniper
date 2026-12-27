@@ -1,0 +1,400 @@
+{
+  "schema_version": 1,
+  "holes": {
+    "ac_01_green_light": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "ac_02_long_burn": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "ap_01_head_start": {
+      "shots": [
+        { "angle_deg": -9.42, "power": 0.550, "release_tick": 180 }
+      ]
+    },
+    "ap_02_late_surge": {
+      "shots": [
+        { "angle_deg": -21.51, "power": 0.550, "release_tick": 156 }
+      ]
+    },
+    "ap_03_photo_finish": {
+      "shots": [
+        { "angle_deg": 18.18, "power": 0.550, "release_tick": 228 }
+      ]
+    },
+    "ba_01_flyby": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "ba_02_short_chord": {
+      "shots": [
+        { "angle_deg": 9.42, "power": 0.737 }
+      ]
+    },
+    "ba_03_between_stars": {
+      "shots": [
+        { "angle_deg": -1.54, "power": 0.830 }
+      ]
+    },
+    "bap_01_rendezvous": {
+      "shots": [
+        { "angle_deg": 6.12, "power": 0.550, "release_tick": 276 }
+      ]
+    },
+    "bap_02_moving_mass": {
+      "shots": [
+        { "angle_deg": 1.54, "power": 0.550, "release_tick": 204 }
+      ]
+    },
+    "bap_03_launch_window": {
+      "shots": [
+        { "angle_deg": -11.51, "power": 0.550, "release_tick": 96 }
+      ]
+    },
+    "bb_01_first_crack": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 },
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "bb_02_thin_ice": {
+      "shots": [
+        { "angle_deg": -15.24, "power": 0.550 },
+        { "angle_deg": -15.24, "power": 0.550 },
+        { "angle_deg": -15.24, "power": 0.550 },
+        { "angle_deg": -15.24, "power": 0.550 }
+      ]
+    },
+    "bb_03_fault_line": {
+      "shots": [
+        { "angle_deg": 1.54, "power": 0.550 },
+        { "angle_deg": 1.54, "power": 0.550 }
+      ]
+    },
+    "bd_01_deep_dive": {
+      "shots": [
+        { "angle_deg": 4.84, "power": 0.643 }
+      ]
+    },
+    "bd_02_long_chord": {
+      "shots": [
+        { "angle_deg": 9.42, "power": 0.923 }
+      ]
+    },
+    "bd_03_falling_star": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.643 }
+      ]
+    },
+    "bh_01_first_pull": {
+      "shots": [
+        { "angle_deg": -15.24, "power": 0.643 }
+      ]
+    },
+    "bh_02_power_curve": {
+      "shots": [
+        { "angle_deg": 4.84, "power": 0.643 }
+      ]
+    },
+    "bh_03_event_horizon_hook": {
+      "shots": [
+        { "angle_deg": 3.30, "power": 0.223 }
+      ]
+    },
+    "bh_04_binary_slalom": {
+      "shots": [
+        { "angle_deg": -18.98, "power": 0.550 }
+      ]
+    },
+    "bh_05_lagrange_needle": {
+      "shots": [
+        { "angle_deg": 4.84, "power": 0.142 }
+      ]
+    },
+    "bm_01_one_door": {
+      "shots": [
+        { "angle_deg": -11.51, "power": 0.550 },
+        { "angle_deg": -11.51, "power": 0.550 },
+        { "angle_deg": 10.01, "power": 0.550 }
+      ]
+    },
+    "bm_02_split_decision": {
+      "shots": [
+        { "angle_deg": -18.18, "power": 0.550 },
+        { "angle_deg": -18.18, "power": 0.550 },
+        { "angle_deg": 1.62, "power": 0.550 },
+        { "angle_deg": 1.62, "power": 0.550 },
+        { "angle_deg": 1.62, "power": 0.550 }
+      ]
+    },
+    "bm_03_economy_of_fire": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 },
+        { "angle_deg": 0.00, "power": 0.550 },
+        { "angle_deg": -7.64, "power": 0.550 },
+        { "angle_deg": 7.60, "power": 0.550 }
+      ]
+    },
+    "bp_01_high_tide": {
+      "shots": [
+        { "angle_deg": -6.12, "power": 0.550, "release_tick": 216 }
+      ]
+    },
+    "bp_02_undertow": {
+      "shots": [
+        { "angle_deg": 7.64, "power": 0.550, "release_tick": 324 }
+      ]
+    },
+    "bp_03_conjunction": {
+      "shots": [
+        { "angle_deg": 3.30, "power": 0.457, "release_tick": 288 }
+      ]
+    },
+    "br_01_glancing_blow": {
+      "shots": [
+        { "angle_deg": -16.66, "power": 0.737 }
+      ]
+    },
+    "br_02_rebound": {
+      "shots": [
+        { "angle_deg": 46.22, "power": 0.830 }
+      ]
+    },
+    "br_03_twin_crowns": {
+      "shots": [
+        { "angle_deg": -27.31, "power": 1.000 }
+      ]
+    },
+    "bw_01_relay": {
+      "shots": [
+        { "angle_deg": -3.30, "power": 0.550 }
+      ]
+    },
+    "bw_02_countersteer": {
+      "shots": [
+        { "angle_deg": -4.84, "power": 0.550 }
+      ]
+    },
+    "bw_03_return_lane": {
+      "shots": [
+        { "angle_deg": -1.54, "power": 0.643 }
+      ]
+    },
+    "dc_01_soft_landing": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "dc_02_dead_calm": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "dc_03_last_second": {
+      "shots": [
+        { "angle_deg": -19.80, "power": 0.830 }
+      ]
+    },
+    "dp_01_long_lead": {
+      "shots": [
+        { "angle_deg": -11.51, "power": 0.550, "release_tick": 84 }
+      ]
+    },
+    "dp_02_late_brake": {
+      "shots": [
+        { "angle_deg": -12.67, "power": 0.550, "release_tick": 228 }
+      ]
+    },
+    "dp_03_by_a_whisker": {
+      "shots": [
+        { "angle_deg": 18.18, "power": 0.550, "release_tick": 264 }
+      ]
+    },
+    "mt_01_fork_in_the_road": {
+      "shots": [
+        { "angle_deg": -12.67, "power": 0.550 },
+        { "angle_deg": 12.60, "power": 0.550 }
+      ]
+    },
+    "mt_02_in_tandem": {
+      "shots": [
+        { "angle_deg": -15.24, "power": 0.550 },
+        { "angle_deg": -15.24, "power": 0.550 }
+      ]
+    },
+    "mt_03_trident": {
+      "shots": [
+        { "angle_deg": -15.24, "power": 0.550 },
+        { "angle_deg": 0.00, "power": 0.550 },
+        { "angle_deg": 15.24, "power": 0.550 }
+      ]
+    },
+    "or_01_daybreak": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550, "release_tick": 120 }
+      ]
+    },
+    "or_02_retrograde": {
+      "shots": [
+        { "angle_deg": 1.54, "power": 0.550, "release_tick": 180 }
+      ]
+    },
+    "or_03_crescent": {
+      "shots": [
+        { "angle_deg": 16.66, "power": 0.457, "release_tick": 108 }
+      ]
+    },
+    "pt_01_pendulum": {
+      "shots": [
+        { "angle_deg": 9.42, "power": 0.550, "release_tick": 60 }
+      ]
+    },
+    "pt_02_on_the_turn": {
+      "shots": [
+        { "angle_deg": -9.42, "power": 0.550, "release_tick": 144 }
+      ]
+    },
+    "pt_03_sliding_doors": {
+      "shots": [
+        { "angle_deg": -12.67, "power": 0.550, "release_tick": 156 }
+      ]
+    },
+    "rf_01_backboard": {
+      "shots": [
+        { "angle_deg": -31.51, "power": 0.550 }
+      ]
+    },
+    "rf_02_bevel": {
+      "shots": [
+        { "angle_deg": -29.41, "power": 0.550 }
+      ]
+    },
+    "rf_03_blind_corner": {
+      "shots": [
+        { "angle_deg": -44.12, "power": 0.550 }
+      ]
+    },
+    "ro_01_moonshot": {
+      "shots": [
+        { "angle_deg": -42.02, "power": 0.550, "release_tick": 108 }
+      ]
+    },
+    "ro_02_eclipse": {
+      "shots": [
+        { "angle_deg": 39.92, "power": 0.550, "release_tick": 72 }
+      ]
+    },
+    "ro_03_wax_and_wane": {
+      "shots": [
+        { "angle_deg": -35.71, "power": 0.550, "release_tick": 60 }
+      ]
+    },
+    "rp_01_there_and_back": {
+      "shots": [
+        { "angle_deg": 7.64, "power": 0.550, "release_tick": 60 },
+        { "angle_deg": -10.54, "power": 0.550, "release_tick": 240 }
+      ]
+    },
+    "rp_02_second_window": {
+      "shots": [
+        { "angle_deg": 11.51, "power": 0.550, "release_tick": 60 },
+        { "angle_deg": 13.04, "power": 0.550, "release_tick": 240 }
+      ]
+    },
+    "rp_03_hat_trick": {
+      "shots": [
+        { "angle_deg": -12.67, "power": 0.550, "release_tick": 120 },
+        { "angle_deg": 10.67, "power": 0.550, "release_tick": 270 },
+        { "angle_deg": -12.67, "power": 0.550, "release_tick": 390 }
+      ]
+    },
+    "rt_01_second_strike": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 },
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "rt_02_three_of_a_kind": {
+      "shots": [
+        { "angle_deg": 18.18, "power": 0.550 },
+        { "angle_deg": 18.18, "power": 0.550 },
+        { "angle_deg": 18.18, "power": 0.550 }
+      ]
+    },
+    "rw_01_right_angle": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "rw_02_far_side": {
+      "shots": [
+        { "angle_deg": -16.66, "power": 0.550 }
+      ]
+    },
+    "rw_03_periscope": {
+      "shots": [
+        { "angle_deg": -16.66, "power": 0.550 }
+      ]
+    },
+    "wh_01_first_push": {
+      "shots": [
+        { "angle_deg": 3.30, "power": 0.550 }
+      ]
+    },
+    "wh_02_wide_berth": {
+      "shots": [
+        { "angle_deg": 1.54, "power": 0.830 }
+      ]
+    },
+    "wh_03_punch_through": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.830 }
+      ]
+    },
+    "wh_04_crosswind": {
+      "shots": [
+        { "angle_deg": 3.30, "power": 0.550 }
+      ]
+    },
+    "wh_05_off_centre": {
+      "shots": [
+        { "angle_deg": -1.54, "power": 0.643 }
+      ]
+    },
+    "wp_01_fold_space": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "wp_02_exit_vector": {
+      "shots": [
+        { "angle_deg": -13.91, "power": 0.550 }
+      ]
+    },
+    "wp_03_double_exposure": {
+      "shots": [
+        { "angle_deg": 13.91, "power": 0.550 }
+      ]
+    },
+    "ww_01_side_pocket": {
+      "shots": [
+        { "angle_deg": 0.00, "power": 0.550 }
+      ]
+    },
+    "ww_02_kickback": {
+      "shots": [
+        { "angle_deg": 13.91, "power": 0.550 }
+      ]
+    },
+    "ww_03_thread_the_eye": {
+      "shots": [
+        { "angle_deg": -7.64, "power": 0.550 }
+      ]
+    }
+  }
+}

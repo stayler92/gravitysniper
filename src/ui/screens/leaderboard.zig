@@ -71,7 +71,7 @@ pub fn build(ui: *UiShell, view: UiView) void {
             "lb_pack_picker",
             title_txt,
             sub_txt,
-            "No level packs found in levels/ — create one in the Level Editor.",
+            "Campaign unavailable. Check levels/campaign.json and its listed levels.",
             view.packs.len > 1,
         );
         if (delta != 0) ui.emit(.{ .step_pack = delta });

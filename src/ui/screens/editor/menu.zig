@@ -56,7 +56,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     )) {
         ui.emitEditor(.save_level);
     }
-    if (widgets.fullButton(ui, "ed_menu_files", "Files & Packs", .secondary, .{})) {
+    if (widgets.fullButton(ui, "ed_menu_files", "Files", .secondary, .{})) {
         ui.emitEditor(.toggle_browser);
     }
     if (widgets.fullButton(ui, "ed_menu_settings", "Settings", .secondary, .{})) {

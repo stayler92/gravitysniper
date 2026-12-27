@@ -1,316 +1,50 @@
-//! Editor-only level and pack authoring mutations (`createLooseLevel`,
-//! `createLevelInPack`, `reorderPackLevel`, `syncPackCoursePar`).
-//!
-//! Separated from runtime read/discovery storage (`platform/content_storage.zig`)
-//! so editor naming conventions and pack-mutation workflows stay strictly inside
-//! `src/editor/` and are excluded when `-Denable_editor=false`.
+//! First save for both an edited draft and a new browser document.
 const std = @import("std");
-const app_build_options = @import("app_build_options");
-const gravity_sniper = @import("gravity_sniper");
 const zlevel = @import("zlevel_editor");
 const content_storage = @import("../platform/content_storage.zig");
-const z = @import("zstorage");
 
-/// Target path and level id returned by `nextLooseLevelPath`.
-pub const LooseLevelTarget = struct {
-    path: []u8,
-    id: []u8,
-
-    pub fn deinit(self: *LooseLevelTarget, allocator: std.mem.Allocator) void {
-        allocator.free(self.path);
-        allocator.free(self.id);
-        self.* = undefined;
-    }
-};
-
-/// Finds the next unused `custom_{n:0>2}.level.json` path without writing
-/// anything to disk, allowing unsaved editor documents to save directly in a single write.
-pub fn nextLooseLevelPath(
-    store: content_storage.Store,
-) !LooseLevelTarget {
-    const allocator = store.allocator;
-
+/// Publish once at an unused path. Commit the generated ID to the editor only
+/// after the exclusive write succeeds, leaving the draft intact on failure.
+pub fn saveNewLevel(store: content_storage.Store, level: *zlevel.format.Level) ![]u8 {
+    const a = store.allocator;
     var num: usize = 1;
     while (true) : (num += 1) {
-        const id_owned = try std.fmt.allocPrint(allocator, "custom_{d:0>2}", .{num});
-        errdefer allocator.free(id_owned);
-
-        const path_try = try std.fmt.allocPrint(allocator, "{s}.level.json", .{id_owned});
-        errdefer allocator.free(path_try);
-        if (!try store.backend.exists(store.io, path_try)) {
-            return .{ .path = path_try, .id = id_owned };
+        const path = try std.fmt.allocPrint(a, "custom_{d:0>2}.level.json", .{num});
+        errdefer a.free(path);
+        if (try store.backend.exists(store.io, path)) {
+            a.free(path);
+            continue;
         }
-        allocator.free(path_try);
-        allocator.free(id_owned);
+        var doc = level.*;
+        doc.id = try a.dupe(u8, path[0 .. path.len - ".level.json".len]);
+        errdefer a.free(doc.id);
+        try store.saveLevelJson(path, &doc, .{ .exclusive = true });
+        a.free(level.id);
+        level.id = doc.id;
+        return path;
     }
 }
 
-/// Creates a new standalone starter `.level.json` directly under the levels mount using
-/// `nextLooseLevelPath` and writes it once atomically, returning the owned normalized path.
-pub fn createLooseLevel(
-    store: content_storage.Store,
-) ![]u8 {
-    const allocator = store.allocator;
-    const target = try nextLooseLevelPath(store);
-    defer allocator.free(target.id);
-    errdefer allocator.free(target.path);
-
-    var starter = try gravity_sniper.level_adapter.createStarterLevel(allocator);
-    defer starter.deinit(allocator);
-
-    const id_copy = try allocator.dupe(u8, target.id);
-    allocator.free(starter.id);
-    starter.id = id_copy;
-
-    const display_num = if (std.mem.startsWith(u8, target.id, "custom_"))
-        std.fmt.parseInt(usize, target.id["custom_".len..], 10) catch 1
-    else
-        1;
-    const name_copy = try std.fmt.allocPrint(allocator, "Custom Hole {d}", .{display_num});
-    allocator.free(starter.name);
-    starter.name = name_copy;
-    try starter.setMeta(allocator, "hole_index", .{ .int = 1 });
-
-    try store.saveLevelJson(target.path, &starter);
-    return target.path;
-}
-
-/// Creates a new starter `.level.json` beside the manifest, appends its portable
-/// pack-directory-relative filename (e.g. `"bh_06_new_hole.level.json"`) to `pack_path`,
-/// updates `course_par`, persists both atomically, and returns the owned normalized full path.
-pub fn createLevelInPack(
-    store: content_storage.Store,
-    pack_path: []const u8,
-) ![]u8 {
-    const allocator = store.allocator;
-    var manifest = try store.loadPackJson(pack_path);
-    defer manifest.deinit(allocator);
-
-    const norm_dir = z.path.dirname(pack_path) orelse "";
-
-    const next_index: usize = manifest.levels.items.len + 1;
-    var prefix_buf: [32]u8 = undefined;
-    const prefix = deriveLevelFilePrefix(&prefix_buf, &manifest);
-
-    var candidate_num: usize = next_index;
-    var new_full_path: []u8 = undefined;
-    var rel_filename: []u8 = undefined;
-    var id_buf: [64]u8 = undefined;
-    var id_slice: []const u8 = undefined;
-
-    while (true) : (candidate_num += 1) {
-        id_slice = std.fmt.bufPrint(&id_buf, "{s}_{d:0>2}_new_hole", .{ prefix, candidate_num }) catch "hole_new";
-        const fname_try = try std.fmt.allocPrint(allocator, "{s}.level.json", .{id_slice});
-        errdefer allocator.free(fname_try);
-
-        const full_try = try z.path.joinKey(allocator, norm_dir, fname_try);
-        errdefer allocator.free(full_try);
-        if (!try store.backend.exists(store.io, full_try)) {
-            rel_filename = fname_try;
-            new_full_path = full_try;
-            break;
-        }
-        allocator.free(full_try);
-        allocator.free(fname_try);
-    }
-    defer allocator.free(rel_filename);
-    errdefer allocator.free(new_full_path);
-
-    var starter = try gravity_sniper.level_adapter.createStarterLevel(allocator);
-    defer starter.deinit(allocator);
-
-    const id_copy = try allocator.dupe(u8, id_slice);
-    allocator.free(starter.id);
-    starter.id = id_copy;
-    const name_copy = try std.fmt.allocPrint(allocator, "Hole {d}", .{next_index});
-    allocator.free(starter.name);
-    starter.name = name_copy;
-    try starter.setMeta(allocator, "hole_index", .{ .int = @intCast(next_index) });
-
-    try store.saveLevelJson(new_full_path, &starter);
-    errdefer store.backend.delete(store.io, new_full_path) catch {};
-    try manifest.addLevelPath(allocator, rel_filename);
-    try updateManifestCoursePar(store, &manifest, norm_dir);
-    try store.savePackJson(pack_path, &manifest);
-
-    return new_full_path;
-}
-
-/// Swaps `pack.levels[index]` with `pack.levels[index + delta]`, synchronizes `hole_index`
-/// metadata inside the moved level files, updates `course_par`, and saves `pack_path` atomically.
-pub fn reorderPackLevel(
-    store: content_storage.Store,
-    pack_path: []const u8,
-    index: usize,
-    delta: i32,
-) !bool {
-    const allocator = store.allocator;
-    if (delta == 0) return false;
-    var manifest = try store.loadPackJson(pack_path);
-    defer manifest.deinit(allocator);
-
-    const len = manifest.levels.items.len;
-    if (index >= len) return false;
-    const target_i64 = @as(i64, @intCast(index)) + delta;
-    if (target_i64 < 0 or target_i64 >= @as(i64, @intCast(len))) return false;
-    const target: usize = @intCast(target_i64);
-
-    const tmp = manifest.levels.items[index];
-    manifest.levels.items[index] = manifest.levels.items[target];
-    manifest.levels.items[target] = tmp;
-
-    const dir_slice = z.path.dirname(pack_path) orelse "";
-    for ([_]usize{ index, target }) |pos| {
-        const resolved = try store.resolvePackLevelPath(dir_slice, manifest.levels.items[pos]);
-        defer allocator.free(resolved);
-        if (store.loadLevelJson(resolved)) |loaded| {
-            var lvl = loaded;
-            defer lvl.deinit(allocator);
-            try lvl.setMeta(allocator, "hole_index", .{ .int = @intCast(pos + 1) });
-            try store.saveLevelJson(resolved, &lvl);
-        } else |_| {}
-    }
-
-    try updateManifestCoursePar(store, &manifest, dir_slice);
-    try store.savePackJson(pack_path, &manifest);
-    return true;
-}
-
-/// Recomputes `meta.course_par` on `pack_path` after a member level is edited/saved.
-pub fn syncPackCoursePar(store: content_storage.Store, pack_path: []const u8) !void {
-    const allocator = store.allocator;
-    var manifest = try store.loadPackJson(pack_path);
-    defer manifest.deinit(allocator);
-    const dir_slice = z.path.dirname(pack_path) orelse "";
-    try updateManifestCoursePar(store, &manifest, dir_slice);
-    try store.savePackJson(pack_path, &manifest);
-}
-
-fn deriveLevelFilePrefix(buf: []u8, manifest: *const zlevel.format.PackManifest) []const u8 {
-    if (content_storage.getPackStringMeta(manifest, gravity_sniper.level_adapter.PACK_META_GROUP)) |group| {
-        var n: usize = 0;
-        for (group) |ch| {
-            if (n >= buf.len) break;
-            if (std.ascii.isAlphanumeric(ch) or ch == '_') {
-                buf[n] = std.ascii.toLower(ch);
-                n += 1;
-            }
-        }
-        if (n > 0) return buf[0..n];
-    }
-    return "hole";
-}
-
-fn updateManifestCoursePar(
-    store: content_storage.Store,
-    manifest: *zlevel.format.PackManifest,
-    dir_path: []const u8,
-) !void {
-    const allocator = store.allocator;
-    var total_par: i64 = 0;
-    for (manifest.levels.items) |raw_path| {
-        const resolved = try store.resolvePackLevelPath(dir_path, raw_path);
-        defer allocator.free(resolved);
-        if (store.loadLevelJson(resolved)) |loaded| {
-            var lvl = loaded;
-            defer lvl.deinit(allocator);
-            total_par += @intCast(gravity_sniper.level_adapter.clampPar(lvl.getIntMeta("par", 3)));
-        } else |_| {}
-    }
-    if (total_par > 0) {
-        try manifest.setMeta(allocator, gravity_sniper.level_adapter.PACK_META_COURSE_PAR, .{ .int = total_par });
-    }
-}
-
-const testing = std.testing;
-
-test "content_authoring - portable relative pack paths, nextLooseLevelPath, reorderPackLevel, malformed warning, and PackId sanitization" {
-    if (comptime !app_build_options.enable_editor) return;
-
-    const io = testing.io;
-    const alloc = testing.allocator;
-
-    var mem = z.MemoryBackend.init(alloc);
+test "first save skips existing paths and persists the draft with its new ID" {
+    const t = std.testing;
+    const z = @import("zstorage");
+    const a = t.allocator;
+    var mem = z.MemoryBackend.init(a);
     defer mem.deinit();
-    const store: content_storage.Store = .{ .backend = z.backend(&mem), .io = io, .allocator = alloc };
-    const tmp_pack_path = "02_test_pack/pack.json";
-    const tmp_bad_pack = "broken.pack.json";
-    const tmp_pipe_pack = "03_pipe_pack/pack.json";
-
-    var starter = try gravity_sniper.level_adapter.createStarterLevel(alloc);
-    defer starter.deinit(alloc);
-    const l1_path = "02_test_pack/h01.level.json";
-    try store.saveLevelJson(l1_path, &starter);
-
-    var manifest = try zlevel.format.PackManifest.init(alloc, gravity_sniper.level_adapter.GAME_ID, "Temp Chapter");
-    defer manifest.deinit(alloc);
-    try manifest.setMeta(alloc, gravity_sniper.level_adapter.PACK_META_CHAPTER, .{ .int = 2 });
-    try manifest.setMeta(alloc, gravity_sniper.level_adapter.PACK_META_GROUP, .{ .string = "WH" });
-    try manifest.addLevelPath(alloc, "h01.level.json");
-    try store.savePackJson(tmp_pack_path, &manifest);
-
-    // Pack with '|' in meta.id tests sanitization cleanly.
-    const pipe_l1 = "03_pipe_pack/p01.level.json";
-    try store.saveLevelJson(pipe_l1, &starter);
-    var pipe_manifest = try zlevel.format.PackManifest.init(alloc, gravity_sniper.level_adapter.GAME_ID, "Pipe Pack");
-    defer pipe_manifest.deinit(alloc);
-    try pipe_manifest.setMeta(alloc, gravity_sniper.level_adapter.PACK_META_ID, .{ .string = "bad|pack|id" });
-    try pipe_manifest.setMeta(alloc, gravity_sniper.level_adapter.PACK_META_CHAPTER, .{ .int = 3 });
-    try pipe_manifest.addLevelPath(alloc, "p01.level.json");
-    try store.savePackJson(tmp_pipe_pack, &pipe_manifest);
-
-    // Malformed pack warns gracefully without aborting discovery.
-    try store.backend.writeAtomic(io, alloc, tmp_bad_pack, "{ broken json");
-
-    // 1. createLevelInPack stores a portable relative filename in pack.json (no directory prefix!).
-    const created_in_pack = try createLevelInPack(store, tmp_pack_path);
-    defer alloc.free(created_in_pack);
-
-    var saved_pack = try store.loadPackJson(tmp_pack_path);
-    defer saved_pack.deinit(alloc);
-    try testing.expectEqual(@as(usize, 2), saved_pack.levels.items.len);
-    const stored_entry = saved_pack.levels.items[1];
-    try testing.expect(std.mem.indexOfScalar(u8, stored_entry, '/') == null);
-    try testing.expect(std.mem.endsWith(u8, created_in_pack, stored_entry));
-
-    // 2. nextLooseLevelPath returns unused target without writing anything to disk.
-    var next_target = try nextLooseLevelPath(store);
-    defer next_target.deinit(alloc);
-    try testing.expectEqualStrings("custom_01", next_target.id);
-    try testing.expect(!try store.backend.exists(io, next_target.path));
-
-    // createLooseLevel uses nextLooseLevelPath and writes once.
-    const created_loose = try createLooseLevel(store);
-    defer alloc.free(created_loose);
-    try testing.expectEqualStrings(next_target.path, created_loose);
-    try testing.expect(try store.backend.exists(io, created_loose));
-
-    var next_target_2 = try nextLooseLevelPath(store);
-    defer next_target_2.deinit(alloc);
-    try testing.expectEqualStrings("custom_02", next_target_2.id);
-
-    // 3. reorderPackLevel swaps index 1 -> 0 and updates hole_index inside both moved level files.
-    try testing.expect(try reorderPackLevel(store, tmp_pack_path, 1, -1));
-
-    var moved_first = try store.loadLevelJson(created_in_pack);
-    defer moved_first.deinit(alloc);
-    try testing.expectEqual(@as(i64, 1), moved_first.getIntMeta("hole_index", 0));
-
-    var moved_second = try store.loadLevelJson(l1_path);
-    defer moved_second.deinit(alloc);
-    try testing.expectEqual(@as(i64, 2), moved_second.getIntMeta("hole_index", 0));
-
-    // 4. Full discovery verifies chapter order, sanitized PackId, loose level count, and warning.
-    var disc = try store.discoverContent(.{ .build_catalog = true });
-    defer disc.deinit(alloc);
-
-    try testing.expectEqual(@as(usize, 2), disc.catalog.len());
-    try testing.expectEqual(@as(u32, 2), disc.catalog.get(0).?.holeCount());
-    try testing.expectEqual(@as(usize, 1), disc.loose_levels.items.len);
-    try testing.expect(disc.warnings.items.len >= 1);
-    try testing.expectEqualStrings(created_in_pack, disc.packs.items[0].levels.items[0].path);
-
-    const pipe_pack_id = disc.packs.items[1].pack_id;
-    try testing.expect(std.mem.indexOfScalar(u8, pipe_pack_id, '|') == null);
-    try testing.expectEqualStrings(pipe_pack_id, disc.catalog.get(1).?.idSlice());
+    const store: content_storage.Store = .{ .io = t.io, .allocator = a, .backend = z.backend(&mem) };
+    try store.backend.writeAtomic(t.io, a, "custom_01.level.json", "reserved");
+    var draft = try @import("gravity_sniper").level_adapter.createStarterLevel(a);
+    defer draft.deinit(a);
+    try draft.setMeta(a, "par", .{ .int = 7 });
+    const path = try saveNewLevel(store, &draft);
+    defer a.free(path);
+    try t.expectEqualStrings("custom_02.level.json", path);
+    try t.expectEqualStrings("custom_02", draft.id);
+    var loaded = try store.loadLevelJson(path);
+    defer loaded.deinit(a);
+    try t.expect(draft.eql(&loaded));
+    try t.expectError(error.PathAlreadyExists, store.saveLevelJson(path, &draft, .{ .exclusive = true }));
+    const original = try store.backend.readAll(t.io, a, "custom_01.level.json", .{});
+    defer a.free(original);
+    try t.expectEqualStrings("reserved", original);
 }

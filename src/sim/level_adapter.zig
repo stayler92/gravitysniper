@@ -11,11 +11,6 @@ pub const fmt = zlevel.format;
 
 pub const GAME_ID = "gravity_sniper";
 
-pub const PACK_META_ID = "id";
-pub const PACK_META_CHAPTER = "chapter";
-pub const PACK_META_GROUP = "group";
-pub const PACK_META_COURSE_PAR = "course_par";
-
 pub const MIN_PAR: i64 = 1;
 pub const MAX_PAR: i64 = 9;
 
@@ -35,15 +30,6 @@ pub const SCHEMA: fmt.Schema = .{
             .default_value = .{ .int = 3 },
             .min_value = 1,
             .max_value = 9,
-            .step = 1,
-        },
-        .{
-            .name = "hole_index",
-            .label = "Hole #",
-            .prop_type = .int,
-            .default_value = .{ .int = 1 },
-            .min_value = 1,
-            .max_value = 99,
             .step = 1,
         },
     },
@@ -229,7 +215,6 @@ pub fn createStarterLevel(allocator: std.mem.Allocator) std.mem.Allocator.Error!
     errdefer level.deinit(allocator);
 
     try level.setMeta(allocator, "par", .{ .int = 3 });
-    try level.setMeta(allocator, "hole_index", .{ .int = 1 });
 
     _ = try level.addEntity(allocator, "tee", .{ .x = types.SNIPER_RAIL_X, .y = 360.0 }, .point);
 
@@ -251,7 +236,6 @@ pub fn holeSpecToLevel(allocator: std.mem.Allocator, hole: *const types.HoleSpec
     errdefer level.deinit(allocator);
 
     try level.setMeta(allocator, "par", .{ .int = @intCast(hole.par) });
-    try level.setMeta(allocator, "hole_index", .{ .int = @intCast(hole.hole_index) });
 
     // Tee
     _ = try level.addEntity(allocator, "tee", .{ .x = types.SNIPER_RAIL_X, .y = hole.tee_y }, .point);
@@ -372,7 +356,6 @@ fn populateHoleSpec(
     maybe_report: ?*fmt.ValidationReport,
 ) std.mem.Allocator.Error!types.HoleSpec {
     var hole: types.HoleSpec = .{
-        .hole_index = @intCast(std.math.clamp(level.getIntMeta("hole_index", 1), 1, 99)),
         .name = types.HoleName.fromSlice(level.name),
         .par = clampPar(level.getIntMeta("par", 3)),
         .tee_y = 360.0,
@@ -567,7 +550,7 @@ fn expectMotionEql(a: types.MotionPath, b: types.MotionPath) !void {
     }
 }
 
-test "level_adapter round-trips all 10 fixture TEST_HOLES through JSON losslessly" {
+test "level_adapter round-trips all 10 fixture TEST_HOLES through JSON as standalone levels" {
     const fixtures = @import("test_fixtures.zig");
     const alloc = testing.allocator;
 
@@ -587,7 +570,8 @@ test "level_adapter round-trips all 10 fixture TEST_HOLES through JSON losslessl
         try testing.expect(conv.isValid());
         const got = conv.hole.?;
 
-        try testing.expectEqual(orig.hole_index, got.hole_index);
+        try testing.expectEqual(1, got.hole_index);
+        try testing.expect(std.mem.indexOf(u8, json_bytes, "hole_index") == null);
         try testing.expectEqualStrings(orig.nameSlice(), got.nameSlice());
         try testing.expectEqual(orig.par, got.par);
         try testing.expectApproxEqAbs(orig.tee_y, got.tee_y, 1e-3);
@@ -683,4 +667,30 @@ test "level_adapter HoleSpec name is value-owned and survives Level.deinit in Ga
     defer game.deinit();
     try game.startPracticeSpec(hole);
     try testing.expectEqualStrings("Custom Hole", game.renderSnapshot().holeNameSlice());
+}
+
+test "legacy positions are ignored until CoursePack assigns publication order" {
+    const a = testing.allocator;
+    var starter = try createStarterLevel(a);
+    defer starter.deinit(a);
+    const fresh = try fmt.json.serializeLevel(a, &starter);
+    defer a.free(fresh);
+    try testing.expect(std.mem.indexOf(u8, fresh, "hole_index") == null);
+
+    try starter.setMeta(a, "hole_index", .{ .int = 8 });
+    try starter.setMeta(a, "extra", .{ .int = 42 });
+    const bytes = try fmt.json.serializeLevel(a, &starter);
+    defer a.free(bytes);
+    var legacy = try fmt.json.parseLevel(a, bytes);
+    defer legacy.deinit(a);
+    try testing.expectEqual(42, legacy.getIntMeta("extra", 0));
+    var result = try levelToHoleSpec(a, &legacy);
+    defer result.deinit(a);
+    try testing.expect(result.isValid());
+    try testing.expectEqual(1, result.hole.?.hole_index);
+    try testing.expectEqual(1, levelToPreviewHoleSpec(&legacy).hole_index);
+    var course = try @import("course.zig").CoursePack.init(a, "test", "Test", 1, &.{ result.hole.?, result.hole.? });
+    defer course.deinit(a);
+    try testing.expectEqual(1, course.holes[0].hole_index);
+    try testing.expectEqual(2, course.holes[1].hole_index);
 }

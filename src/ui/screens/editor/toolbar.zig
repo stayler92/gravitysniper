@@ -38,16 +38,10 @@ pub fn build(ui: *UiShell, view: EditorView) void {
 
         ew.spacer();
 
-        if (view.playtest_cleared and view.active_pack_path != null and view.active_file_path != null) {
-            const label: []const u8 = if (view.playtest_clear_saved) "SAVED" else "SAVE CLEAR";
-            const active = view.playtest_clear_saved or view.playtest_can_save_clear;
-            if (ew.toolBtn(
-                ui,
-                "ed_pt_save_clear",
-                label,
-                active,
-                if (view.playtest_can_save_clear and !view.playtest_clear_saved) .primary else .secondary,
-            )) {
+        if (view.playtest_clear_saved) {
+            clay.textStatic("SAVED", theme.strongText(theme.font.small, colors.accent_green));
+        } else if (view.playtest_can_save_clear) {
+            if (ew.toolBtn(ui, "ed_pt_save_clear", "SAVE CLEAR", true, .primary)) {
                 ui.emitEditor(.save_reference_clear);
             }
         }
@@ -60,7 +54,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
         return;
     }
 
-    // Left: Exit, File/Pack Browser, New, Save
+    // Left: Exit, File Browser, New, Save
     if (ew.toolBtn(ui, "ed_exit", "TITLE", false, .danger)) {
         ui.emitEditor(.exit_editor);
     }

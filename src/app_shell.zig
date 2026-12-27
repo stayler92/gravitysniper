@@ -580,3 +580,31 @@ test "End-to-end Cosmic Golf via AppHost: 10-hole Course submission, Practice ex
 test {
     _ = scenes;
 }
+
+test "editor scene forwards file events and reloads only published levels on exit" {
+    if (comptime !app_build_options.enable_editor) return;
+    const z = @import("zstorage");
+    const a = testing.allocator;
+    var mem = z.MemoryBackend.init(a);
+    defer mem.deinit();
+    const store: content_storage.Store = .{ .allocator = a, .io = testing.io, .backend = z.backend(&mem) };
+    var level = try gravity_sniper.level_adapter.createStarterLevel(a);
+    defer level.deinit(a);
+    try level.setId(a, "listed");
+    try store.saveLevelJson("nested/a.level.json", &level, .{});
+    try store.backend.writeAtomic(testing.io, a, content_storage.CAMPAIGN,
+        \\{"schema_version":1,"chapters":[{"id":"one","name":"One","levels":["nested/a.level.json"]}]}
+    );
+    var host = try AppHost.init(a, .{ .content_store = store });
+    defer host.deinit();
+    try host.replaceCatalog(try store.loadCatalog());
+    try testing.expectEqual(3, host.services.activePack().?.totalPar());
+    try host.dispatchEvents(&.{.open_editor}, &.{});
+    try host.dispatchEvents(&.{}, &.{ .{ .open_level = 0 }, .{ .set_par = 6 }, .save_level });
+    try testing.expectEqual(3, host.services.activePack().?.totalPar());
+    try host.dispatchEvents(&.{}, &.{ .create_level, .exit_editor });
+    try testing.expectEqual(SceneId.title, host.topSceneId().?);
+    try testing.expectEqual(1, host.services.activePack().?.holeCount());
+    try testing.expectEqual(6, host.services.activePack().?.totalPar());
+    try testing.expectEqual(6, host.activeSnapshot().hole_par);
+}

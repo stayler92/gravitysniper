@@ -1,11 +1,10 @@
-//! JSON serializer and parser for `.level.json` and `.pack.json`.
+//! JSON serializer and parser for `.level.json`.
 //!
 //! Enforces `schema_version` validation and preserves all shapes, typed properties
 //! (`bool`, `int`, `float`, `string`, `enum_val`, `vec2`), entity links, and
 //! anchor-relative analytical motion paths across round-trips.
 const std = @import("std");
 const doc = @import("document.zig");
-const pack_mod = @import("pack.zig");
 
 pub const ParseError = error{
     InvalidJson,
@@ -197,39 +196,6 @@ fn writePropValue(writer: anytype, value: doc.PropValue) !void {
             try writer.writeAll(" }");
         },
     }
-}
-
-pub fn serializePack(allocator: std.mem.Allocator, pack: *const pack_mod.PackManifest) ![]u8 {
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    errdefer out.deinit();
-    try writePack(&out.writer, pack);
-    return try out.toOwnedSlice();
-}
-
-pub fn writePack(writer: anytype, pack: *const pack_mod.PackManifest) !void {
-    try writer.writeAll("{\n");
-    try writer.print("  \"schema_version\": {d},\n", .{pack.schema_version});
-    try writer.writeAll("  \"game\": ");
-    try writeJsonString(writer, pack.game);
-    try writer.writeAll(",\n  \"name\": ");
-    try writeJsonString(writer, pack.name);
-    try writer.writeAll(",\n  \"meta\": ");
-    try writePropMap(writer, pack.meta.items, 2);
-    try writer.writeAll(",\n  \"levels\": [");
-    if (pack.levels.items.len > 0) {
-        try writer.writeAll("\n");
-        for (pack.levels.items, 0..) |path, idx| {
-            try writer.writeAll("    ");
-            try writeJsonString(writer, path);
-            if (idx + 1 < pack.levels.items.len) {
-                try writer.writeAll(",\n");
-            } else {
-                try writer.writeAll("\n");
-            }
-        }
-        try writer.writeAll("  ");
-    }
-    try writer.writeAll("]\n}\n");
 }
 
 fn writeSpaces(writer: anytype, count: usize) !void {
@@ -473,56 +439,6 @@ fn parsePropValue(allocator: std.mem.Allocator, value: std.json.Value) ParseErro
     };
 }
 
-pub fn parsePack(allocator: std.mem.Allocator, json_bytes: []const u8) ParseError!pack_mod.PackManifest {
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, json_bytes, .{}) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.InvalidJson,
-    };
-    defer parsed.deinit();
-
-    const root_obj = switch (parsed.value) {
-        .object => |o| o,
-        else => return error.ExpectedObject,
-    };
-
-    const schema_version = try parseSchemaVersion(root_obj);
-    const game = try requireString(root_obj, "game");
-    const name = try requireString(root_obj, "name");
-
-    var pack = try pack_mod.PackManifest.init(allocator, game, name);
-    errdefer pack.deinit(allocator);
-    pack.schema_version = schema_version;
-
-    if (root_obj.get("meta")) |meta_val| {
-        const meta_obj = switch (meta_val) {
-            .object => |o| o,
-            else => return error.ExpectedObject,
-        };
-        var it = meta_obj.iterator();
-        while (it.next()) |kv| {
-            const pv = try parsePropValue(allocator, kv.value_ptr.*);
-            errdefer pv.deinit(allocator);
-            try pack.setMeta(allocator, kv.key_ptr.*, pv);
-            pv.deinit(allocator);
-        }
-    }
-
-    const levels_val = root_obj.get("levels") orelse return error.MissingField;
-    const levels_arr = switch (levels_val) {
-        .array => |arr| arr,
-        else => return error.ExpectedArray,
-    };
-    for (levels_arr.items) |lv| {
-        const path = switch (lv) {
-            .string => |s| s,
-            else => return error.ExpectedString,
-        };
-        try pack.addLevelPath(allocator, path);
-    }
-
-    return pack;
-}
-
 fn parseSchemaVersion(obj: std.json.ObjectMap) ParseError!u32 {
     const val = obj.get("schema_version") orelse return error.MissingSchemaVersion;
     const ver = valueAsI64(val) catch return error.UnsupportedSchemaVersion;
@@ -642,23 +558,4 @@ test "JSON parser rejects missing or unsupported schema_version" {
         \\{ "schema_version": 0, "game": "g", "id": "1", "name": "N", "bounds": {"width": 100, "height": 100}, "entities": [] }
     ;
     try testing.expectError(error.UnsupportedSchemaVersion, parseLevel(alloc, zero_ver));
-}
-
-test "JSON pack manifest round-trip preserves order and metadata" {
-    const alloc = testing.allocator;
-    var pack = try pack_mod.PackManifest.init(alloc, "gravity_sniper", "Shipped 10-Hole Course");
-    defer pack.deinit(alloc);
-
-    try pack.setMeta(alloc, "course_par", .{ .int = 30 });
-    try pack.addLevelPath(alloc, "levels/hole_01.level.json");
-    try pack.addLevelPath(alloc, "levels/hole_02.level.json");
-    try pack.addLevelPath(alloc, "levels/hole_03.level.json");
-
-    const encoded = try serializePack(alloc, &pack);
-    defer alloc.free(encoded);
-
-    var decoded = try parsePack(alloc, encoded);
-    defer decoded.deinit(alloc);
-
-    try testing.expect(pack.eql(&decoded));
 }

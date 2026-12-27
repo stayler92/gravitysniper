@@ -1,108 +1,122 @@
-//! Data-driven reference clears for all shipped campaign chapters, loaded from each
-//! pack's companion `reference_clears.json` sidecar and replayed strictly through
-//! fixed-tick `SimInput` controls via `gravity_sniper.reference_clear.playReferenceClear`.
+//! Fixed-tick verification uses the same ordered campaign as gameplay.
 const std = @import("std");
 const sim = @import("gravity_sniper");
 const z = @import("zstorage");
 const storage = @import("content_storage.zig");
 const rc_storage = @import("reference_clear_storage.zig");
-const expect = std.testing.expect;
+const testing = std.testing;
+const expect = testing.expect;
 
-fn verifyAllShippedChapters(aim_params: sim.types.AimParams) !void {
-    const allocator = std.testing.allocator;
-    var disk: z.FsBackend = .{ .root = storage.DEFAULT_LEVELS_DIR };
-    const store: storage.Store = .{
-        .io = std.testing.io,
-        .allocator = allocator,
-        .backend = z.backend(&disk),
-    };
+/// A work in progress can declare an ID before its geometry is playable.
+/// Finish the scan before diagnosing orphans so unreadable inputs are distinct.
+fn checkMembership(store: storage.Store, clears: *const rc_storage.ReferenceClears, diagnostics: *std.Io.Writer) !void {
+    const a = store.allocator;
+    const entries = try store.backend.list(store.io, a, "", .{ .recursive = true });
+    defer z.freeList(a, entries);
+    var owned = std.heap.ArenaAllocator.init(a);
+    defer owned.deinit();
+    var ids: std.StringHashMapUnmanaged(void) = .empty;
+    defer ids.deinit(a);
+    for (entries) |entry| {
+        if (!storage.isLevelFile(entry)) continue;
+        errdefer diagnostics.print("Cannot read level ID from '{s}'\n", .{entry.key}) catch {};
+        const bytes = try store.backend.readAll(store.io, a, entry.key, .{});
+        defer a.free(bytes);
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, bytes, .{});
+        defer parsed.deinit();
+        if (parsed.value != .object) return error.InvalidDocument;
+        const id = parsed.value.object.get("id") orelse continue;
+        if (id != .string) return error.InvalidDocument;
+        try ids.put(a, try owned.allocator().dupe(u8, id.string), {});
+    }
+    for (clears.holes.keys()) |id| {
+        if (!ids.contains(id)) {
+            diagnostics.print("Orphan reference clear '{s}'\n", .{id}) catch {};
+            return error.OrphanReferenceClear;
+        }
+    }
+}
 
-    var disc = try store.discoverContent(.{ .build_catalog = true });
-    defer disc.deinit(allocator);
-    try expect(disc.warnings.items.len == 0);
-    try expect(disc.packs.items.len > 0);
-    try expect(disc.packs.items.len == disc.catalog.len());
+fn verifyCampaign(store: storage.Store, aim_params: sim.types.AimParams, diagnostics: *std.Io.Writer) !void {
+    const a = store.allocator;
+    var campaign = try store.loadCampaign();
+    defer campaign.deinit(a);
+    var clears = try rc_storage.load(store);
+    defer clears.deinit(a);
+    try checkMembership(store, &clears, diagnostics);
 
-    var game = try sim.Game.init(allocator, .{});
+    var game = try sim.Game.init(a, .{});
     defer game.deinit();
     game.setAimParams(aim_params);
-
-    var total_holes: usize = 0;
-
-    for (disc.packs.items) |*dpack| {
-        if (dpack.chapter == 0) continue;
-        errdefer std.debug.print("Campaign replay failed in chapter '{s}' ({s})\n", .{
-            dpack.pack_id,
-            dpack.pack_path,
-        });
-
-        const catalog_idx = disc.catalog.findById(dpack.pack_id) orelse return error.MissingChapter;
-        const pack = disc.catalog.get(catalog_idx).?;
-        try expect(pack.holeCount() == dpack.levels.items.len);
-
-        var pack_clears = rc_storage.load(store, dpack.pack_path) catch |err| {
-            std.debug.print("Missing or invalid reference_clears.json for chapter '{s}' ({s}): {s}\n", .{
-                dpack.pack_id,
-                dpack.pack_path,
-                @errorName(err),
-            });
-            return err;
-        };
-        defer pack_clears.deinit(allocator);
-
-        // Reject orphaned entries in reference_clears.json that no longer exist in pack.json.
-        for (pack_clears.holes.keys()) |clear_level_id| {
-            var found_in_pack = false;
-            for (dpack.levels.items) |dlevel| {
-                if (std.mem.eql(u8, dlevel.id, clear_level_id)) {
-                    found_in_pack = true;
-                    break;
-                }
-            }
-            if (!found_in_pack) {
-                std.debug.print("Orphan reference clear entry '{s}' in chapter '{s}'\n", .{
-                    clear_level_id,
-                    dpack.pack_id,
-                });
-                return error.OrphanReferenceClear;
-            }
-        }
-
+    for (campaign.catalog.slice(), campaign.records) |*pack, records| {
+        errdefer diagnostics.print("Campaign replay failed in chapter '{s}'\n", .{pack.idSlice()}) catch {};
         try game.setCoursePack(pack);
         try game.startCourse();
-
-        for (pack.holeSlice(), dpack.levels.items, 1..) |hole, dlevel, i| {
-            errdefer std.debug.print("Hole {d} id='{s}' ({s}), last outcome {t}\n", .{
-                i,
-                dlevel.id,
-                hole.nameSlice(),
-                game.runState().last_outcome,
-            });
-
-            const clear = pack_clears.get(dlevel.id) orelse {
-                std.debug.print("Missing reference clear in chapter '{s}' for level id '{s}'\n", .{
-                    dpack.pack_id,
-                    dlevel.id,
-                });
-                return error.MissingReferenceClear;
-            };
-
+        for (pack.holeSlice(), records, 1..) |hole, record, i| {
+            errdefer diagnostics.print("Hole {d} id='{s}' ({s}), last outcome {t}\n", .{
+                i, record.id, record.path, game.runState().last_outcome,
+            }) catch {};
+            const clear = clears.get(record.id) orelse return error.MissingReferenceClear;
             try expect(game.runState().hole_index == i);
-            try expect(clear.count < hole.par);
-
+            if (clear.count >= hole.par) return error.NotUnderPar;
             const report = try sim.reference_clear.playReferenceClear(&game, &clear);
             try expect(report.strokes == clear.count);
-            total_holes += 1;
-
             if (i < pack.holeCount()) {
                 try expect(report.phase == .hole_clear);
                 try game.continueFromSummary();
-            }
+            } else try expect(report.phase == .course_complete);
         }
-        try expect(game.runState().phase == .course_complete);
     }
+}
 
-    try expect(total_holes >= 74);
+fn verifyAllShippedChapters(aim_params: sim.types.AimParams) !void {
+    var disk: z.FsBackend = .{ .root = storage.DEFAULT_LEVELS_DIR };
+    var diagnostics: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer diagnostics.deinit();
+    errdefer std.debug.print("{s}", .{diagnostics.written()});
+    try verifyCampaign(.{ .io = testing.io, .allocator = testing.allocator, .backend = z.backend(&disk) }, aim_params, &diagnostics.writer);
+}
+
+test "only published levels need replay and only the last matching declared ID prevents an orphan" {
+    const a = testing.allocator;
+    var diagnostics: std.Io.Writer.Allocating = .init(a);
+    defer diagnostics.deinit();
+    var mem = z.MemoryBackend.init(a);
+    defer mem.deinit();
+    const store: storage.Store = .{ .io = testing.io, .allocator = a, .backend = z.backend(&mem) };
+    const hole = sim.types.HoleSpec{
+        .name = sim.types.HoleName.fromSlice("Straight"),
+        .par = 2,
+        .tee_y = 360,
+        .target_count = 1,
+        .targets = @splat(.{ .radius = 28, .motion = .{ .static = .{ .x = 800, .y = 360 } } }),
+    };
+    var level = try sim.level_adapter.holeSpecToLevel(a, &hole);
+    defer level.deinit(a);
+    try level.setId(a, "published");
+    try store.saveLevelJson("draft.level.json", &level, .{});
+    try store.backend.writeAtomic(testing.io, a, storage.CAMPAIGN,
+        \\{"schema_version":1,"chapters":[{"id":"one","name":"One","levels":["draft.level.json"]}]}
+    );
+    const one = try rc_storage.ReferenceClear.fromSlice(&.{.{ .angle_deg = 0, .power = sim.types.DEFAULT_POWER }});
+    try rc_storage.upsertHole(store, "draft", one);
+    const nested = "deep/a/b/c/d/e/unfinished.level.json";
+    try store.backend.writeAtomic(testing.io, a, nested, "{\"id\":\"draft\"}");
+    try store.backend.writeAtomic(testing.io, a, "copy.level.json", "{\"id\":\"draft\"}");
+    try testing.expectError(error.MissingReferenceClear, verifyCampaign(store, .{}, &diagnostics.writer));
+    try expect(std.mem.indexOf(u8, diagnostics.written(), "chapter 'one'") != null);
+    try expect(std.mem.indexOf(u8, diagnostics.written(), "id='published'") != null);
+    try rc_storage.upsertHole(store, "published", one);
+    try verifyCampaign(store, .{}, &diagnostics.writer);
+    try store.backend.delete(testing.io, "copy.level.json");
+    try verifyCampaign(store, .{}, &diagnostics.writer);
+    try store.backend.writeAtomic(testing.io, a, nested, "{");
+    try testing.expectError(error.UnexpectedEndOfInput, verifyCampaign(store, .{}, &diagnostics.writer));
+    try expect(std.mem.indexOf(u8, diagnostics.written(), nested) != null);
+    try expect(std.mem.indexOf(u8, diagnostics.written(), "Orphan") == null);
+    try store.backend.delete(testing.io, nested);
+    try testing.expectError(error.OrphanReferenceClear, verifyCampaign(store, .{}, &diagnostics.writer));
+    try expect(std.mem.indexOf(u8, diagnostics.written(), "Orphan reference clear 'draft'") != null);
 }
 
 test "every shipped chapter clears under par from reference_clears.json using default controls" {

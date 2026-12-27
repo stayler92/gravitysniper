@@ -37,7 +37,6 @@ pub const EditorOverlay = editor_contract.EditorOverlay;
 pub const PinnedShot = editor_contract.PinnedShot;
 pub const SolverSummary = editor_contract.SolverSummary;
 pub const BrowserLevelItem = editor_contract.BrowserLevelItem;
-pub const BrowserPackItem = editor_contract.BrowserPackItem;
 pub const EditorView = editor_contract.EditorView;
 pub const EditorEvent = editor_contract.EditorEvent;
 pub const EditorLibrary = library_mod.EditorLibrary;
@@ -161,9 +160,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     current_hole_spec: types.HoleSpec = .{},
 
     active_file_path: ?[]u8 = null,
-    active_pack_path: ?[]u8 = null,
     overlay: EditorOverlay = .none,
-    selected_browser_pack: usize = 0,
     library: EditorLibrary = .{},
     catalog_dirty: bool = false,
     exit_requested: bool = false,
@@ -211,7 +208,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             };
         };
         errdefer host.deinit();
-        host.setStatus(false, "Ready — open FILES to browse chapter packs, or place entities.", .{});
+        host.setStatus(false, "Ready — open FILES to browse levels, or place entities.", .{});
         try host.syncPreview();
         try host.refreshLibrary();
         return host;
@@ -220,8 +217,7 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     pub fn deinit(self: *EditorHost) void {
         self.solver.deinit();
         if (self.active_file_path) |p| self.allocator.free(p);
-        if (self.active_pack_path) |p| self.allocator.free(p);
-        self.library.deinit(self.allocator);
+        self.library.deinit();
         self.gizmos.deinit(self.allocator);
         self.preview_game.deinit();
         self.editor.deinit();
@@ -229,156 +225,55 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     }
 
     pub fn refreshLibrary(self: *EditorHost) !void {
-        var disc = try self.store.discoverContent(.{ .build_catalog = false });
-        defer disc.deinit(self.allocator);
-        try self.library.replaceFromDiscovery(self.allocator, &disc);
-        if (self.selected_browser_pack > self.library.pack_views.len) {
-            self.selected_browser_pack = 0;
-        }
+        try self.library.refresh(self.store);
+        self.warnIfSharedId();
+    }
+
+    fn warnIfSharedId(self: *EditorHost) void {
+        const path = self.active_file_path orelse return;
+        if (self.library.duplicateWarning(path)) |warning| self.setStatus(false, "{s}", .{warning});
     }
 
     pub fn saveCurrentLevel(self: *EditorHost) !void {
         if (self.active_file_path) |path| {
-            if (self.store.saveLevelJson(path, &self.editor.level)) {
-                self.editor.markSaved();
-                self.catalog_dirty = true;
-                if (self.active_pack_path) |pp| {
-                    content_authoring.syncPackCoursePar(self.store, pp) catch |err| {
-                        self.setStatus(true, "Level saved, pack update failed: {s}", .{@errorName(err)});
-                        try self.refreshLibrary();
-                        return;
-                    };
-                }
-                self.setStatus(false, "Saved {s}", .{path});
-                try self.refreshLibrary();
-            } else |err| {
+            self.store.saveLevelJson(path, &self.editor.level, .{}) catch |err| {
                 self.setStatus(true, "Save failed ({s}): {s}", .{ path, @errorName(err) });
-            }
+                return;
+            };
         } else {
-            var target = content_authoring.nextLooseLevelPath(self.store) catch |err| {
+            self.active_file_path = content_authoring.saveNewLevel(self.store, &self.editor.level) catch |err| {
                 self.setStatus(true, "Create level failed: {s}", .{@errorName(err)});
                 return;
             };
-            defer target.deinit(self.allocator);
-
-            try self.editor.level.setId(self.allocator, target.id);
-            if (self.store.saveLevelJson(target.path, &self.editor.level)) {
-                try self.setActivePaths(target.path, null);
-                self.editor.markSaved();
-                self.catalog_dirty = true;
-                self.setStatus(false, "Saved new level {s}", .{target.path});
-                try self.refreshLibrary();
-            } else |err| {
-                self.setStatus(true, "Save failed ({s}): {s}", .{ target.path, @errorName(err) });
-            }
         }
+        self.editor.markSaved();
+        self.catalog_dirty = true;
+        self.setStatus(false, "Saved {s}", .{self.active_file_path.?});
+        try self.refreshLibrary();
     }
 
-    pub fn openPackLevel(self: *EditorHost, pack_idx: usize, level_idx: usize) !void {
-        if (pack_idx >= self.library.packs_owned.len) return;
-        const pack = &self.library.packs_owned[pack_idx];
-        if (level_idx >= pack.levels_owned.len) return;
-        const target = &pack.levels_owned[level_idx];
-        if (self.store.loadLevelJson(target.path)) |loaded_lvl| {
-            var lvl = loaded_lvl;
-            defer lvl.deinit(self.allocator);
-            try self.applyLoadedLevel(&lvl, target.path, pack.pack_path);
-        } else |err| {
-            if (target.error_msg.len > 0) {
-                self.setStatus(true, "Load failed ({s}): {s}", .{ target.path, target.error_msg });
-            } else {
-                self.setStatus(true, "Load failed ({s}): {s}", .{ target.path, @errorName(err) });
-            }
-        }
+    pub fn openLevel(self: *EditorHost, idx: usize) !void {
+        if (idx >= self.library.levels.len) return;
+        const path = self.library.levels[idx].path;
+        var level = self.store.loadLevelJson(path) catch |err| {
+            self.setStatus(true, "Load failed ({s}): {s}", .{ path, @errorName(err) });
+            return;
+        };
+        defer level.deinit(self.allocator);
+        try self.applyLoadedLevel(&level, path);
     }
 
-    pub fn openLooseLevel(self: *EditorHost, idx: usize) !void {
-        if (idx >= self.library.loose_owned.len) return;
-        const target = &self.library.loose_owned[idx];
-        if (self.store.loadLevelJson(target.path)) |loaded_lvl| {
-            var lvl = loaded_lvl;
-            defer lvl.deinit(self.allocator);
-            try self.applyLoadedLevel(&lvl, target.path, null);
-        } else |err| {
-            if (target.error_msg.len > 0) {
-                self.setStatus(true, "Load failed ({s}): {s}", .{ target.path, target.error_msg });
-            } else {
-                self.setStatus(true, "Load failed ({s}): {s}", .{ target.path, @errorName(err) });
-            }
-        }
-    }
-
-    pub fn createLevelInPack(self: *EditorHost, pack_idx: usize) !void {
-        if (pack_idx >= self.library.pack_views.len) return;
-        const pack = self.library.pack_views[pack_idx];
-        const pack_path_copy = try self.allocator.dupe(u8, pack.pack_path);
-        defer self.allocator.free(pack_path_copy);
-
-        if (content_authoring.createLevelInPack(self.store, pack_path_copy)) |new_path| {
-            defer self.allocator.free(new_path);
-            self.catalog_dirty = true;
-            try self.refreshLibrary();
-            if (self.store.loadLevelJson(new_path)) |loaded_lvl| {
-                var lvl = loaded_lvl;
-                defer lvl.deinit(self.allocator);
-                try self.applyLoadedLevel(&lvl, new_path, pack_path_copy);
-                self.setStatus(false, "Created & added {s} to pack", .{new_path});
-            } else |err| {
-                self.setStatus(true, "Created {s} but load failed: {s}", .{ new_path, @errorName(err) });
-            }
-        } else |err| {
-            self.setStatus(true, "Create in pack failed: {s}", .{@errorName(err)});
-        }
-    }
-
-    pub fn createLooseLevel(self: *EditorHost) !void {
-        if (content_authoring.createLooseLevel(self.store)) |new_path| {
-            defer self.allocator.free(new_path);
-            self.catalog_dirty = true;
-            try self.refreshLibrary();
-            if (self.store.loadLevelJson(new_path)) |loaded_lvl| {
-                var lvl = loaded_lvl;
-                defer lvl.deinit(self.allocator);
-                try self.applyLoadedLevel(&lvl, new_path, null);
-                self.setStatus(false, "Created loose level {s}", .{new_path});
-            } else |err| {
-                self.setStatus(true, "Created {s} but load failed: {s}", .{ new_path, @errorName(err) });
-            }
-        } else |err| {
-            self.setStatus(true, "Create loose level failed: {s}", .{@errorName(err)});
-        }
-    }
-
-    pub fn movePackLevel(self: *EditorHost, pack_idx: usize, level_idx: usize, delta: i32) !void {
-        if (pack_idx >= self.library.pack_views.len) return;
-        const pack_path_copy = try self.allocator.dupe(u8, self.library.pack_views[pack_idx].pack_path);
-        defer self.allocator.free(pack_path_copy);
-
-        if (content_authoring.reorderPackLevel(self.store, pack_path_copy, level_idx, delta)) |moved| {
-            if (moved) {
-                self.catalog_dirty = true;
-                try self.refreshLibrary();
-                self.setStatus(false, "Updated pack order in {s}", .{pack_path_copy});
-            }
-        } else |err| {
-            self.setStatus(true, "Reorder failed: {s}", .{@errorName(err)});
-        }
-    }
-
-    pub fn setActivePaths(
-        self: *EditorHost,
-        file_path: ?[]const u8,
-        pack_path: ?[]const u8,
-    ) !void {
-        const next_file: ?[]u8 = if (file_path) |fp| try self.allocator.dupe(u8, fp) else null;
-        errdefer if (next_file) |nf| self.allocator.free(nf);
-        const next_pack: ?[]u8 = if (pack_path) |pp| try self.allocator.dupe(u8, pp) else null;
-        errdefer if (next_pack) |np| self.allocator.free(np);
-
-        if (self.active_file_path) |old| self.allocator.free(old);
-        if (self.active_pack_path) |old| self.allocator.free(old);
-        self.active_file_path = next_file;
-        self.active_pack_path = next_pack;
+    pub fn createLevel(self: *EditorHost) !void {
+        var starter = try adapter.createStarterLevel(self.allocator);
+        defer starter.deinit(self.allocator);
+        const path = content_authoring.saveNewLevel(self.store, &starter) catch |err| {
+            self.setStatus(true, "Create level failed: {s}", .{@errorName(err)});
+            return;
+        };
+        defer self.allocator.free(path);
+        self.catalog_dirty = true;
+        try self.applyLoadedLevel(&starter, path);
+        try self.refreshLibrary();
     }
 
     pub fn statusText(self: *const EditorHost) []const u8 {
@@ -427,22 +322,11 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
             .playtest_strokes = rs.strokes_this_hole,
             .playtest_par = self.current_hole_spec.par,
             .playtest_cleared = rs.phase == .hole_clear,
-            .playtest_can_save_clear = rs.phase == .hole_clear and
-                self.active_pack_path != null and
-                self.active_file_path != null and
-                !self.editor.isDirty() and
-                !self.playtest_recorder.had_abort and
-                !self.playtest_recorder.overflowed and
-                self.playtest_recorder.shots.count > 0 and
-                self.playtest_recorder.shots.count == rs.strokes_this_hole and
-                rs.strokes_this_hole < self.current_hole_spec.par,
+            .playtest_can_save_clear = self.clearBlockReason() == null,
             .playtest_clear_saved = self.playtest_recorder.saved_for_attempt,
             .active_file_path = self.active_file_path,
-            .active_pack_path = self.active_pack_path,
             .overlay = self.overlay,
-            .browser_packs = self.library.pack_views,
-            .browser_loose = self.library.loose_views,
-            .selected_browser_pack = self.selected_browser_pack,
+            .browser_levels = self.library.levels,
             .pinned_shot = self.pinned_shot,
             .pinned_outcome = self.pinned_sim.outcome,
             .pinned_bounces = self.pinned_sim.bounces_total,
@@ -459,9 +343,14 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     /// Dispatches typed `EditorEvent` intents emitted by the Clay UI layer and syncs preview state.
     pub fn handleEvents(self: *EditorHost, events: []const EditorEvent) !void {
         if (events.len == 0) return;
+        // Open indices refer to the list displayed when the batch was emitted.
+        var refresh = false;
         for (events) |ev| {
-            try self.handleEvent(ev);
+            if (ev == .refresh_library) {
+                refresh = true;
+            } else try self.handleEvent(ev);
         }
+        if (refresh) try self.refreshLibrary();
         try self.syncPreview();
     }
 
@@ -486,15 +375,9 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
                 if (self.overlay == .browser) self.overlay = .none;
             },
             .refresh_library => try self.refreshLibrary(),
-            .select_browser_pack => |idx| {
-                self.selected_browser_pack = @min(idx, self.library.pack_views.len);
-            },
-            .open_pack_level => |req| try self.openPackLevel(req.pack_idx, req.level_idx),
-            .open_loose_level => |idx| try self.openLooseLevel(idx),
+            .open_level => |idx| try self.openLevel(idx),
             .save_level => try self.saveCurrentLevel(),
-            .create_level_in_pack => |pack_idx| try self.createLevelInPack(pack_idx),
-            .create_loose_level => try self.createLooseLevel(),
-            .move_pack_level => |mv| try self.movePackLevel(mv.pack_idx, mv.level_idx, mv.delta),
+            .create_level => try self.createLevel(),
 
             .enter_playtest => try self.enterPlaytest(),
             .exit_playtest => try self.exitPlaytest(),
@@ -529,20 +412,20 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
     }
 
     // ------------------------------------------------------------------------
-    // Level Management (New / Load HoleSpec / Disk File & Pack Lifecycle)
+    // Level Management (New / Load HoleSpec / Disk File Lifecycle)
     // ------------------------------------------------------------------------
 
     pub fn loadStarter(self: *EditorHost) !void {
         var starter = try adapter.createStarterLevel(self.allocator);
         defer starter.deinit(self.allocator);
-        try self.applyLoadedLevel(&starter, null, null);
+        try self.applyLoadedLevel(&starter, null);
         self.setStatus(false, "Created new unsaved starter level.", .{});
     }
 
     pub fn loadHoleSpec(self: *EditorHost, hole: *const types.HoleSpec, label: []const u8) !void {
         var lvl = try adapter.holeSpecToLevel(self.allocator, hole);
         defer lvl.deinit(self.allocator);
-        try self.applyLoadedLevel(&lvl, null, null);
+        try self.applyLoadedLevel(&lvl, null);
         self.setStatus(false, "Loaded {s}", .{label});
     }
 
@@ -568,17 +451,22 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         self: *EditorHost,
         loaded: *const zlevel.format.Level,
         file_path: ?[]const u8,
-        pack_path: ?[]const u8,
     ) !void {
         if (self.submode == .playtest) self.submode = .edit;
         self.playtest_recorder.clear();
         self.solver.cancel();
         self.overlay = .none;
-        try self.editor.loadLevel(loaded);
-        try self.setActivePaths(file_path, pack_path);
+        const path = if (file_path) |key| try self.allocator.dupe(u8, key) else null;
+        self.editor.loadLevel(loaded) catch |err| {
+            if (path) |key| self.allocator.free(key);
+            return err;
+        };
+        if (self.active_file_path) |old| self.allocator.free(old);
+        self.active_file_path = path;
         self.solver_status = .unchecked;
         self.pinned_shot_dirty = true;
-        self.setStatus(false, "Loaded {s}", .{file_path orelse loaded.name});
+        self.setStatus(false, "Loaded {s}", .{self.active_file_path orelse loaded.name});
+        self.warnIfSharedId();
         try self.syncPreview();
     }
 
@@ -631,7 +519,8 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         self.playtest_recorder.reset(&self.preview_game);
 
         self.submode = .playtest;
-        self.setStatus(false, "Playtesting unsaved level — press Tab or Edit to return.", .{});
+        self.setStatus(false, "Playtesting — press Tab or Edit to return.", .{});
+        self.warnIfSharedId();
     }
 
     pub fn exitPlaytest(self: *EditorHost) !void {
@@ -651,48 +540,23 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
         self.playtest_recorder.reset(&self.preview_game);
     }
 
-    /// Validates, verifies from the default starting pose via `sim.reference_clear.playReferenceClear`,
-    /// and atomically persists the current Playtest attempt's recorded shots into the active
-    /// chapter pack's `reference_clears.json` sidecar.
-    pub fn savePlaytestReferenceClear(self: *EditorHost) !void {
-        if (self.submode != .playtest) return;
+    fn clearBlockReason(self: *const EditorHost) ?[]const u8 {
         const rs = self.preview_game.runState();
-        if (rs.phase != .hole_clear) {
-            self.setStatus(true, "Clear the hole in Playtest before saving a reference clear.", .{});
-            return;
-        }
-        const pack_path = self.active_pack_path orelse {
-            self.setStatus(true, "Cannot save clear: level does not belong to a saved chapter pack.", .{});
-            return;
-        };
-        if (self.active_file_path == null) {
-            self.setStatus(true, "Cannot save clear: save this level into a chapter pack first.", .{});
-            return;
-        }
-        if (self.editor.isDirty()) {
-            self.setStatus(true, "Save level edits before saving reference clear.", .{});
-            return;
-        }
-        if (self.playtest_recorder.had_abort) {
-            self.setStatus(true, "Cannot save clear: attempt included an aborted shot. Replay cleanly (R).", .{});
-            return;
-        }
-        if (self.playtest_recorder.overflowed or
-            self.playtest_recorder.shots.count == 0 or
-            self.playtest_recorder.shots.count != rs.strokes_this_hole)
-        {
-            self.setStatus(true, "Cannot save clear: recorded shot log does not match attempt strokes.", .{});
-            return;
-        }
-        if (rs.strokes_this_hole >= self.current_hole_spec.par) {
-            self.setStatus(true, "Cannot save clear: hole must clear under par ({d}/{d} strokes).", .{
-                rs.strokes_this_hole,
-                self.current_hole_spec.par,
-            });
-            return;
-        }
-        if (self.editor.level.id.len == 0) {
-            self.setStatus(true, "Cannot save clear: level has an empty id.", .{});
+        const recorder = &self.playtest_recorder;
+        if (self.submode != .playtest or rs.phase != .hole_clear) return "Clear the hole in Playtest first.";
+        if (self.active_file_path == null or self.editor.isDirty()) return "Save this level before saving a clear.";
+        if (self.editor.level.id.len == 0) return "The level has an empty ID.";
+        if (recorder.had_abort) return "Replay without aborting a shot.";
+        if (recorder.overflowed or recorder.shots.count == 0 or recorder.shots.count != rs.strokes_this_hole)
+            return "The recorded shots do not match the attempt.";
+        if (rs.strokes_this_hole >= self.current_hole_spec.par) return "Clear the hole under par.";
+        return null;
+    }
+
+    /// Verify quantized shots from the default pose before replacing this ID's entry.
+    pub fn savePlaytestReferenceClear(self: *EditorHost) !void {
+        if (self.clearBlockReason()) |reason| {
+            self.setStatus(true, "Cannot save clear: {s}", .{reason});
             return;
         }
 
@@ -735,7 +599,6 @@ pub const EditorHost = if (!ENABLED) struct {} else struct {
 
         reference_clear_storage.upsertHole(
             self.store,
-            pack_path,
             self.editor.level.id,
             candidate,
         ) catch |err| {
@@ -1196,7 +1059,7 @@ test "EditorHost.handleEvents coalesces inspector drag transactions and status b
     try testing.expectEqual(SubMode.edit, host.submode);
 }
 
-test "EditorHost direct storage lifecycle: init library refresh, Ctrl+S + concurrent event, single-write unsaved save, pack CRUD, and invalid file diagnostics" {
+test "EditorHost direct storage lifecycle: open, save, refresh and create leave campaign bytes unchanged" {
     if (comptime !ENABLED) return;
 
     const io = testing.io;
@@ -1205,40 +1068,26 @@ test "EditorHost direct storage lifecycle: init library refresh, Ctrl+S + concur
     var mem = zstorage.MemoryBackend.init(alloc);
     defer mem.deinit();
     const store: content_storage.Store = .{ .allocator = alloc, .io = io, .backend = zstorage.backend(&mem) };
-    const tmp_pack_path = "01_test_pack/pack.json";
-    const tmp_l1_path = "01_test_pack/h01.level.json";
-    const tmp_bad_path = "broken.level.json";
+    const nested = "a/nested.level.json";
+    const campaign =
+        \\{"schema_version":1,"chapters":[{"id":"one","name":"One","levels":["a/nested.level.json"]}]}
+    ;
+    try store.backend.writeAtomic(io, alloc, content_storage.CAMPAIGN, campaign);
+    var starter = try adapter.createStarterLevel(alloc);
+    defer starter.deinit(alloc);
+    try starter.setId(alloc, "nested");
+    try store.saveLevelJson(nested, &starter, .{});
+    try store.backend.writeAtomic(io, alloc, "broken.level.json", "{ not valid json");
 
-    // Seed one pack with one valid level and one broken loose file.
-    {
-        var starter = try adapter.createStarterLevel(alloc);
-        defer starter.deinit(alloc);
-        try store.saveLevelJson(tmp_l1_path, &starter);
-
-        var manifest = try zlevel.format.PackManifest.init(alloc, adapter.GAME_ID, "Host Test Pack");
-        defer manifest.deinit(alloc);
-        try manifest.setMeta(alloc, adapter.PACK_META_CHAPTER, .{ .int = 1 });
-        try manifest.addLevelPath(alloc, "h01.level.json");
-        try store.savePackJson(tmp_pack_path, &manifest);
-
-        try store.backend.writeAtomic(io, alloc, tmp_bad_path, "{ not valid json");
-    }
-
-    // Initialization populates the library immediately.
     var host = try EditorHost.init(store);
     defer host.deinit();
-    try testing.expectEqual(@as(usize, 1), host.library.pack_views.len);
-    try testing.expectEqual(@as(usize, 1), host.library.pack_views[0].levels.len);
-    try testing.expectEqual(@as(usize, 1), host.library.loose_owned.len);
-    try testing.expect(!host.library.loose_owned[0].valid);
-    try testing.expect(host.library.loose_owned[0].error_msg.len > 0);
-
-    // 2. Trying to open the invalid loose file reports the preserved diagnostic error_msg.
-    try host.handleEvents(&.{.{ .open_loose_level = 0 }});
+    try testing.expectEqual(2, host.library.levels.len);
+    try testing.expect(!host.library.levels[1].valid);
+    try host.handleEvents(&.{.{ .open_level = 1 }});
     try testing.expect(host.status_is_error);
-    try testing.expect(std.mem.indexOf(u8, host.statusText(), host.library.loose_owned[0].error_msg) != null);
+    try testing.expect(std.mem.indexOf(u8, host.statusText(), "InvalidJson") != null);
 
-    // 3. Ctrl+S via updateEdit saves unsaved level directly in a single write with matching id,
+    // Ctrl+S via updateEdit saves unsaved level directly in a single write with matching id,
     //    and a concurrent toggle_browser event in the same frame cannot clobber the save!
     try host.handleEvents(&.{.{ .set_par = 5 }});
     try testing.expect(host.editor.isDirty());
@@ -1258,25 +1107,27 @@ test "EditorHost direct storage lifecycle: init library refresh, Ctrl+S + concur
     try testing.expectEqualStrings("custom_01", saved_level.id);
     try testing.expectEqual(@as(i64, 5), saved_level.getIntMeta("par", 0));
 
-    // 4. Pack operations: createLevelInPack, movePackLevel, openPackLevel, and saveCurrentLevel with course_par sync.
-    try host.handleEvents(&.{.{ .create_level_in_pack = 0 }});
-    try testing.expectEqual(@as(usize, 2), host.library.pack_views[0].levels.len);
-    try testing.expect(host.active_pack_path != null);
-
-    try host.handleEvents(&.{.{ .move_pack_level = .{ .pack_idx = 0, .level_idx = 1, .delta = -1 } }});
-    try testing.expectEqualStrings(host.active_file_path.?, host.library.pack_views[0].levels[0].path);
-
-    try host.handleEvents(&.{.{ .open_pack_level = .{ .pack_idx = 0, .level_idx = 1 } }});
-    try testing.expectEqualStrings(tmp_l1_path, host.active_file_path.?);
-    try host.handleEvents(&.{ .{ .set_par = 6 }, .save_level });
+    // Refresh changes the sort order, but the open event targets the displayed row.
+    try store.saveLevelJson("0.level.json", &saved_level, .{});
+    try host.handleEvents(&.{ .refresh_library, .{ .open_level = 0 } });
+    try testing.expectEqualStrings(nested, host.active_file_path.?);
+    try host.handleEvents(&.{ .{ .set_par = 6 }, .save_level, .refresh_library });
     try testing.expect(!host.editor.isDirty());
-    try testing.expectEqual(@as(u32, 6), host.library.pack_views[0].levels[1].par);
-
-    // 5. createLooseLevel adds another standalone level and opens it.
-    try host.handleEvents(&.{.create_loose_level});
+    try testing.expectEqual(6, host.library.levels[1].par);
+    try testing.expectEqualStrings(nested, host.active_file_path.?);
+    try host.handleEvents(&.{.create_level});
     try testing.expectEqualStrings("custom_02", host.editor.level.id);
-    try testing.expect(host.active_pack_path == null);
-    try testing.expectEqual(@as(usize, 3), host.library.loose_views.len);
+    try host.handleEvents(&.{ .refresh_library, .{ .open_level = 1 } });
+    try testing.expectEqual(6, host.editor.level.getIntMeta("par", 0));
+    try host.handleEvents(&.{.{ .open_level = 3 }});
+    for ([_][]const u8{ "0.level.json", "custom_01.level.json", "shared solution" }) |part| {
+        try testing.expect(std.mem.indexOf(u8, host.statusText(), part) != null);
+    }
+    const unchanged = try store.backend.readAll(io, alloc, content_storage.CAMPAIGN, .{});
+    defer alloc.free(unchanged);
+    try testing.expectEqualStrings(campaign, unchanged);
+    try host.handleEvents(&.{.exit_editor});
+    try testing.expect((try host.consumeExit()).?);
 }
 
 test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle, t>0 drag, playtest, solver, JSON save/reload, full pipeline" {
@@ -1415,13 +1266,13 @@ test "End-to-end editor workflow: Hole 9 edit, live pinned arc, reflector handle
     var expected_copy = try host.editor.level.clone(alloc);
     defer expected_copy.deinit(alloc);
 
-    try host.store.saveLevelJson(tmp_path, &host.editor.level);
+    try host.store.saveLevelJson(tmp_path, &host.editor.level, .{});
     host.editor.markSaved();
     try testing.expect(!host.editor.isDirty());
 
     var reloaded = try host.store.loadLevelJson(tmp_path);
     defer reloaded.deinit(alloc);
-    try host.applyLoadedLevel(&reloaded, tmp_path, null);
+    try host.applyLoadedLevel(&reloaded, tmp_path);
     try testing.expect(host.editor.level.eql(&expected_copy));
     try testing.expectEqualStrings(tmp_path, host.active_file_path.?);
     try testing.expect(!host.editor.isDirty());
@@ -1552,7 +1403,7 @@ fn stepPlaytestUntilResolved(host: *EditorHost, max_ticks: usize) !void {
     }
 }
 
-test "EditorHost PlaytestRecorder: valid single/multi-shot saves preserve sibling holes and strip static release_tick" {
+test "EditorHost PlaytestRecorder: unpublished single/multi-shot saves preserve sibling holes and strip static release_tick" {
     if (comptime !ENABLED) return;
 
     const alloc = testing.allocator;
@@ -1560,7 +1411,6 @@ test "EditorHost PlaytestRecorder: valid single/multi-shot saves preserve siblin
     defer mem.deinit();
     const store: content_storage.Store = .{ .allocator = alloc, .io = testing.io, .backend = zstorage.backend(&mem) };
 
-    const pack_path = "01_test/pack.json";
     const h1_path = "01_test/h01.level.json";
     const h2_path = "01_test/h02.level.json";
 
@@ -1576,7 +1426,7 @@ test "EditorHost PlaytestRecorder: valid single/multi-shot saves preserve siblin
     var lvl1 = try adapter.holeSpecToLevel(alloc, &h1_spec);
     defer lvl1.deinit(alloc);
     try lvl1.setId(alloc, "test_h01");
-    try store.saveLevelJson(h1_path, &lvl1);
+    try store.saveLevelJson(h1_path, &lvl1, .{});
 
     // Hole 2: two static targets requiring 2 shots (par 3).
     var h2_spec: types.HoleSpec = .{
@@ -1591,17 +1441,10 @@ test "EditorHost PlaytestRecorder: valid single/multi-shot saves preserve siblin
     var lvl2 = try adapter.holeSpecToLevel(alloc, &h2_spec);
     defer lvl2.deinit(alloc);
     try lvl2.setId(alloc, "test_h02");
-    try store.saveLevelJson(h2_path, &lvl2);
-
-    var manifest = try zlevel.format.PackManifest.init(alloc, adapter.GAME_ID, "Playtest Pack");
-    defer manifest.deinit(alloc);
-    try manifest.setMeta(alloc, adapter.PACK_META_CHAPTER, .{ .int = 1 });
-    try manifest.addLevelPath(alloc, "h01.level.json");
-    try manifest.addLevelPath(alloc, "h02.level.json");
-    try store.savePackJson(pack_path, &manifest);
+    try store.saveLevelJson(h2_path, &lvl2, .{});
 
     // Seed sibling entry that must be preserved untouched.
-    try reference_clear_storage.upsertHole(store, pack_path, "sibling_hole", try sim_rc.ReferenceClear.fromSlice(&.{
+    try reference_clear_storage.upsertHole(store, "sibling_hole", try sim_rc.ReferenceClear.fromSlice(&.{
         .{ .angle_deg = 10.0, .power = 0.6 },
     }));
 
@@ -1610,7 +1453,7 @@ test "EditorHost PlaytestRecorder: valid single/multi-shot saves preserve siblin
     host.pinned_shot.enabled = false;
 
     // 1. Open Hole 1, clear in 1 shot, save via EditorEvent.save_reference_clear.
-    try host.handleEvents(&.{.{ .open_pack_level = .{ .pack_idx = 0, .level_idx = 0 } }});
+    try host.handleEvents(&.{.{ .open_level = 0 }});
     try host.enterPlaytest();
     try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
@@ -1630,7 +1473,7 @@ test "EditorHost PlaytestRecorder: valid single/multi-shot saves preserve siblin
     try host.exitPlaytest();
 
     // 2. Open Hole 2, clear in 2 shots (straight + angled down), save and verify both entries + sibling preserved.
-    try host.handleEvents(&.{.{ .open_pack_level = .{ .pack_idx = 0, .level_idx = 1 } }});
+    try host.handleEvents(&.{.{ .open_level = 1 }});
     try host.enterPlaytest();
     try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
@@ -1651,7 +1494,7 @@ test "EditorHost PlaytestRecorder: valid single/multi-shot saves preserve siblin
     try testing.expect(!host.status_is_error);
     try testing.expect(host.buildUiView().playtest_clear_saved);
 
-    var persisted = try reference_clear_storage.load(store, pack_path);
+    var persisted = try reference_clear_storage.load(store);
     defer persisted.deinit(alloc);
     try testing.expectEqual(@as(usize, 3), persisted.count());
     try testing.expect(persisted.contains("sibling_hole"));
@@ -1664,7 +1507,7 @@ test "EditorHost PlaytestRecorder: valid single/multi-shot saves preserve siblin
     try testing.expectEqual(@as(?u32, null), saved_h2.slice()[1].release_tick);
 }
 
-test "EditorHost PlaytestRecorder: rejects dirty, loose, over-par, aborted, and moving-hole pinned-pose timing mismatches" {
+test "EditorHost PlaytestRecorder: rejects invalid attempts and moving-hole pinned-pose timing mismatches" {
     if (comptime !ENABLED) return;
 
     const alloc = testing.allocator;
@@ -1672,10 +1515,8 @@ test "EditorHost PlaytestRecorder: rejects dirty, loose, over-par, aborted, and 
     defer mem.deinit();
     const store: content_storage.Store = .{ .allocator = alloc, .io = testing.io, .backend = zstorage.backend(&mem) };
 
-    const pack_path = "02_reject/pack.json";
     const static_path = "02_reject/static.level.json";
     const moving_path = "02_reject/moving.level.json";
-    const loose_path = "loose_only.level.json";
 
     // Static hole (par 2)
     var static_spec: types.HoleSpec = .{
@@ -1689,8 +1530,7 @@ test "EditorHost PlaytestRecorder: rejects dirty, loose, over-par, aborted, and 
     var lvl_static = try adapter.holeSpecToLevel(alloc, &static_spec);
     defer lvl_static.deinit(alloc);
     try lvl_static.setId(alloc, "rej_static");
-    try store.saveLevelJson(static_path, &lvl_static);
-    try store.saveLevelJson(loose_path, &lvl_static);
+    try store.saveLevelJson(static_path, &lvl_static, .{});
 
     // Moving hole where a wide-angle pinned pose fires at tick 19 (impossible from angle 0.0!).
     var moving_spec: types.HoleSpec = .{
@@ -1717,45 +1557,53 @@ test "EditorHost PlaytestRecorder: rejects dirty, loose, over-par, aborted, and 
     var lvl_moving = try adapter.holeSpecToLevel(alloc, &moving_spec);
     defer lvl_moving.deinit(alloc);
     try lvl_moving.setId(alloc, "rej_moving");
-    try store.saveLevelJson(moving_path, &lvl_moving);
-
-    var manifest = try zlevel.format.PackManifest.init(alloc, adapter.GAME_ID, "Reject Pack");
-    defer manifest.deinit(alloc);
-    try manifest.setMeta(alloc, adapter.PACK_META_CHAPTER, .{ .int = 1 });
-    try manifest.addLevelPath(alloc, "static.level.json");
-    try manifest.addLevelPath(alloc, "moving.level.json");
-    try store.savePackJson(pack_path, &manifest);
+    try store.saveLevelJson(moving_path, &lvl_moving, .{});
 
     var host = try EditorHost.init(store);
     defer host.deinit();
     host.pinned_shot.enabled = false;
 
-    // 1. Loose level rejected without creating any sidecar.
-    try host.handleEvents(&.{.{ .open_loose_level = 0 }});
+    try host.handleEvents(&.{.{ .open_level = 1 }});
+    try host.enterPlaytest();
+    try expectClearBlocked(&host);
+    try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
+    try stepPlaytestUntilResolved(&host, 200);
+    try testing.expect(host.buildUiView().playtest_can_save_clear);
+    host.playtest_recorder.had_abort = true;
+    try expectClearBlocked(&host);
+    host.playtest_recorder.had_abort = false;
+    host.playtest_recorder.overflowed = true;
+    try expectClearBlocked(&host);
+    host.playtest_recorder.overflowed = false;
+    host.playtest_recorder.shots.count = 2;
+    try expectClearBlocked(&host);
+    host.playtest_recorder.shots.count = 0;
+    try expectClearBlocked(&host);
+    host.playtest_recorder.shots.count = 1;
+    try host.editor.level.setId(alloc, "");
+    try expectClearBlocked(&host);
+    try host.exitPlaytest();
+
+    try host.applyLoadedLevel(&lvl_static, null);
     try host.enterPlaytest();
     try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
     try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
-    try host.handleEvents(&.{.save_reference_clear});
-    try testing.expect(host.status_is_error);
-    try testing.expect(!host.playtest_recorder.saved_for_attempt);
+    try expectClearBlocked(&host);
     try host.exitPlaytest();
 
-    // 2. Dirty pack level rejected cleanly without writing disk.
-    try host.handleEvents(&.{.{ .open_pack_level = .{ .pack_idx = 0, .level_idx = 0 } }});
+    try host.handleEvents(&.{.{ .open_level = 1 }});
     try host.handleEvents(&.{.{ .set_par = 3 }}); // dirty!
     try testing.expect(host.editor.isDirty());
     try host.enterPlaytest();
     try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
-    try host.handleEvents(&.{.save_reference_clear});
-    try testing.expect(host.status_is_error);
-    try testing.expectError(error.NotFound, reference_clear_storage.load(store, pack_path));
+    try expectClearBlocked(&host);
     try host.exitPlaytest();
     try host.handleEvents(&.{.undo}); // restore clean par=2
     try testing.expect(!host.editor.isDirty());
 
-    // 3. Aborted shot marks attempt unclean and rejects save even if cleared on stroke 2 (also >= par 2).
+    // Aborted shot marks attempt unclean and rejects save even if cleared on stroke 2 (also >= par 2).
     try host.enterPlaytest();
     try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
     try host.updatePlaytest(.{ .abort_shot = true }, false, types.FIXED_DT);
@@ -1763,11 +1611,9 @@ test "EditorHost PlaytestRecorder: rejects dirty, loose, over-par, aborted, and 
     try host.updatePlaytest(.{ .fire = true }, false, types.FIXED_DT);
     try stepPlaytestUntilResolved(&host, 200);
     try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
-    try host.handleEvents(&.{.save_reference_clear});
-    try testing.expect(host.status_is_error);
-    try testing.expectError(error.NotFound, reference_clear_storage.load(store, pack_path));
+    try expectClearBlocked(&host);
 
-    // 4. Over-par clean clear (2 strokes on par 2 without abort) rejected cleanly.
+    // At-par clean clear (2 strokes on par 2 without abort) rejected cleanly.
     try host.replayPlaytest();
     try testing.expect(!host.playtest_recorder.had_abort);
     // Miss high on stroke 1, then return to 0 and hit on stroke 2 (2 strokes == par 2 -> not under par).
@@ -1783,14 +1629,12 @@ test "EditorHost PlaytestRecorder: rejects dirty, loose, over-par, aborted, and 
     try testing.expectEqual(types.RunPhase.hole_clear, host.preview_game.runState().phase);
     try testing.expectEqual(@as(u32, 2), host.preview_game.runState().strokes_this_hole);
     try testing.expect(!host.playtest_recorder.had_abort);
-    try host.handleEvents(&.{.save_reference_clear});
-    try testing.expect(host.status_is_error);
-    try testing.expectError(error.NotFound, reference_clear_storage.load(store, pack_path));
+    try expectClearBlocked(&host);
     try host.exitPlaytest();
 
-    // 5. Moving hole cleared immediately from a wide pinned pose -> pre-save verification catches
+    // Moving hole cleared immediately from a wide pinned pose -> pre-save verification catches
     //    MissedReleaseWindow from default pose (0.0, DEFAULT_POWER) without writing disk!
-    try host.handleEvents(&.{.{ .open_pack_level = .{ .pack_idx = 0, .level_idx = 1 } }});
+    try host.handleEvents(&.{.{ .open_level = 0 }});
     host.setPinnedShot(.{ .enabled = true, .angle = pin_angle, .power = types.DEFAULT_POWER, .start_t = 0.0 });
     try host.enterPlaytest();
     // Fire immediately on tick 0 from pinned angle -0.80 rad -> releases at tick 19!
@@ -1803,5 +1647,13 @@ test "EditorHost PlaytestRecorder: rejects dirty, loose, over-par, aborted, and 
     try testing.expect(host.status_is_error);
     try testing.expect(!host.playtest_recorder.saved_for_attempt);
     try testing.expect(std.mem.indexOf(u8, host.statusText(), "Verify failed") != null);
-    try testing.expectError(error.NotFound, reference_clear_storage.load(store, pack_path));
+    try testing.expectError(error.NotFound, reference_clear_storage.load(store));
+}
+
+fn expectClearBlocked(host: *EditorHost) !void {
+    try testing.expect(!host.buildUiView().playtest_can_save_clear);
+    try host.handleEvents(&.{.save_reference_clear});
+    try testing.expect(host.status_is_error);
+    try testing.expect(!host.playtest_recorder.saved_for_attempt);
+    try testing.expectError(error.NotFound, reference_clear_storage.load(host.store));
 }

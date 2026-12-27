@@ -87,7 +87,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     // 3. Bottom Status Bar
     status_bar.build(ui, view);
 
-    // 4. Optional Editor Modal Overlay (Menu or File & Pack Browser)
+    // 4. Optional Editor Modal Overlay (Menu or File Browser)
     ui.setPointerSuppressed(externally_suppressed);
     if (local_overlay != .browser) ui.browser = .{};
     switch (local_overlay) {
@@ -170,17 +170,7 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     const kb = shell.ActionKeyNames.defaults();
 
     const sample_levels = [_]contract.BrowserLevelItem{
-        .{ .path = "levels/01_black_hole/bh_01_first_pull.level.json", .id = "bh_01_first_pull", .name = "First Pull", .par = 2, .valid = true },
-    };
-    const sample_packs = [_]contract.BrowserPackItem{
-        .{
-            .pack_path = "levels/01_black_hole/pack.json",
-            .dir_path = "levels/01_black_hole",
-            .pack_id = "01_black_hole",
-            .name = "Chapter 1: Black Hole Solo",
-            .chapter = 1,
-            .levels = &sample_levels,
-        },
+        .{ .path = "01_black_hole/bh_01_first_pull.level.json", .id = "bh_01_first_pull", .name = "First Pull", .par = 2, .valid = true },
     };
 
     var ed_view: EditorView = .{
@@ -199,12 +189,9 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
         .playtest_strokes = 0,
         .playtest_par = 4,
         .playtest_cleared = false,
-        .active_file_path = "levels/01_black_hole/bh_01_first_pull.level.json",
-        .active_pack_path = "levels/01_black_hole/pack.json",
+        .active_file_path = "01_black_hole/bh_01_first_pull.level.json",
         .overlay = .none,
-        .browser_packs = &sample_packs,
-        .browser_loose = &.{},
-        .selected_browser_pack = 0,
+        .browser_levels = &sample_levels,
         .pinned_shot = .{},
         .pinned_outcome = .in_flight,
         .pinned_bounces = 0,
@@ -248,9 +235,11 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     try testing.expect(pf_play.width > pf_edit.width);
     try testing.expect(!clay.getElementData(clay.ElementId.initStatic("ed_pt_save_clear")).found);
 
-    // Once cleared on a saved chapter pack level, SAVE CLEAR appears and emits `.save_reference_clear`.
+    // Once cleared on a saved level, SAVE CLEAR appears and emits `.save_reference_clear`.
     ed_view.playtest_cleared = true;
     ed_view.playtest_strokes = 1;
+    runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
+    try testing.expect(!clay.getElementData(clay.ElementId.initStatic("ed_pt_save_clear")).found);
     ed_view.playtest_can_save_clear = true;
     ed_view.playtest_clear_saved = false;
     runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
@@ -294,21 +283,21 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     ed_view.solver_summary = .unchecked;
     ed_view.solver_progress_pct = 0;
 
-    // 6. File & Pack Browser modal lays out cleanly and clicking a pack level emits `.open_pack_level`
+    // 6. File Browser modal lays out cleanly and clicking a file emits `.open_level`
     ed_view.overlay = .browser;
     runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
-    const open_pl_btn = clay.getElementData(clay.ElementId.initIndex("ed_br_open_pl", 0));
-    try testing.expect(open_pl_btn.found);
+    const open_btn = clay.getElementData(clay.ElementId.initIndex("ed_br_open", 0));
+    try testing.expect(open_btn.found);
     runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
         .mouse_pos = .{
-            .x = open_pl_btn.bounding_box.x + open_pl_btn.bounding_box.width * 0.5,
-            .y = open_pl_btn.bounding_box.y + open_pl_btn.bounding_box.height * 0.5,
+            .x = open_btn.bounding_box.x + open_btn.bounding_box.width * 0.5,
+            .y = open_btn.bounding_box.y + open_btn.bounding_box.height * 0.5,
         },
         .mouse_released = true,
     }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
-    try testing.expect(ui.editorEventsSlice()[0] == .open_pack_level);
+    try testing.expect(ui.editorEventsSlice()[0] == .open_level);
     ed_view.overlay = .none;
 
     // 7. Floating F3 Perf window on top of Editor mode emits `.toggle_perf` on close click
@@ -367,17 +356,7 @@ test "editor browser modal blocks click-through to underlying toolbar, palette, 
     const kb = shell.ActionKeyNames.defaults();
 
     const sample_levels = [_]contract.BrowserLevelItem{
-        .{ .path = "levels/01_black_hole/bh_01_first_pull.level.json", .id = "bh_01_first_pull", .name = "First Pull", .par = 2, .valid = true },
-    };
-    const sample_packs = [_]contract.BrowserPackItem{
-        .{
-            .pack_path = "levels/01_black_hole/pack.json",
-            .dir_path = "levels/01_black_hole",
-            .pack_id = "01_black_hole",
-            .name = "Chapter 1: Black Hole Solo",
-            .chapter = 1,
-            .levels = &sample_levels,
-        },
+        .{ .path = "01_black_hole/bh_01_first_pull.level.json", .id = "bh_01_first_pull", .name = "First Pull", .par = 2, .valid = true },
     };
 
     const ed_view: EditorView = .{
@@ -396,12 +375,9 @@ test "editor browser modal blocks click-through to underlying toolbar, palette, 
         .playtest_strokes = 0,
         .playtest_par = 4,
         .playtest_cleared = false,
-        .active_file_path = "levels/01_black_hole/bh_01_first_pull.level.json",
-        .active_pack_path = "levels/01_black_hole/pack.json",
+        .active_file_path = "01_black_hole/bh_01_first_pull.level.json",
         .overlay = .browser,
-        .browser_packs = &sample_packs,
-        .browser_loose = &.{},
-        .selected_browser_pack = 0,
+        .browser_levels = &sample_levels,
         .pinned_shot = .{},
         .pinned_outcome = .in_flight,
         .pinned_bounces = 0,
@@ -421,11 +397,11 @@ test "editor browser modal blocks click-through to underlying toolbar, palette, 
     const pt_btn = clay.getElementData(clay.ElementId.initStatic("ed_playtest"));
     const sel_btn = clay.getElementData(clay.ElementId.initStatic("ed_tool_select"));
     const pos_y_slider = clay.getElementData(clay.ElementId.initStatic("ed_pos_y"));
-    const open_pl_btn = clay.getElementData(clay.ElementId.initIndex("ed_br_open_pl", 0));
+    const open_btn = clay.getElementData(clay.ElementId.initIndex("ed_br_open", 0));
     try testing.expect(pt_btn.found);
     try testing.expect(sel_btn.found);
     try testing.expect(pos_y_slider.found);
-    try testing.expect(open_pl_btn.found);
+    try testing.expect(open_btn.found);
 
     // Clicking directly over underlying toolbar PLAYTEST emits no events
     runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
@@ -459,16 +435,16 @@ test "editor browser modal blocks click-through to underlying toolbar, palette, 
     try testing.expect(!ui.isAnyDragging());
     try testing.expectEqual(@as(usize, 0), ui.editorEventsSlice().len);
 
-    // Clicking inside the browser modal still emits `.open_pack_level` cleanly
+    // Clicking inside the browser modal still emits `.open_level` cleanly
     runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{
         .mouse_pos = .{
-            .x = open_pl_btn.bounding_box.x + open_pl_btn.bounding_box.width * 0.5,
-            .y = open_pl_btn.bounding_box.y + open_pl_btn.bounding_box.height * 0.5,
+            .x = open_btn.bounding_box.x + open_btn.bounding_box.width * 0.5,
+            .y = open_btn.bounding_box.y + open_btn.bounding_box.height * 0.5,
         },
         .mouse_released = true,
     }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
-    try testing.expect(ui.editorEventsSlice()[0] == .open_pack_level);
+    try testing.expect(ui.editorEventsSlice()[0] == .open_level);
 }
 
 test "editor menu modal blocks workspace click-through, supports keyboard focus, emits actions, and yields to Settings" {
@@ -516,12 +492,8 @@ test "editor menu modal blocks workspace click-through, supports keyboard focus,
         .playtest_strokes = 0,
         .playtest_par = 4,
         .playtest_cleared = false,
-        .active_file_path = "levels/01_black_hole/bh_01_first_pull.level.json",
-        .active_pack_path = "levels/01_black_hole/pack.json",
+        .active_file_path = "01_black_hole/bh_01_first_pull.level.json",
         .overlay = .menu,
-        .browser_packs = &.{},
-        .browser_loose = &.{},
-        .selected_browser_pack = 0,
         .pinned_shot = .{},
         .pinned_outcome = .in_flight,
         .pinned_bounces = 0,

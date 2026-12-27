@@ -1,0 +1,223 @@
+{
+  "schema_version": 1,
+  "chapters": [
+    {
+      "id": "01_black_hole",
+      "name": "Chapter 1: Black Hole Solo",
+      "levels": [
+        "01_black_hole/bh_01_first_pull.level.json",
+        "01_black_hole/bh_02_power_curve.level.json",
+        "01_black_hole/bh_03_event_horizon_hook.level.json",
+        "01_black_hole/bh_04_binary_slalom.level.json",
+        "01_black_hole/bh_05_lagrange_needle.level.json"
+      ]
+    },
+    {
+      "id": "02_white_hole",
+      "name": "Chapter 2: White Hole Solo",
+      "levels": [
+        "02_white_hole/wh_01_first_push.level.json",
+        "02_white_hole/wh_02_wide_berth.level.json",
+        "02_white_hole/wh_03_punch_through.level.json",
+        "02_white_hole/wh_04_crosswind.level.json",
+        "02_white_hole/wh_05_off_centre.level.json"
+      ]
+    },
+    {
+      "id": "03_reflector",
+      "name": "Chapter 3: Reflector Solo",
+      "levels": [
+        "03_reflector/rf_01_backboard.level.json",
+        "03_reflector/rf_02_bevel.level.json",
+        "03_reflector/rf_03_blind_corner.level.json"
+      ]
+    },
+    {
+      "id": "04_wormhole",
+      "name": "Chapter 4: Wormhole Solo",
+      "levels": [
+        "04_wormhole/wp_01_fold_space.level.json",
+        "04_wormhole/wp_02_exit_vector.level.json",
+        "04_wormhole/wp_03_double_exposure.level.json"
+      ]
+    },
+    {
+      "id": "05_accelerator",
+      "name": "Chapter 5: Accelerator Solo",
+      "levels": [
+        "05_accelerator/ac_01_green_light.level.json",
+        "05_accelerator/ac_02_long_burn.level.json"
+      ]
+    },
+    {
+      "id": "06_decelerator",
+      "name": "Chapter 6: Decelerator Solo",
+      "levels": [
+        "06_decelerator/dc_01_soft_landing.level.json",
+        "06_decelerator/dc_02_dead_calm.level.json",
+        "06_decelerator/dc_03_last_second.level.json"
+      ]
+    },
+    {
+      "id": "07_breakable_block",
+      "name": "Chapter 7: Breakable Block",
+      "levels": [
+        "07_breakable_block/bb_01_first_crack.level.json",
+        "07_breakable_block/bb_02_thin_ice.level.json",
+        "07_breakable_block/bb_03_fault_line.level.json"
+      ]
+    },
+    {
+      "id": "08_reinforced_target",
+      "name": "Chapter 8: Reinforced Target",
+      "levels": [
+        "08_reinforced_target/rt_01_second_strike.level.json",
+        "08_reinforced_target/rt_02_three_of_a_kind.level.json"
+      ]
+    },
+    {
+      "id": "09_multiple_targets",
+      "name": "Chapter 9: Multiple Targets",
+      "levels": [
+        "09_multiple_targets/mt_01_fork_in_the_road.level.json",
+        "09_multiple_targets/mt_02_in_tandem.level.json",
+        "09_multiple_targets/mt_03_trident.level.json"
+      ]
+    },
+    {
+      "id": "10_patrol",
+      "name": "Chapter 10: Patrol",
+      "levels": [
+        "10_patrol/pt_01_pendulum.level.json",
+        "10_patrol/pt_02_on_the_turn.level.json",
+        "10_patrol/pt_03_sliding_doors.level.json"
+      ]
+    },
+    {
+      "id": "11_orbit",
+      "name": "Chapter 11: Orbit",
+      "levels": [
+        "11_orbit/or_01_daybreak.level.json",
+        "11_orbit/or_02_retrograde.level.json",
+        "11_orbit/or_03_crescent.level.json"
+      ]
+    },
+    {
+      "id": "12_push_and_pull",
+      "name": "Chapter 12: Push and Pull",
+      "levels": [
+        "12_push_and_pull/bw_01_relay.level.json",
+        "12_push_and_pull/bw_02_countersteer.level.json",
+        "12_push_and_pull/bw_03_return_lane.level.json"
+      ]
+    },
+    {
+      "id": "13_mirror_gate",
+      "name": "Chapter 13: Mirror Gate",
+      "levels": [
+        "13_mirror_gate/rw_01_right_angle.level.json",
+        "13_mirror_gate/rw_02_far_side.level.json",
+        "13_mirror_gate/rw_03_periscope.level.json"
+      ]
+    },
+    {
+      "id": "14_bent_light",
+      "name": "Chapter 14: Bent Light",
+      "levels": [
+        "14_bent_light/br_01_glancing_blow.level.json",
+        "14_bent_light/br_02_rebound.level.json",
+        "14_bent_light/br_03_twin_crowns.level.json"
+      ]
+    },
+    {
+      "id": "15_escape_velocity",
+      "name": "Chapter 15: Escape Velocity",
+      "levels": [
+        "15_escape_velocity/ww_01_side_pocket.level.json",
+        "15_escape_velocity/ww_02_kickback.level.json",
+        "15_escape_velocity/ww_03_thread_the_eye.level.json"
+      ]
+    },
+    {
+      "id": "16_slingshot",
+      "name": "Chapter 16: Slingshot",
+      "levels": [
+        "16_slingshot/ba_01_flyby.level.json",
+        "16_slingshot/ba_02_short_chord.level.json",
+        "16_slingshot/ba_03_between_stars.level.json"
+      ]
+    },
+    {
+      "id": "17_capture",
+      "name": "Chapter 17: Capture",
+      "levels": [
+        "17_capture/bd_01_deep_dive.level.json",
+        "17_capture/bd_02_long_chord.level.json",
+        "17_capture/bd_03_falling_star.level.json"
+      ]
+    },
+    {
+      "id": "18_breach",
+      "name": "Chapter 18: Breach",
+      "levels": [
+        "18_breach/bm_01_one_door.level.json",
+        "18_breach/bm_02_split_decision.level.json",
+        "18_breach/bm_03_economy_of_fire.level.json"
+      ]
+    },
+    {
+      "id": "19_encore",
+      "name": "Chapter 19: Encore",
+      "levels": [
+        "19_encore/rp_01_there_and_back.level.json",
+        "19_encore/rp_02_second_window.level.json",
+        "19_encore/rp_03_hat_trick.level.json"
+      ]
+    },
+    {
+      "id": "20_fast_forward",
+      "name": "Chapter 20: Fast Forward",
+      "levels": [
+        "20_fast_forward/ap_01_head_start.level.json",
+        "20_fast_forward/ap_02_late_surge.level.json",
+        "20_fast_forward/ap_03_photo_finish.level.json"
+      ]
+    },
+    {
+      "id": "21_slow_motion",
+      "name": "Chapter 21: Slow Motion",
+      "levels": [
+        "21_slow_motion/dp_01_long_lead.level.json",
+        "21_slow_motion/dp_02_late_brake.level.json",
+        "21_slow_motion/dp_03_by_a_whisker.level.json"
+      ]
+    },
+    {
+      "id": "22_wandering_stars",
+      "name": "Chapter 22: Wandering Stars",
+      "levels": [
+        "22_wandering_stars/bp_01_high_tide.level.json",
+        "22_wandering_stars/bp_02_undertow.level.json",
+        "22_wandering_stars/bp_03_conjunction.level.json"
+      ]
+    },
+    {
+      "id": "23_lunar_banks",
+      "name": "Chapter 23: Lunar Banks",
+      "levels": [
+        "23_lunar_banks/ro_01_moonshot.level.json",
+        "23_lunar_banks/ro_02_eclipse.level.json",
+        "23_lunar_banks/ro_03_wax_and_wane.level.json"
+      ]
+    },
+    {
+      "id": "24_gravity_sniper",
+      "name": "Chapter 24: Gravity Sniper",
+      "levels": [
+        "24_gravity_sniper/bap_01_rendezvous.level.json",
+        "24_gravity_sniper/bap_02_moving_mass.level.json",
+        "24_gravity_sniper/bap_03_launch_window.level.json"
+      ]
+    }
+  ]
+}

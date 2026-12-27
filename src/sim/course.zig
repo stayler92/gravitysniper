@@ -1,7 +1,7 @@
 //! Data-driven course pack model (`CoursePack`, `CourseCatalog`) and deterministic
 //! hole solvability search (`findWinningShot`).
 //!
-//! Strictly headless and I/O-free: platform storage loads `.pack.json` + `.level.json`
+//! Strictly headless and I/O-free: platform storage loads `campaign.json` and `.level.json`
 //! files into `CourseCatalog`, and `Game` plays any loaded pack with variable hole count
 //! up to `types.MAX_COURSE_HOLES`.
 const std = @import("std");

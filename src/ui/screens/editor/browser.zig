@@ -1,5 +1,4 @@
-//! Two independent, bounded lists. Only visible rows enter Clay, and all file
-//! operations use the original discovery indices, including across page breaks.
+//! Only visible files enter Clay. Events retain the original discovery indices.
 const std = @import("std");
 const clay = @import("clay");
 const theme = @import("../../theme.zig");
@@ -20,11 +19,9 @@ const row_pitch = row_height + space.xs;
 const header_height = 38;
 const column_header = 32;
 const pager_height = 30;
-const pack_width = 292;
 
 pub const State = struct {
-    selection: ?usize = null,
-    packs: usize = 0,
+    initialized: bool = false,
     files: usize = 0,
 };
 
@@ -40,17 +37,10 @@ pub fn build(ui: *UiShell, view: EditorView) void {
         column_header + pager_height + 2 * space.sm;
     const height: usize = @intFromFloat(ui.screen_dims.height);
     const rows = std.math.clamp((height -| chrome) / row_pitch, 1, 8);
-    const selected = @min(view.selected_browser_pack, view.browser_packs.len);
-    const pack = if (selected < view.browser_packs.len) &view.browser_packs[selected] else null;
-    const files = if (pack) |p| p.levels else view.browser_loose;
-
+    const files = view.browser_levels;
     const state = &ui.browser;
-    if (state.selection != selected) {
-        if (pack != null and (selected < state.packs or selected >= state.packs + rows)) {
-            state.packs = selected / rows * rows;
-        }
-        state.selection = selected;
-        state.files = 0;
+    if (!state.initialized) {
+        state.initialized = true;
         if (view.active_file_path) |path| {
             for (files, 0..) |file, i| {
                 if (std.mem.eql(u8, file.path, path)) {
@@ -67,7 +57,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
         {
             clay.openAuto(.{ .layout = .{ .layout_direction = .top_to_bottom, .child_gap = 2 } });
             defer clay.close();
-            clay.textStatic("LEVEL & PACK BROWSER", theme.strongText(theme.font.heading, colors.accent_cyan));
+            clay.textStatic("LEVEL BROWSER", theme.strongText(theme.font.heading, colors.accent_cyan));
             if (view.active_file_path) |path| {
                 line(ui, ui.fmt("Open: {s}", .{path}), 550, theme.coloredText(theme.font.small, colors.accent_gold));
             } else {
@@ -80,97 +70,31 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     }
     widgets.divider();
 
-    clay.openAuto(.{ .layout = .{
-        .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
-        .child_gap = space.md,
-    } });
-    defer clay.close();
-
+    const list = List.open(ui, &state.files, files.len, rows);
+    defer list.close(ui);
     {
-        const list = List.open(ui, "ed_br_packs", clay.SizingAxis.fixed(pack_width), &state.packs, view.browser_packs.len, rows);
-        defer list.close(ui, "ed_br_packs");
-        {
-            openRow(column_header);
-            defer clay.close();
-            clay.textStatic("Chapter packs", theme.labelText());
-            widgets.spacer();
-            if (ew.toolBtn(ui, "ed_br_loose_tab", ui.fmt("Loose levels ({d})", .{view.browser_loose.len}), pack == null, .secondary)) {
-                ui.emitEditor(.{ .select_browser_pack = view.browser_packs.len });
-            }
-        }
-        list.openRows();
+        openRow(column_header);
         defer clay.close();
-        if (view.browser_packs.len == 0) clay.textStatic("No chapter packs found.", theme.mutedText());
-        for (list.first..list.end) |idx| {
-            const p = view.browser_packs[idx];
-            if (openItem(ui, clay.ElementId.initIndex("ed_br_pack", @intCast(idx)), idx == selected)) {
-                ui.emitEditor(.{ .select_browser_pack = idx });
-            }
-            defer clay.close();
-            itemText(ui, p.name, p.pack_id, pack_width - 92);
-            widgets.spacer();
-            clay.text(ui.fmt("{d} {s}", .{ p.levels.len, if (p.levels.len == 1) "hole" else "holes" }), theme.mutedText());
-        }
+        clay.textStatic("Files in levels/", theme.labelText());
+        widgets.spacer();
+        if (ew.toolBtn(ui, "ed_br_new", "+ NEW LEVEL", true, .primary)) ui.emitEditor(.create_level);
     }
-
-    {
-        const list = List.open(ui, "ed_br_files", clay.SizingAxis.grow(.{}), &state.files, files.len, rows);
-        defer list.close(ui, "ed_br_files");
-        {
-            openRow(column_header);
-            defer clay.close();
-            if (pack) |p| {
-                itemText(ui, p.name, p.pack_path, 340);
-                widgets.spacer();
-                if (ew.toolBtn(ui, "ed_br_new_in_pack", "+ NEW HOLE", true, .primary)) {
-                    ui.emitEditor(.{ .create_level_in_pack = selected });
-                }
-            } else {
-                clay.textStatic("Loose levels in levels/", theme.labelText());
-                widgets.spacer();
-                if (ew.toolBtn(ui, "ed_br_new_loose", "+ NEW LOOSE LEVEL", true, .primary)) ui.emitEditor(.create_loose_level);
-            }
+    list.openRows();
+    defer clay.close();
+    if (files.len == 0) clay.textStatic("No .level.json files found.", theme.mutedText());
+    for (list.first..list.end) |idx| {
+        const file = files[idx];
+        const is_open = if (view.active_file_path) |path| std.mem.eql(u8, path, file.path) else false;
+        if (openItem(ui, clay.ElementId.initIndex("ed_br_open", @intCast(idx)), is_open)) {
+            ui.emitEditor(.{ .open_level = idx });
         }
-        list.openRows();
         defer clay.close();
-        if (files.len == 0) {
-            clay.text(if (pack != null) "No holes in this pack yet." else "No loose .level.json files found.", theme.mutedText());
-        }
-        for (list.first..list.end) |idx| {
-            const file = files[idx];
-            const is_open = if (view.active_file_path) |path| std.mem.eql(u8, path, file.path) else false;
-            const i: u32 = @intCast(idx);
-            openRow(row_height);
-            defer clay.close();
-            {
-                const id = if (pack != null) clay.ElementId.initIndex("ed_br_open_pl", i) else clay.ElementId.initIndex("ed_br_open_ls", i);
-                if (openItem(ui, id, is_open)) {
-                    if (pack != null) {
-                        ui.emitEditor(.{ .open_pack_level = .{ .pack_idx = selected, .level_idx = idx } });
-                    } else {
-                        ui.emitEditor(.{ .open_loose_level = idx });
-                    }
-                }
-                defer clay.close();
-                const title = if (pack != null) ui.fmt("{d}. {s}", .{ idx + 1, file.name }) else file.name;
-                itemText(ui, title, std.fs.path.basename(file.path), if (pack != null) 300 else 410);
-                widgets.spacer();
-                if (file.valid) {
-                    clay.text(ui.fmt("Par {d}", .{file.par}), theme.coloredText(theme.font.small, colors.accent_green));
-                } else {
-                    clay.textStatic("Error", theme.strongText(theme.font.small, colors.accent_coral));
-                }
-            }
-            if (pack != null and files.len > 1) {
-                if (orderButton(ui, clay.ElementId.initIndex("ed_br_up", i), "Up", idx > 0)) {
-                    ui.emitEditor(.{ .move_pack_level = .{ .pack_idx = selected, .level_idx = idx, .delta = -1 } });
-                    if (idx == list.first) state.files -= 1;
-                }
-                if (orderButton(ui, clay.ElementId.initIndex("ed_br_dn", i), "Down", idx + 1 < files.len)) {
-                    ui.emitEditor(.{ .move_pack_level = .{ .pack_idx = selected, .level_idx = idx, .delta = 1 } });
-                    if (idx + 1 == list.end) state.files += 1;
-                }
-            }
+        itemText(ui, file.name, file.path, 710);
+        widgets.spacer();
+        if (file.valid) {
+            clay.text(ui.fmt("Par {d}", .{file.par}), theme.coloredText(theme.font.small, colors.accent_green));
+        } else {
+            clay.textStatic("Error", theme.strongText(theme.font.small, colors.accent_coral));
         }
     }
 }
@@ -182,8 +106,8 @@ const List = struct {
     count: usize,
     rows: usize,
 
-    fn open(ui: *UiShell, comptime name: []const u8, width: clay.SizingAxis, offset: *usize, count: usize, rows: usize) List {
-        const id = clay.ElementId.initStatic(name);
+    fn open(ui: *UiShell, offset: *usize, count: usize, rows: usize) List {
+        const id = clay.ElementId.initStatic("ed_br_files");
         if (count <= rows) offset.* = 0;
         if (offset.* >= count) offset.* = (count -| 1) / rows * rows;
         if (clay.pointerOver(id) and !ui.isPointerOccluded()) {
@@ -192,7 +116,7 @@ const List = struct {
         }
         clay.open(id, .{ .layout = .{
             .layout_direction = .top_to_bottom,
-            .sizing = .{ .width = width, .height = clay.SizingAxis.fit(.{}) },
+            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
             .child_gap = space.sm,
         } });
         return .{ .offset = offset, .first = offset.*, .end = @min(offset.* + rows, count), .count = count, .rows = rows };
@@ -206,7 +130,7 @@ const List = struct {
         } });
     }
 
-    fn close(self: List, ui: *UiShell, comptime name: []const u8) void {
+    fn close(self: List, ui: *UiShell) void {
         defer clay.close();
         openRow(pager_height);
         defer clay.close();
@@ -214,8 +138,8 @@ const List = struct {
         clay.text(ui.fmt("{d}–{d} of {d}", .{ self.first + 1, self.end, self.count }), theme.mutedText());
         widgets.spacer();
         if (self.count <= self.rows) return;
-        if (pageButton(ui, name ++ "_prev", "Prev", self.first > 0)) self.offset.* -|= self.rows;
-        if (pageButton(ui, name ++ "_next", "Next", self.end < self.count)) self.offset.* = self.end;
+        if (pageButton(ui, "ed_br_files_prev", "Prev", self.first > 0)) self.offset.* -|= self.rows;
+        if (pageButton(ui, "ed_br_files_next", "Next", self.end < self.count)) self.offset.* = self.end;
     }
 };
 
@@ -284,23 +208,7 @@ fn line(ui: *UiShell, text: []const u8, width: f32, style: clay.TextElementConfi
     clay.text(ui.fmt("{s}…", .{text[0..end]}), config);
 }
 
-fn orderButton(ui: *UiShell, id: clay.ElementId, label: []const u8, enabled: bool) bool {
-    const it = ui.interact(id, .{ .focusable = false });
-    clay.open(id, .{
-        .layout = .{
-            .sizing = clay.Sizing.fixed(44, 34),
-            .child_alignment = .{ .x = .center, .y = .center },
-        },
-        .background_color = if (enabled and it.hovered) colors.surface_hover else colors.surface,
-        .corner_radius = clay.CornerRadius.all(radius.sm),
-        .border = .{ .color = colors.border_subtle, .width = clay.BorderWidth.outside(1) },
-    });
-    defer clay.close();
-    clay.text(label, theme.strongText(theme.font.small, if (enabled) colors.accent_cyan else colors.text_muted));
-    return enabled and it.activated;
-}
-
-test "browser lists scroll independently and keep discovery indices on short, scaled screens" {
+test "browser scrolling keeps discovery indices on short, scaled screens" {
     if (comptime !contract.ENABLED) return;
     const testing = std.testing;
     const game = @import("gravity_sniper");
@@ -330,13 +238,6 @@ test "browser lists scroll independently and keep discovery indices on short, sc
         .id = "test",
         .path = "levels/this_filename_is_much_too_long_for_the_column_to_fit_on_one_line.level.json",
     });
-    const packs: [24]contract.BrowserPackItem = @splat(.{
-        .name = "A long chapter title that exceeds the available space",
-        .dir_path = "levels/test",
-        .pack_path = "levels/test/pack.json",
-        .pack_id = "test",
-        .levels = &files,
-    });
     var view: shell.UiView = .{
         .snapshot = &snap,
         .bindings = &kb,
@@ -357,8 +258,7 @@ test "browser lists scroll independently and keep discovery indices on short, sc
             .playtest_par = 3,
             .playtest_cleared = false,
             .overlay = .browser,
-            .browser_packs = &packs,
-            .browser_loose = &files,
+            .browser_levels = &files,
             .pinned_shot = .{},
             .pinned_outcome = .in_flight,
             .pinned_bounces = 0,
@@ -387,46 +287,20 @@ test "browser lists scroll independently and keep discovery indices on short, sc
     try testing.expect(!view.editor.?.isSaved());
     _ = try Input.over(clay.ElementId.initStatic("ed_br_close"), 0);
 
-    runBrowser(&ui, surface, try Input.over(clay.ElementId.initStatic("ed_br_packs_next"), 0), view);
-    try testing.expectEqual(6, ui.browser.packs);
-    try testing.expectEqual(0, ui.browser.files);
-    runBrowser(&ui, surface, try Input.over(clay.ElementId.initStatic("ed_br_packs"), -1), view);
-    try testing.expectEqual(7, ui.browser.packs);
-    runBrowser(&ui, surface, try Input.over(clay.ElementId.initIndex("ed_br_pack", 9), 0), view);
-    try testing.expectEqual(9, ui.editorEventsSlice()[0].select_browser_pack);
-    view.editor.?.selected_browser_pack = 9;
-    runBrowser(&ui, surface, .{}, view);
-    try testing.expectEqual(7, ui.browser.packs);
-
-    // Reordering the last visible row keeps its destination visible.
-    runBrowser(&ui, surface, try Input.over(clay.ElementId.initIndex("ed_br_dn", 5), 0), view);
-    const move = ui.editorEventsSlice()[0].move_pack_level;
-    try testing.expectEqual(5, move.level_idx);
-    try testing.expectEqual(1, move.delta);
+    runBrowser(&ui, surface, try Input.over(clay.ElementId.initStatic("ed_br_files"), -1), view);
     try testing.expectEqual(1, ui.browser.files);
     runBrowser(&ui, surface, try Input.over(clay.ElementId.initStatic("ed_br_files"), 1), view);
     try testing.expectEqual(0, ui.browser.files);
     for (0..2) |_| runBrowser(&ui, surface, try Input.over(clay.ElementId.initStatic("ed_br_files_next"), 0), view);
     runBrowser(&ui, surface, .{}, view);
-    runBrowser(&ui, surface, try Input.over(clay.ElementId.initIndex("ed_br_open_pl", 14), 0), view);
-    const open = ui.editorEventsSlice()[0].open_pack_level;
-    try testing.expectEqual(9, open.pack_idx);
-    try testing.expectEqual(14, open.level_idx);
-
-    runBrowser(&ui, surface, try Input.over(clay.ElementId.initStatic("ed_br_loose_tab"), 0), view);
-    view.editor.?.selected_browser_pack = ui.editorEventsSlice()[0].select_browser_pack;
+    runBrowser(&ui, surface, try Input.over(clay.ElementId.initIndex("ed_br_open", 14), 0), view);
+    try testing.expectEqual(14, ui.editorEventsSlice()[0].open_level);
+    runBrowser(&ui, surface, try Input.over(clay.ElementId.initStatic("ed_br_new"), 0), view);
+    try testing.expect(ui.editorEventsSlice()[0] == .create_level);
+    runBrowser(&ui, surface, try Input.over(clay.ElementId.initStatic("ed_br_refresh"), 0), view);
+    try testing.expect(ui.editorEventsSlice()[0] == .refresh_library);
+    view.editor.?.browser_levels = &.{};
     runBrowser(&ui, surface, .{}, view);
-    try testing.expectEqual(0, ui.browser.files);
-    for (0..2) |_| runBrowser(&ui, surface, try Input.over(clay.ElementId.initStatic("ed_br_files_next"), 0), view);
-    runBrowser(&ui, surface, .{}, view);
-    runBrowser(&ui, surface, try Input.over(clay.ElementId.initIndex("ed_br_open_ls", 14), 0), view);
-    try testing.expectEqual(14, ui.editorEventsSlice()[0].open_loose_level);
-
-    // A refresh can shrink both lists while the last page is visible.
-    view.editor.?.browser_loose = &.{};
-    view.editor.?.browser_packs = &.{};
-    runBrowser(&ui, surface, .{}, view);
-    try testing.expectEqual(0, ui.browser.packs);
     try testing.expectEqual(0, ui.browser.files);
     try testing.expectEqual(card, clay.getElementData(clay.ElementId.initStatic("ed_browser_card")).bounding_box);
     view.editor.?.active_file_path = "levels/test.level.json";

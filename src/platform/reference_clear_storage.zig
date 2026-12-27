@@ -1,8 +1,4 @@
-//! Per-pack JSON sidecar persistence (`reference_clears.json`) for control-invariant
-//! campaign reference clears, operating over `content_storage.Store` (`zstorage.Backend`).
-//!
-//! Keeps `zlevel_editor` formats (`.level.json` and `pack.json`) strictly game-agnostic
-//! while storing Gravity Sniper shot data keyed by stable `level.id` next to `pack.json`.
+//! One atomic reference-clear map per levels mount, keyed by document ID.
 const std = @import("std");
 const gravity_sniper = @import("gravity_sniper");
 const z = @import("zstorage");
@@ -34,34 +30,32 @@ pub const LoadError = ParseError || error{
     IoError,
 };
 
-/// In-memory representation of a chapter pack's `reference_clears.json` sidecar,
-/// mapping stable `level.id` strings to their verified `ReferenceClear`.
-pub const PackReferenceClears = struct {
+pub const ReferenceClears = struct {
     schema_version: u32 = SCHEMA_VERSION,
     holes: std.StringArrayHashMapUnmanaged(ReferenceClear) = .empty,
 
-    pub const empty: PackReferenceClears = .{};
+    pub const empty: ReferenceClears = .{};
 
-    pub fn deinit(self: *PackReferenceClears, allocator: std.mem.Allocator) void {
+    pub fn deinit(self: *ReferenceClears, allocator: std.mem.Allocator) void {
         for (self.holes.keys()) |k| allocator.free(k);
         self.holes.deinit(allocator);
         self.* = .empty;
     }
 
-    pub fn count(self: *const PackReferenceClears) usize {
+    pub fn count(self: *const ReferenceClears) usize {
         return self.holes.count();
     }
 
-    pub fn get(self: *const PackReferenceClears, level_id: []const u8) ?ReferenceClear {
+    pub fn get(self: *const ReferenceClears, level_id: []const u8) ?ReferenceClear {
         return self.holes.get(level_id);
     }
 
-    pub fn contains(self: *const PackReferenceClears, level_id: []const u8) bool {
+    pub fn contains(self: *const ReferenceClears, level_id: []const u8) bool {
         return self.holes.contains(level_id);
     }
 
     pub fn put(
-        self: *PackReferenceClears,
+        self: *ReferenceClears,
         allocator: std.mem.Allocator,
         level_id: []const u8,
         clear: ReferenceClear,
@@ -79,23 +73,11 @@ pub const PackReferenceClears = struct {
     }
 };
 
-/// Resolves the companion `reference_clears.json` VFS key in the same directory as `pack_path`.
-pub fn sidecarPathForPack(allocator: std.mem.Allocator, pack_path: []const u8) ![]u8 {
-    const dir = z.path.dirname(pack_path) orelse "";
-    return sidecarPathForDir(allocator, dir);
-}
-
-/// Resolves the companion `reference_clears.json` VFS key inside `pack_dir`.
-pub fn sidecarPathForDir(allocator: std.mem.Allocator, pack_dir: []const u8) ![]u8 {
-    if (pack_dir.len == 0) return allocator.dupe(u8, FILENAME);
-    return z.path.joinKey(allocator, pack_dir, FILENAME);
-}
-
 // ============================================================================
 // Serialization
 // ============================================================================
 
-pub fn serialize(allocator: std.mem.Allocator, clears: *const PackReferenceClears) ![]u8 {
+pub fn serialize(allocator: std.mem.Allocator, clears: *const ReferenceClears) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
     try write(allocator, &out.writer, clears);
@@ -105,7 +87,7 @@ pub fn serialize(allocator: std.mem.Allocator, clears: *const PackReferenceClear
 pub fn write(
     allocator: std.mem.Allocator,
     writer: anytype,
-    clears: *const PackReferenceClears,
+    clears: *const ReferenceClears,
 ) !void {
     const keys = try allocator.dupe([]const u8, clears.holes.keys());
     defer allocator.free(keys);
@@ -182,7 +164,7 @@ fn writeJsonString(writer: anytype, s: []const u8) !void {
 // Deserialization
 // ============================================================================
 
-pub fn parse(allocator: std.mem.Allocator, json_bytes: []const u8) ParseError!PackReferenceClears {
+pub fn parse(allocator: std.mem.Allocator, json_bytes: []const u8) ParseError!ReferenceClears {
     var parsed = std.json.parseFromSlice(std.json.Value, allocator, json_bytes, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidJson,
@@ -207,7 +189,7 @@ pub fn parse(allocator: std.mem.Allocator, json_bytes: []const u8) ParseError!Pa
         else => return error.ExpectedObject,
     };
 
-    var out: PackReferenceClears = .{ .schema_version = SCHEMA_VERSION };
+    var out: ReferenceClears = .{ .schema_version = SCHEMA_VERSION };
     errdefer out.deinit(allocator);
 
     var it = holes_obj.iterator();
@@ -273,15 +255,8 @@ fn optionalReleaseTick(obj: std.json.ObjectMap, key: []const u8) ParseError!?u32
 // Store Helpers
 // ============================================================================
 
-/// Loads a chapter pack's `reference_clears.json` sidecar located next to `pack_path`.
-pub fn load(store: content_storage.Store, pack_path: []const u8) LoadError!PackReferenceClears {
-    const path = sidecarPathForPack(store.allocator, pack_path) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.IoError,
-    };
-    defer store.allocator.free(path);
-
-    const bytes = store.backend.readAll(store.io, store.allocator, path, .{}) catch |err| switch (err) {
+pub fn load(store: content_storage.Store) LoadError!ReferenceClears {
+    const bytes = store.backend.readAll(store.io, store.allocator, FILENAME, .{}) catch |err| switch (err) {
         error.FileNotFound => return error.NotFound,
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.IoError,
@@ -291,40 +266,31 @@ pub fn load(store: content_storage.Store, pack_path: []const u8) LoadError!PackR
     return try parse(store.allocator, bytes);
 }
 
-/// Atomically writes a chapter pack's `reference_clears.json` sidecar next to `pack_path`.
-pub fn save(
-    store: content_storage.Store,
-    pack_path: []const u8,
-    clears: *const PackReferenceClears,
-) !void {
-    const path = try sidecarPathForPack(store.allocator, pack_path);
-    defer store.allocator.free(path);
-
+pub fn save(store: content_storage.Store, clears: *const ReferenceClears) !void {
     const payload = try serialize(store.allocator, clears);
     defer store.allocator.free(payload);
 
-    try store.backend.writeAtomic(store.io, store.allocator, path, payload);
+    try store.backend.writeAtomic(store.io, store.allocator, FILENAME, payload);
 }
 
-/// Loads (or initializes if missing) the pack's `reference_clears.json`, updates only
+/// Loads (or initializes if missing) the mount's `reference_clears.json`, updates only
 /// `level_id` while preserving all sibling hole entries, and writes atomically.
 pub fn upsertHole(
     store: content_storage.Store,
-    pack_path: []const u8,
     level_id: []const u8,
     clear: ReferenceClear,
 ) !void {
     if (level_id.len == 0) return error.InvalidLevelId;
     try clear.validate();
 
-    var pack_clears = load(store, pack_path) catch |err| switch (err) {
-        error.NotFound => PackReferenceClears.empty,
+    var clears = load(store) catch |err| switch (err) {
+        error.NotFound => ReferenceClears.empty,
         else => return err,
     };
-    defer pack_clears.deinit(store.allocator);
+    defer clears.deinit(store.allocator);
 
-    try pack_clears.put(store.allocator, level_id, clear);
-    try save(store, pack_path, &pack_clears);
+    try clears.put(store.allocator, level_id, clear);
+    try save(store, &clears);
 }
 
 // ============================================================================
@@ -332,7 +298,6 @@ pub fn upsertHole(
 // ============================================================================
 
 const testing = std.testing;
-const zlevel = @import("zlevel_editor");
 
 test "reference_clear_storage - deterministic round-trip, upsert preservation, and precision" {
     const alloc = testing.allocator;
@@ -344,11 +309,7 @@ test "reference_clear_storage - deterministic round-trip, upsert preservation, a
         .allocator = alloc,
     };
 
-    const pack_path = "01_black_hole/pack.json";
-    const expected_sidecar = try sidecarPathForPack(alloc, pack_path);
-    defer alloc.free(expected_sidecar);
-    try testing.expectEqualStrings("01_black_hole/reference_clears.json", expected_sidecar);
-
+    try testing.expectError(error.NotFound, load(store));
     // Upsert hole B then hole A; serialization must sort keys deterministically.
     const clear_b = try ReferenceClear.fromSlice(&.{
         .{ .angle_deg = 12.345, .power = 0.5126, .release_tick = 144 },
@@ -357,10 +318,10 @@ test "reference_clear_storage - deterministic round-trip, upsert preservation, a
     const clear_a = try ReferenceClear.fromSlice(&.{
         .{ .angle_deg = -15.764, .power = 0.6426, .release_tick = null },
     });
-    try upsertHole(store, pack_path, "bh_02_second", clear_b);
-    try upsertHole(store, pack_path, "bh_01_first", clear_a);
+    try upsertHole(store, "bh_02_second", clear_b);
+    try upsertHole(store, "bh_01_first", clear_a);
 
-    var reloaded = try load(store, pack_path);
+    var reloaded = try load(store);
     defer reloaded.deinit(alloc);
     try testing.expectEqual(@as(u32, SCHEMA_VERSION), reloaded.schema_version);
     try testing.expectEqual(@as(usize, 2), reloaded.count());
@@ -381,80 +342,32 @@ test "reference_clear_storage - deterministic round-trip, upsert preservation, a
     // Deterministic output: serializing again yields identical bytes and lists bh_01 before bh_02.
     const bytes1 = try serialize(alloc, &reloaded);
     defer alloc.free(bytes1);
+    const on_disk = try store.backend.readAll(testing.io, alloc, FILENAME, .{});
+    defer alloc.free(on_disk);
+    try testing.expectEqualStrings(bytes1, on_disk);
     const idx_a = std.mem.indexOf(u8, bytes1, "\"bh_01_first\"").?;
     const idx_b = std.mem.indexOf(u8, bytes1, "\"bh_02_second\"").?;
     try testing.expect(idx_a < idx_b);
     try testing.expect(std.mem.indexOf(u8, bytes1, "\"release_tick\": 144") != null);
 
-    // Updating bh_01 preserves bh_02 untouched.
+    // A relocated document still addresses the same entry.
+    var level = try gravity_sniper.level_adapter.createStarterLevel(alloc);
+    defer level.deinit(alloc);
+    try level.setId(alloc, "bh_01_first");
+    try store.saveLevelJson("old.level.json", &level, .{});
+    try store.saveLevelJson("nested/moved.level.json", &level, .{});
+    try store.backend.delete(testing.io, "old.level.json");
+    var moved = try store.loadLevelJson("nested/moved.level.json");
+    defer moved.deinit(alloc);
     const updated_a = try ReferenceClear.fromSlice(&.{
         .{ .angle_deg = -10.50, .power = 0.700, .release_tick = null },
     });
-    try upsertHole(store, pack_path, "bh_01_first", updated_a);
-    var reloaded2 = try load(store, pack_path);
+    try upsertHole(store, moved.id, updated_a);
+    var reloaded2 = try load(store);
     defer reloaded2.deinit(alloc);
     try testing.expectEqual(@as(usize, 2), reloaded2.count());
     try testing.expectApproxEqAbs(@as(f32, -10.50), reloaded2.get("bh_01_first").?.slice()[0].angle_deg, 1e-5);
-    try testing.expectEqual(@as(?u32, 144), reloaded2.get("bh_02_second").?.slice()[0].release_tick);
-}
-
-test "reference_clear_storage - level reordering independence and zero warnings from content_storage.discoverContent" {
-    const alloc = testing.allocator;
-    var mem = z.MemoryBackend.init(alloc);
-    defer mem.deinit();
-    const store: content_storage.Store = .{
-        .backend = z.backend(&mem),
-        .io = testing.io,
-        .allocator = alloc,
-    };
-
-    // Create two valid levels with stable IDs in a chapter pack.
-    var lvl_a = try gravity_sniper.level_adapter.createStarterLevel(alloc);
-    defer lvl_a.deinit(alloc);
-    try lvl_a.setId(alloc, "ch_hole_alpha");
-    try lvl_a.setName(alloc, "Alpha");
-    try store.saveLevelJson("ch1/alpha.level.json", &lvl_a);
-
-    var lvl_b = try gravity_sniper.level_adapter.createStarterLevel(alloc);
-    defer lvl_b.deinit(alloc);
-    try lvl_b.setId(alloc, "ch_hole_beta");
-    try lvl_b.setName(alloc, "Beta");
-    try store.saveLevelJson("ch1/beta.level.json", &lvl_b);
-
-    var pack = try zlevel.format.PackManifest.init(alloc, gravity_sniper.level_adapter.GAME_ID, "Chapter 1");
-    defer pack.deinit(alloc);
-    try pack.addLevelPath(alloc, "alpha.level.json");
-    try pack.addLevelPath(alloc, "beta.level.json");
-    try store.savePackJson("ch1/pack.json", &pack);
-
-    try upsertHole(store, "ch1/pack.json", "ch_hole_alpha", try ReferenceClear.fromSlice(&.{
-        .{ .angle_deg = -5.0, .power = 0.6 },
-    }));
-    try upsertHole(store, "ch1/pack.json", "ch_hole_beta", try ReferenceClear.fromSlice(&.{
-        .{ .angle_deg = 7.5, .power = 0.75 },
-    }));
-
-    // Reorder levels in pack.json (beta before alpha) without touching reference_clears.json.
-    var reordered = try zlevel.format.PackManifest.init(alloc, gravity_sniper.level_adapter.GAME_ID, "Chapter 1");
-    defer reordered.deinit(alloc);
-    try reordered.addLevelPath(alloc, "beta.level.json");
-    try reordered.addLevelPath(alloc, "alpha.level.json");
-    try store.savePackJson("ch1/pack.json", &reordered);
-
-    // Content discovery must produce zero warnings and zero loose levels (ignoring reference_clears.json).
-    var disc = try store.discoverContent(.{ .build_catalog = true });
-    defer disc.deinit(alloc);
-    try testing.expectEqual(@as(usize, 0), disc.warnings.items.len);
-    try testing.expectEqual(@as(usize, 0), disc.loose_levels.items.len);
-    try testing.expectEqual(@as(usize, 1), disc.packs.items.len);
-    try testing.expectEqualStrings("ch_hole_beta", disc.packs.items[0].levels.items[0].id);
-    try testing.expectEqualStrings("ch_hole_alpha", disc.packs.items[0].levels.items[1].id);
-
-    // Each reordered level still resolves its exact clear by level.id.
-    var clears = try load(store, "ch1/pack.json");
-    defer clears.deinit(alloc);
-    try testing.expectApproxEqAbs(@as(f32, 7.5), clears.get(disc.packs.items[0].levels.items[0].id).?.slice()[0].angle_deg, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, -5.0), clears.get(disc.packs.items[0].levels.items[1].id).?.slice()[0].angle_deg, 1e-5);
+    try testing.expectEqualDeep(got_b.slice(), reloaded2.get("bh_02_second").?.slice());
 }
 
 test "reference_clear_storage - rejects missing, malformed, unsupported schema, and invalid shot bounds" {
@@ -467,12 +380,19 @@ test "reference_clear_storage - rejects missing, malformed, unsupported schema, 
         .allocator = alloc,
     };
 
-    // Missing sidecar -> NotFound.
-    try testing.expectError(error.NotFound, load(store, "missing/pack.json"));
-
-    // Malformed JSON -> InvalidJson.
-    try store.backend.writeAtomic(testing.io, alloc, "bad/reference_clears.json", "{ broken");
-    try testing.expectError(error.InvalidJson, load(store, "bad/pack.json"));
+    const clear = try ReferenceClear.fromSlice(&.{.{ .angle_deg = 0, .power = 0.6 }});
+    const cases = [_]struct { []const u8, anyerror }{
+        .{ "{ broken", error.InvalidJson },
+        .{ "{\"schema_version\":2,\"holes\":{}}", error.UnsupportedSchemaVersion },
+        .{ "{\"schema_version\":1,\"holes\":{\"a\":{}}}", error.MissingField },
+    };
+    for (cases) |case| {
+        try store.backend.writeAtomic(testing.io, alloc, FILENAME, case[0]);
+        try testing.expectError(case[1], upsertHole(store, "other", clear));
+        const unchanged = try store.backend.readAll(testing.io, alloc, FILENAME, .{});
+        defer alloc.free(unchanged);
+        try testing.expectEqualStrings(case[0], unchanged);
+    }
 
     // Unsupported schema_version.
     try testing.expectError(

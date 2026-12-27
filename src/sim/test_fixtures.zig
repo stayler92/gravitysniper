@@ -1,7 +1,7 @@
 //! Headless-testing-only course fixture set covering all 6 obstacle types and moving goals.
 //!
 //! Strictly excluded from runtime/shipped builds via `builtin.is_test` in `src/root.zig`;
-//! player courses are loaded exclusively from data-driven `.pack.json` + `.level.json` files.
+//! player courses are loaded exclusively from data-driven `campaign.json` and `.level.json` files.
 const std = @import("std");
 const types = @import("types.zig");
 const course = @import("course.zig");

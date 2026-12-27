@@ -47,15 +47,6 @@ pub const BrowserLevelItem = struct {
     valid: bool = true,
 };
 
-pub const BrowserPackItem = struct {
-    pack_path: []const u8,
-    dir_path: []const u8,
-    pack_id: []const u8,
-    name: []const u8,
-    chapter: u32 = 0,
-    levels: []const BrowserLevelItem = &.{},
-};
-
 pub const EditorView = if (!ENABLED) struct {} else struct {
     const zlevel = @import("zlevel_editor");
 
@@ -79,11 +70,8 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
     playtest_clear_saved: bool = false,
 
     active_file_path: ?[]const u8 = null,
-    active_pack_path: ?[]const u8 = null,
     overlay: EditorOverlay = .none,
-    browser_packs: []const BrowserPackItem = &.{},
-    browser_loose: []const BrowserLevelItem = &.{},
-    selected_browser_pack: usize = 0,
+    browser_levels: []const BrowserLevelItem = &.{},
 
     pinned_shot: PinnedShot,
     pinned_outcome: types.ShotOutcome,
@@ -105,7 +93,7 @@ pub const EditorView = if (!ENABLED) struct {} else struct {
 pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
     const zlevel = @import("zlevel_editor");
 
-    // Lifecycle & file/pack browser management
+    // Lifecycle & file browser management
     exit_editor,
     load_starter,
     open_menu,
@@ -113,13 +101,9 @@ pub const EditorEvent = if (!ENABLED) struct {} else union(enum) {
     toggle_browser,
     close_browser,
     refresh_library,
-    select_browser_pack: usize,
-    open_pack_level: struct { pack_idx: usize, level_idx: usize },
-    open_loose_level: usize,
+    open_level: usize,
     save_level,
-    create_level_in_pack: usize,
-    create_loose_level,
-    move_pack_level: struct { pack_idx: usize, level_idx: usize, delta: i32 },
+    create_level,
 
     // Tier 1: Playtest
     enter_playtest,

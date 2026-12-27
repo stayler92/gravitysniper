@@ -2,7 +2,13 @@
 
 **Teach one element at a time, then give each combination its own chapter.** A player who finishes Black Hole Solo should be able to predict which way a shot will bend. White Hole Solo then gives them a familiar shot where that prediction reverses. Save the first push–pull puzzle until every element has had a solo introduction.
 
-The campaign has **24 chapters and 74 holes**. Choose a chapter on the title screen to play it in order, or select any of its holes in Practice. The tables below link to the pack manifests.
+The campaign has **24 chapters and 74 holes**. Choose a chapter on the title screen to play it in order, or select any of its holes in Practice. The tables below link to the level folders.
+
+## Authoring and publication
+
+Create or open any `.level.json` under this directory in the editor. Save it with a unique, stable document ID and set its par. Saving a level leaves the [campaign](campaign.json) unchanged. To publish it, add its relative path to a chapter’s `levels` array using forward slashes. Chapter and hole numbers follow array order. Chapter par is the sum of the listed pars. Keep chapter IDs stable for existing leaderboards.
+
+After a clean under-par playtest with no aborts, use **SAVE CLEAR** to verify the recording from the default pose and update [reference clears](reference_clears.json). Each ID has one solution, even across folder moves. Both legacy custom files declare `custom_01`, so saving a clear for either replaces the shared entry.
 
 | Chapters | Design goal |
 | --- | --- |
@@ -34,17 +40,17 @@ Start each chapter with a generous example. Change one property on the next hole
 
 | Chapter | Holes | Par | Opening hole | Variation | Final test |
 | --- | ---: | ---: | --- | --- | --- |
-| [01 · Black Hole Solo](01_black_hole/pack.json) | 5 | 13 | Pull a shot around a wall | Change power, then skim a stronger core | Pass between two wells and bend around a third |
-| [02 · White Hole Solo](02_white_hole/pack.json) | 5 | 13 | Push a shot away from a core | Change distance, then power | Thread offset repulsors without being pushed into a wall |
-| [03 · Reflector Solo](03_reflector/pack.json) | 3 | 7 | Bank off a long horizontal face | Tilt the face and move the contact point | Link two banks around a blind corner |
-| [04 · Wormhole Solo](04_wormhole/pack.json) | 3 | 7 | Cross a solid divider through one pair | Offset the goal to reveal how the exit keeps the entry heading | Line up two successive pairs |
-| [05 · Accelerator Solo](05_accelerator/pack.json) | 2 | 4 | Cross a broad boost strip | Repeat the line through a longer strip at the same rate | Compare arrival times at the same launch power |
-| [06 · Decelerator Solo](06_decelerator/pack.json) | 3 | 7 | Cross a short drag strip | Extend the strip until a soft shot expires | Choose enough power to reach a distant goal in time |
-| [07 · Breakable Block](07_breakable_block/pack.json) | 3 | 11 | Break a one-hit screen, then shoot through | Compare a thick one-hit block with a thin two-hit block | Choose which half of a large goal to expose for fewer strokes |
-| [08 · Reinforced Target](08_reinforced_target/pack.json) | 2 | 7 | Hit a two-HP goal once and see it survive | Repeat the same aim to finish it | Recognise how many strokes a three-HP goal requires |
-| [09 · Multiple Targets](09_multiple_targets/pack.json) | 3 | 10 | Clear two widely separated goals | Place one directly behind the other | Find three distinct firing lines through wall gaps |
-| [10 · Patrol](10_patrol/pack.json) | 3 | 8 | Lead a slowly travelling target | Compare the turnaround with the faster middle of its path | Fire through a passing gap between moving walls |
-| [11 · Orbit](11_orbit/pack.json) | 3 | 7 | Intercept a goal on a wide circle | Reverse its direction in a familiar layout | Pick the visible arc and lead the goal through a fixed gap |
+| [01 · Black Hole Solo](01_black_hole/) | 5 | 13 | Pull a shot around a wall | Change power, then skim a stronger core | Pass between two wells and bend around a third |
+| [02 · White Hole Solo](02_white_hole/) | 5 | 13 | Push a shot away from a core | Change distance, then power | Thread offset repulsors without being pushed into a wall |
+| [03 · Reflector Solo](03_reflector/) | 3 | 7 | Bank off a long horizontal face | Tilt the face and move the contact point | Link two banks around a blind corner |
+| [04 · Wormhole Solo](04_wormhole/) | 3 | 7 | Cross a solid divider through one pair | Offset the goal to reveal how the exit keeps the entry heading | Line up two successive pairs |
+| [05 · Accelerator Solo](05_accelerator/) | 2 | 4 | Cross a broad boost strip | Repeat the line through a longer strip at the same rate | Compare arrival times at the same launch power |
+| [06 · Decelerator Solo](06_decelerator/) | 3 | 7 | Cross a short drag strip | Extend the strip until a soft shot expires | Choose enough power to reach a distant goal in time |
+| [07 · Breakable Block](07_breakable_block/) | 3 | 11 | Break a one-hit screen, then shoot through | Compare a thick one-hit block with a thin two-hit block | Choose which half of a large goal to expose for fewer strokes |
+| [08 · Reinforced Target](08_reinforced_target/) | 2 | 7 | Hit a two-HP goal once and see it survive | Repeat the same aim to finish it | Recognise how many strokes a three-HP goal requires |
+| [09 · Multiple Targets](09_multiple_targets/) | 3 | 10 | Clear two widely separated goals | Place one directly behind the other | Find three distinct firing lines through wall gaps |
+| [10 · Patrol](10_patrol/) | 3 | 8 | Lead a slowly travelling target | Compare the turnaround with the faster middle of its path | Fire through a passing gap between moving walls |
+| [11 · Orbit](11_orbit/) | 3 | 7 | Intercept a goal on a wide circle | Reverse its direction in a familiar layout | Pick the visible arc and lead the goal through a fixed gap |
 
 Keep 05 and 08 to two short demonstrations apiece. A boost preserves heading and a stationary reinforced goal accepts repeated shots. The stronger decisions come later when arrival time or repeatability matters.
 
@@ -102,16 +108,16 @@ A speed change alone cannot alter a static bank angle, portal heading or damage.
 
 ## Combination chapters
 
-Each numbered pair has a three-hole pack. Open with both effects easy to see, vary their order or relative strength, then ask the player to choose a solution. Keep the element set constant across all three holes. Each row below links two consecutive chapters through a shared lesson.
+Each numbered pair has a three-hole chapter. Open with both effects easy to see, vary their order or relative strength, then ask the player to choose a solution. Keep the element set constant across all three holes. Each row below links two consecutive chapters through a shared lesson.
 
 | Order | First chapter | Next chapter | What carries over |
 | --- | --- | --- | --- |
-| 12 → 13 | [Push and Pull](12_push_and_pull/pack.json) · Black Hole × White Hole | [Mirror Gate](13_mirror_gate/pack.json) · Reflector × Wormhole | Read the shot in two stages. Move from continuous bends to a precise contact point and exit heading. |
-| 14 → 15 | [Bent Light](14_bent_light/pack.json) · Black Hole × Reflector | [Escape Velocity](15_escape_velocity/pack.json) · White Hole × Wormhole | Predict where a curve will meet a small surface or opening. |
-| 16 → 17 | [Slingshot](16_slingshot/pack.json) · Black Hole × Accelerator | [Capture](17_capture/pack.json) · Black Hole × Decelerator | Reuse the same well and tee. Shift the goal from the shallow route to the deep hook. |
-| 18 → 19 | [Breach](18_breach/pack.json) · Breakable Block × Multiple Targets | [Encore](19_encore/pack.json) · Reinforced Target × Patrol | Plan several strokes. First change the board, then learn to repeat a shot on a changing board. |
-| 20 → 21 | [Fast Forward](20_fast_forward/pack.json) · Accelerator × Patrol | [Slow Motion](21_slow_motion/pack.json) · Decelerator × Patrol | Repeat a crossing target with the same period. Change how far ahead to aim. |
-| 22 → 23 | [Wandering Stars](22_wandering_stars/pack.json) · Black Hole × Patrol | [Lunar Banks](23_lunar_banks/pack.json) · Reflector × Orbit | Move the source of the bend, then move the destination of a bank. |
+| 12 → 13 | [Push and Pull](12_push_and_pull/) · Black Hole × White Hole | [Mirror Gate](13_mirror_gate/) · Reflector × Wormhole | Read the shot in two stages. Move from continuous bends to a precise contact point and exit heading. |
+| 14 → 15 | [Bent Light](14_bent_light/) · Black Hole × Reflector | [Escape Velocity](15_escape_velocity/) · White Hole × Wormhole | Predict where a curve will meet a small surface or opening. |
+| 16 → 17 | [Slingshot](16_slingshot/) · Black Hole × Accelerator | [Capture](17_capture/) · Black Hole × Decelerator | Reuse the same well and tee. Shift the goal from the shallow route to the deep hook. |
+| 18 → 19 | [Breach](18_breach/) · Breakable Block × Multiple Targets | [Encore](19_encore/) · Reinforced Target × Patrol | Plan several strokes. First change the board, then learn to repeat a shot on a changing board. |
+| 20 → 21 | [Fast Forward](20_fast_forward/) · Accelerator × Patrol | [Slow Motion](21_slow_motion/) · Decelerator × Patrol | Repeat a crossing target with the same period. Change how far ahead to aim. |
+| 22 → 23 | [Wandering Stars](22_wandering_stars/) · Black Hole × Patrol | [Lunar Banks](23_lunar_banks/) · Reflector × Orbit | Move the source of the bend, then move the destination of a bank. |
 
 ### Chapter 12 · Push and Pull
 
@@ -121,17 +127,17 @@ Each numbered pair has a three-hole pack. Open with both effects easy to see, va
 
 ### First three-element chapter
 
-[24 · Gravity Sniper](24_gravity_sniper/pack.json) combines **Black Hole × Accelerator × Patrol**. It brings together 16, 20 and 22. Start with a stationary well and a patrolling goal. The boost changes both the amount of bend and the arrival time. Next, put the well on patrol and fix the goal. Finish by moving the boost strip across the approach so the launch window determines how much speed the shot gains.
+[24 · Gravity Sniper](24_gravity_sniper/) combines **Black Hole × Accelerator × Patrol**. It brings together 16, 20 and 22. Start with a stationary well and a patrolling goal. The boost changes both the amount of bend and the arrival time. Next, put the well on patrol and fix the goal. Finish by moving the boost strip across the approach so the launch window determines how much speed the shot gains.
 
 Use the same prerequisite rule for later triples. Teach every constituent pair first. If a pair is on hold, defer the triple until there is a reason to teach that pair.
 
 ## Playtest checks
 
-Run `zig build test` after editing a pack. The [campaign replay](../src/platform/campaign_test.zig) loads the shipped manifests and clears each hole under par using aim, power and fire inputs. If you change a route, check the new shot and update its replay. Each `shot` records aim ticks and power ticks relative to the starting pose, then the launch tick measured from the start of the hole.
+Run `zig build test` after editing a level or the campaign. The [campaign replay](../src/platform/campaign_test.zig) checks every listed hole under default and varied controls. Each shot records `angle_deg`, `power` and optionally `release_tick`. Unpublished levels may have solutions too. Remove a solution when the last document declaring its ID is deleted.
 
 - **Readability.** After one miss, can a player say what to change about aim, power, launch time or shot order? Use the previous trail to compare attempts.
 - **Necessity.** Remove one element at a time and replay the intended shot. Look for a change in route, arrival window or strokes. Check for a simpler direct shot that bypasses the lesson. For the accelerator demonstration, measure travel time.
 - **Fairness.** Check a small range of nearby angles, powers and launch times. Start generously. Tighten one variable at a time.
 - **Completion.** The [shot search](../src/sim/course.zig) finds a hit on any target. Play through every required hit and destroyed block before setting par. Each hit removes one HP from a target or breakable block and ends the shot. Allow for the minimum required strokes plus room to learn.
 
-The [level schema](../src/sim/level_adapter.zig) lists available properties. The [physics kernel](../src/sim/physics.zig) defines how they interact. Loose custom levels are outside the chapter sequence.
+The [level schema](../src/sim/level_adapter.zig) lists available properties. The [physics kernel](../src/sim/physics.zig) defines how they interact. Only listed levels enter the chapter sequence.

@@ -1,7 +1,6 @@
-//! Game-agnostic 2D level and course-pack format module.
+//! Game-agnostic 2D level format module.
 pub const document = @import("document.zig");
 pub const schema = @import("schema.zig");
-pub const pack = @import("pack.zig");
 pub const json = @import("json.zig");
 pub const validate = @import("validate.zig");
 
@@ -27,8 +26,6 @@ pub const LinkRule = schema.LinkRule;
 pub const EntityKindDef = schema.EntityKindDef;
 pub const Schema = schema.Schema;
 
-pub const PackManifest = pack.PackManifest;
-
 pub const Severity = validate.Severity;
 pub const DiagnosticCode = validate.DiagnosticCode;
 pub const Diagnostic = validate.Diagnostic;
@@ -38,7 +35,6 @@ pub const validateLevel = validate.validateLevel;
 test {
     _ = document;
     _ = schema;
-    _ = pack;
     _ = json;
     _ = validate;
 }

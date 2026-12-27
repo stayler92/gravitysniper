@@ -21,7 +21,7 @@ Aim from a fixed tee, dial in launch power, and bend shots through a neon playfi
 
 ### Chapter progression
 
-Choose from **24 chapters and 74 holes** on the title screen. Start with [Black Hole Solo](levels/01_black_hole/pack.json) to learn how power changes a curve. Later chapters combine bank shots, portals, moving goals and destructible cover. The [chapter guide](levels/README.md) lists each pack and the skills it teaches.
+Choose from **24 chapters and 74 holes** on the title screen. Start with [Black Hole Solo](levels/01_black_hole/) to learn how power changes a curve. Later chapters combine bank shots, portals, moving goals and destructible cover. The [chapter guide](levels/README.md) lists each chapter and the skills it teaches.
 
 ### Default Controls
 

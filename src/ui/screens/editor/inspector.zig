@@ -148,9 +148,6 @@ fn buildLevelInspector(ui: *UiShell, view: EditorView) void {
     } else {
         clay.textStatic("Path: Unsaved (Save creates in levels/)", theme.mutedText());
     }
-    if (view.active_pack_path) |pp| {
-        clay.text(ui.fmt("Pack: {s}", .{pp}), theme.mutedText());
-    }
 
     const par = view.level.getIntMeta("par", 3);
     if (ew.stepperRow(ui, "ed_meta_par", "Par", ui.fmt("{d}", .{par}))) |delta| {
