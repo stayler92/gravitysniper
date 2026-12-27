@@ -210,6 +210,7 @@ pub fn packLiveWorldBodies(
 pub const SniperControlSystem = struct {
     pub fn run(
         ctx: SimCtx,
+        config_s: ecs.ReadSingleton(SimConfig),
         input_s: ecs.WriteSingleton(SimInput),
         run_s: ecs.WriteSingleton(RunState),
         trail_s: ecs.WriteSingleton(TrailBuffer),
@@ -220,6 +221,7 @@ pub const SniperControlSystem = struct {
         projectiles: ecs.Read(Projectile),
         cmds: *ecs.Commands(ProjectileSpawnStores),
     ) !void {
+        const sim_cfg = config_s.get();
         const inp_ptr = input_s.getMut();
         const inp = inp_ptr.*;
         inp_ptr.fire = false;
@@ -261,14 +263,18 @@ pub const SniperControlSystem = struct {
             pos.x = types.SNIPER_RAIL_X;
             pos.y = std.math.clamp(sniper.tee_y, types.SNIPER_MIN_Y, types.SNIPER_MAX_Y);
 
-            if (has_projectile and Projectile.windingUp(projectiles.values())) continue;
+            if (has_projectile and Projectile.windingUp(projectiles.values())) {
+                sniper.aim_ramp.reset();
+                continue;
+            }
 
-            // Aim angle rotation clamped to forward-facing arc.
-            var aim_dir: f32 = 0.0;
-            if (inp.aim_ccw) aim_dir -= 1.0;
-            if (inp.aim_cw) aim_dir += 1.0;
+            // Aim angle rotation with hold ramp-up, clamped to forward-facing arc.
+            var aim_dir: i8 = 0;
+            if (inp.aim_ccw) aim_dir -= 1;
+            if (inp.aim_cw) aim_dir += 1;
+            const aim_delta = sniper.aim_ramp.step(aim_dir, ctx.dt, sim_cfg.aim);
             sniper.aim_angle = std.math.clamp(
-                sniper.aim_angle + aim_dir * types.AIM_ROTATE_SPEED * ctx.dt,
+                sniper.aim_angle + aim_delta,
                 types.AIM_MIN_ANGLE,
                 types.AIM_MAX_ANGLE,
             );
@@ -292,7 +298,7 @@ pub const SniperControlSystem = struct {
                 }
             }
 
-            if (aim_dir != 0.0) {
+            if (aim_dir != 0) {
                 sim_log.trace(.sniper, "pose y={d:.1} angle={d:.3} power={d:.3}", .{
                     pos.y,
                     sniper.aim_angle,

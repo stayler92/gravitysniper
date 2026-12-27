@@ -150,6 +150,7 @@ pub const Sniper = struct {
     tee_y: f32 = 360.0,
     aim_angle: f32 = 0.0,
     prev_aim_angle: f32 = 0.0,
+    aim_ramp: types.AxisRamp = .{},
     power: f32 = types.DEFAULT_POWER,
 };
 
@@ -321,6 +322,7 @@ pub const RenderEvents = struct {
 /// Universal simulation configuration (no difficulty tiers or handicaps).
 pub const SimConfig = struct {
     gravity: types.GravityParams = .{},
+    aim: types.AimParams = .{},
 };
 
 /// Fixed-timestep simulation timing for the active hole.

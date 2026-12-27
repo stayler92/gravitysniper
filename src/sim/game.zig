@@ -211,11 +211,20 @@ pub const Game = struct {
         return self.simConfig().gravity;
     }
 
+    pub fn aimParams(self: *const Game) types.AimParams {
+        return self.simConfig().aim;
+    }
+
     /// Updates runtime gravity parameters (for headless tests / debug sessions) and refreshes aim ray.
     pub fn setGravityParams(self: *Game, params: types.GravityParams) void {
         const cfg = self.world.stores.sim_config.getMut();
         cfg.gravity = params.clamped();
         self.recomputePreviewNow();
+    }
+
+    /// Updates runtime launcher aim ramp parameters (clamped to valid bounds).
+    pub fn setAimParams(self: *Game, params: types.AimParams) void {
+        self.world.stores.sim_config.getMut().aim = params.clamped();
     }
 
     fn recomputePreviewNow(self: *Game) void {
@@ -376,6 +385,7 @@ pub const Game = struct {
             }
             if (pose.aim_angle) |angle| {
                 sniper.aim_angle = std.math.clamp(angle, types.AIM_MIN_ANGLE, types.AIM_MAX_ANGLE);
+                sniper.aim_ramp.reset();
             }
             sniper.prev_aim_angle = sniper.aim_angle;
             if (pose.power) |power| {
@@ -1057,4 +1067,90 @@ test "Abort during windup emits no release or ghost and restoring resumes the sa
     _ = try game.stepFrame(types.FIXED_DT);
     try testing.expect(snap.projectile.inFlight());
     try testing.expectEqual(1, countReleases(snap));
+}
+
+fn stepTickAndAngle(game: *Game) !f32 {
+    _ = try game.stepTick();
+    try game.refreshSnapshot(1.0);
+    return game.renderSnapshot().sniper.aim_angle;
+}
+
+test "Game - launcher aiming ramps up on hold, resets on release/reverse/windup, and honors AimParams & Snapshot" {
+    var game = try initTestGame(testing.allocator);
+    defer game.deinit();
+
+    try game.startPracticeSpec(makeOpenGoalHole(1, 360.0, 2));
+
+    // 1. Default AimParams: small initial tap step, accelerating continuously up to max speed.
+    game.setInput(.{ .aim_cw = true });
+    const first_step = try stepTickAndAngle(&game);
+    try testing.expect(first_step > 0.0);
+    try testing.expect(std.math.radiansToDegrees(first_step) < 0.25);
+
+    var prev_angle = first_step;
+    var prev_delta = first_step;
+    for (1..40) |_| {
+        const cur = try stepTickAndAngle(&game);
+        const delta = cur - prev_angle;
+        try testing.expect(delta >= prev_delta - 1e-6);
+        prev_delta = delta;
+        prev_angle = cur;
+    }
+    const max_step = game.aimParams().max_speed * types.FIXED_DT;
+    try testing.expectApproxEqAbs(max_step, prev_delta, 1e-5);
+
+    // 2. Reversing direction immediately resets ramp to fine initial step (no overshoot momentum).
+    game.setInput(.{ .aim_ccw = true });
+    const after_rev = try stepTickAndAngle(&game);
+    const rev_delta = prev_angle - after_rev;
+    try testing.expectApproxEqAbs(first_step, rev_delta, 1e-6);
+
+    // 3. Releasing resets ramp; holding both directions cancels and resets ramp.
+    for (0..25) |_| _ = try game.stepTick();
+    try game.refreshSnapshot(1.0);
+    const before_cancel = game.renderSnapshot().sniper.aim_angle;
+    game.setInput(.{ .aim_ccw = true, .aim_cw = true });
+    try testing.expectApproxEqAbs(before_cancel, try stepTickAndAngle(&game), 1e-6);
+
+    game.setInput(.{ .aim_cw = true });
+    try testing.expectApproxEqAbs(first_step, (try stepTickAndAngle(&game)) - before_cancel, 1e-6);
+
+    // 4. Snapshot captures & restores mid-ramp state identically.
+    for (0..15) |_| _ = try game.stepTick();
+    try game.refreshSnapshot(1.0);
+    var checkpoint: Game.Snapshot = .empty;
+    defer checkpoint.deinit(testing.allocator);
+    try checkpoint.capture(testing.allocator, &game);
+
+    const before_next = game.renderSnapshot().sniper.aim_angle;
+    const expected_step = (try stepTickAndAngle(&game)) - before_next;
+    try testing.expect(expected_step > first_step * 1.5);
+
+    game.setInput(.{});
+    _ = try game.stepTick();
+    try checkpoint.restore(&game);
+    game.setInput(.{ .aim_cw = true });
+    try testing.expectApproxEqAbs(expected_step, (try stepTickAndAngle(&game)) - before_next, 1e-6);
+
+    // 5. Firing triggers windup, which resets aim_ramp so post-windup aiming starts fine again.
+    try game.setSniperPose(.{ .aim_angle = 0.0, .power = 0.0 });
+    game.setInput(.{ .aim_cw = true });
+    for (0..30) |_| _ = try game.stepTick();
+    game.setInput(.{ .aim_cw = true, .fire = true });
+    const locked_angle = try stepTickAndAngle(&game); // commits shot on this tick
+    game.setInput(.{ .aim_cw = true });
+    const windup = types.windupTicks(0.0, types.FIXED_DT);
+    for (0..windup - 1) |_| {
+        try testing.expectApproxEqAbs(locked_angle, try stepTickAndAngle(&game), 1e-6);
+    }
+    // On the release tick, SniperControlSystem still sees windup before ProjectilePhysicsSystem clears it;
+    // on the following tick, aiming resumes cleanly from the reset ramp.
+    try testing.expectApproxEqAbs(locked_angle, try stepTickAndAngle(&game), 1e-6);
+    try testing.expectApproxEqAbs(first_step, (try stepTickAndAngle(&game)) - locked_angle, 1e-6);
+
+    // 6. Varied AimParams (including linear ramp_duration = 0.0) work through setAimParams.
+    try game.startPracticeSpec(makeOpenGoalHole(1, 360.0, 2));
+    game.setAimParams(.{ .min_speed = 0.4, .max_speed = 1.6, .ramp_duration = 0.0 });
+    game.setInput(.{ .aim_cw = true });
+    try testing.expectApproxEqAbs(@as(f32, 1.6) * types.FIXED_DT, try stepTickAndAngle(&game), 1e-6);
 }

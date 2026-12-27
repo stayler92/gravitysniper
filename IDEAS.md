@@ -34,3 +34,7 @@ A parking lot for gravity well variants, player abilities, scoring hooks, and ga
 - **Shareable / Daily Seeds**: Deterministic `u64` procedural seeds so players can share tricky stages or compete on the same daily sequence.
 - **Ghost Replay / Killcam**: Slow-motion replay of the winning shot with full trajectory trail and grazing highlights.
 - **Sandbox / Field Editor**: Place custom wells, motion paths, and targets to craft and share puzzle shots.
+
+## Tooling & Testing
+
+- **Headless CLI Campaign Solver & Batch Reporter**: A `zig build` CLI runner that replays all chapters without stopping on the first failure (printing every broken hole in one pass) and reuses `course.findWinningShot` to suggest replacement clears for broken single-shot holes after level or physics edits.

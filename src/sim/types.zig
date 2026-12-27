@@ -15,7 +15,11 @@ pub const SNIPER_BARREL_LEN: f32 = 28.0;
 /// Aiming angular limits (radians, 0 = straight right, negative = up, positive = down).
 pub const AIM_MIN_ANGLE: f32 = -1.25; // ~-71.6 deg
 pub const AIM_MAX_ANGLE: f32 = 1.25; // ~+71.6 deg
-pub const AIM_ROTATE_SPEED: f32 = 1.65; // radians / sec
+
+/// Aiming rotation ramp defaults (radians / sec and ramp-up duration in seconds).
+pub const AIM_MIN_ROTATE_SPEED: f32 = 0.20; // ~11.5 deg/s for fine micro-adjustments
+pub const AIM_MAX_ROTATE_SPEED: f32 = 2.20; // ~126 deg/s for fast wide sweeps
+pub const AIM_RAMP_DURATION: f32 = 0.55; // continuous hold time to reach max speed
 
 /// Pre-set launch power bounds and continuous adjustment rate.
 pub const MIN_LAUNCH_SPEED: f32 = 260.0;
@@ -106,6 +110,105 @@ pub const GravityParams = struct {
             @abs(a.min_accel - b.min_accel) < 1e-3 and
             @abs(a.max_accel - b.max_accel) < 1e-3 and
             @abs(a.mass_scale - b.mass_scale) < 1e-3;
+    }
+};
+
+/// Runtime-tunable launcher aiming rotation ramp parameters.
+/// Angular speed starts at `min_speed` for easy micro-adjustments and eases up
+/// quadratically (`min + (max - min) * u^2`) to `max_speed` over `ramp_duration`.
+pub const AimParams = struct {
+    min_speed: f32 = AIM_MIN_ROTATE_SPEED,
+    max_speed: f32 = AIM_MAX_ROTATE_SPEED,
+    ramp_duration: f32 = AIM_RAMP_DURATION,
+
+    pub const defaults: AimParams = .{};
+
+    pub const MIN_SPEED_BOUND: f32 = 0.05;
+    pub const MAX_SPEED_BOUND: f32 = 6.0;
+    pub const MIN_RAMP_DURATION: f32 = 0.0;
+    pub const MAX_RAMP_DURATION: f32 = 3.0;
+
+    pub fn clamped(self: AimParams) AimParams {
+        const min_s = std.math.clamp(self.min_speed, MIN_SPEED_BOUND, MAX_SPEED_BOUND);
+        const max_s = std.math.clamp(@max(self.max_speed, min_s), MIN_SPEED_BOUND, MAX_SPEED_BOUND);
+        return .{
+            .min_speed = min_s,
+            .max_speed = max_s,
+            .ramp_duration = std.math.clamp(self.ramp_duration, MIN_RAMP_DURATION, MAX_RAMP_DURATION),
+        };
+    }
+
+    pub fn approxEql(a: AimParams, b: AimParams) bool {
+        return @abs(a.min_speed - b.min_speed) < 1e-4 and
+            @abs(a.max_speed - b.max_speed) < 1e-4 and
+            @abs(a.ramp_duration - b.ramp_duration) < 1e-4;
+    }
+
+    /// Instantaneous angular speed (rad/s) after holding continuously for `hold_time` seconds.
+    pub fn speedAt(self: AimParams, hold_time: f32) f32 {
+        const p = self.clamped();
+        if (p.ramp_duration <= 0.0 or hold_time >= p.ramp_duration) return p.max_speed;
+        const t = @max(@as(f32, 0.0), hold_time);
+        const u = t / p.ramp_duration;
+        return p.min_speed + (p.max_speed - p.min_speed) * (u * u);
+    }
+
+    /// Exact analytical angular displacement (radians, non-negative) integrated over
+    /// `[hold_time, hold_time + dt]`, keeping aim motion independent of fixed timestep size.
+    pub fn stepDistance(self: AimParams, hold_time: f32, dt: f32) f32 {
+        if (dt <= 0.0) return 0.0;
+        const p = self.clamped();
+        if (p.ramp_duration <= 0.0) return p.max_speed * dt;
+
+        const t0 = @max(@as(f32, 0.0), hold_time);
+        const t1 = t0 + dt;
+        const a = @min(t0, p.ramp_duration);
+        const b = @min(t1, p.ramp_duration);
+
+        var dist: f32 = 0.0;
+        if (b > a) {
+            const n0 = a / p.ramp_duration;
+            const n1 = b / p.ramp_duration;
+            const ramp_span = p.max_speed - p.min_speed;
+            dist += p.min_speed * (b - a) +
+                ramp_span * p.ramp_duration * (n1 * n1 * n1 - n0 * n0 * n0) / 3.0;
+        }
+        const sat_dt = @max(t1, p.ramp_duration) - @max(t0, p.ramp_duration);
+        if (sat_dt > 0.0) {
+            dist += p.max_speed * sat_dt;
+        }
+        return dist;
+    }
+};
+
+/// Continuous directional hold state for a ramped digital input axis.
+/// Releasing or reversing immediately resets the ramp so micro-adjustments
+/// never inherit momentum from a prior sweep.
+pub const AxisRamp = struct {
+    dir: i8 = 0,
+    hold_time: f32 = 0.0,
+
+    pub fn reset(self: *AxisRamp) void {
+        self.dir = 0;
+        self.hold_time = 0.0;
+    }
+
+    /// Advances the ramp by `dt` for signed input direction (`< 0`, `0`, `> 0`)
+    /// and returns the signed displacement for this tick.
+    pub fn step(self: *AxisRamp, dir: i8, dt: f32, params: AimParams) f32 {
+        const sign: i8 = std.math.sign(dir);
+        if (sign == 0 or dt <= 0.0) {
+            self.reset();
+            return 0.0;
+        }
+        if (sign != self.dir) {
+            self.dir = sign;
+            self.hold_time = 0.0;
+        }
+        const clamped_params = params.clamped();
+        const dist = clamped_params.stepDistance(self.hold_time, dt);
+        self.hold_time = @min(self.hold_time + dt, clamped_params.ramp_duration);
+        return @as(f32, @floatFromInt(sign)) * dist;
     }
 };
 
@@ -627,4 +730,63 @@ test "sanitizePackId preserves valid IDs, strips delimiters, and falls back when
     try testing.expectEqualStrings("badidhere", sanitizePackId("bad|id\n\r here").slice());
     try testing.expectEqualStrings("pack", sanitizePackId("").slice());
     try testing.expectEqualStrings("pack", sanitizePackId("||| \n\r\t").slice());
+}
+
+test "AimParams & AxisRamp - fine start, smooth ramp, max speed saturation, and dt invariance" {
+    const testing = std.testing;
+    const p = AimParams.defaults;
+
+    // Clamping enforces bounds and max_speed >= min_speed.
+    const bad: AimParams = .{ .min_speed = 1.5, .max_speed = 0.5, .ramp_duration = -2.0 };
+    const fixed = bad.clamped();
+    try testing.expectApproxEqAbs(@as(f32, 1.5), fixed.min_speed, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 1.5), fixed.max_speed, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), fixed.ramp_duration, 1e-5);
+
+    // Speed eases monotonically from min_speed to max_speed over ramp_duration.
+    try testing.expectApproxEqAbs(p.min_speed, p.speedAt(0.0), 1e-5);
+    try testing.expect(p.speedAt(p.ramp_duration * 0.5) > p.min_speed);
+    try testing.expect(p.speedAt(p.ramp_duration * 0.5) < (p.min_speed + p.max_speed) * 0.5); // quadratic ease-in stays slower early
+    try testing.expectApproxEqAbs(p.max_speed, p.speedAt(p.ramp_duration), 1e-5);
+    try testing.expectApproxEqAbs(p.max_speed, p.speedAt(p.ramp_duration * 2.0), 1e-5);
+
+    // Single tick at 60 Hz starts near min_speed (sub-degree precision), and later ticks accelerate.
+    var ramp60: AxisRamp = .{};
+    const d1 = ramp60.step(1, FIXED_DT, p);
+    try testing.expect(d1 > 0.0);
+    try testing.expect(std.math.radiansToDegrees(d1) < 0.25);
+
+    var prev_d = d1;
+    var total60 = d1;
+    for (1..60) |_| {
+        const d = ramp60.step(1, FIXED_DT, p);
+        try testing.expect(d >= prev_d - 1e-6);
+        prev_d = d;
+        total60 += d;
+    }
+    // After ramp_duration has elapsed, tick step matches max_speed * dt.
+    try testing.expectApproxEqAbs(p.max_speed * FIXED_DT, prev_d, 1e-5);
+
+    // Analytical integration keeps total displacement invariant across fixed timestep sizes (60 Hz vs 120 Hz).
+    var ramp120: AxisRamp = .{};
+    var total120: f32 = 0.0;
+    for (0..120) |_| {
+        total120 += ramp120.step(1, FIXED_DT * 0.5, p);
+    }
+    try testing.expectApproxEqAbs(total60, total120, 1e-4);
+
+    // Immediate direction reversal resets ramp without carrying momentum.
+    const rev_d = ramp60.step(-1, FIXED_DT, p);
+    try testing.expectApproxEqAbs(-d1, rev_d, 1e-6);
+
+    // Release resets ramp so repeated taps stay fine-grained.
+    try testing.expectApproxEqAbs(@as(f32, 0.0), ramp60.step(0, FIXED_DT, p), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), ramp60.hold_time, 1e-6);
+    try testing.expectEqual(@as(i8, 0), ramp60.dir);
+    try testing.expectApproxEqAbs(d1, ramp60.step(1, FIXED_DT, p), 1e-6);
+
+    // Zero ramp_duration degenerates cleanly to linear max_speed movement.
+    const linear: AimParams = .{ .min_speed = 0.2, .max_speed = 1.5, .ramp_duration = 0.0 };
+    var lin_ramp: AxisRamp = .{};
+    try testing.expectApproxEqAbs(@as(f32, 1.5) * FIXED_DT, lin_ramp.step(1, FIXED_DT, linear), 1e-6);
 }

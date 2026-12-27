@@ -4,12 +4,18 @@ const sim = @import("gravity_sniper");
 const storage = @import("content_storage.zig");
 const expect = std.testing.expect;
 
-// Signed ticks of aim and power from the initial pose. Positive means clockwise
-// and power up. Each tick specifies the desired release time since the hole loaded.
-const Shot = struct { aim: i32, power: i32, tick: usize };
+// Signed ticks of continuous aim hold (with an optional fine tap after a
+// 1-tick release to reset the ramp) and power adjustment relative to the
+// current pose. Positive means clockwise and power up. Each tick specifies the
+// desired release time since the hole loaded.
+const Shot = struct { aim: i32, fine: i32 = 0, power: i32, tick: usize };
 
 fn shot(aim: i32, power: i32, tick: usize) Shot {
     return .{ .aim = aim, .power = power, .tick = tick };
+}
+
+fn shotFine(aim: i32, fine: i32, power: i32, tick: usize) Shot {
+    return .{ .aim = aim, .fine = fine, .power = power, .tick = tick };
 }
 
 const Chapter = struct { id: []const u8, holes: []const []const Shot };
@@ -18,37 +24,37 @@ const chapters = [_]Chapter{
     .{
         .id = "01_black_hole",
         .holes = &.{
-            &.{shot(-10, 8, 60)}, // First Pull
-            &.{shot(3, 8, 60)}, // Power & Curve
-            &.{shot(2, -28, 60)}, // Event Horizon Hook
-            &.{shot(-12, 0, 60)}, // Binary S-Curve
-            &.{shot(3, -35, 60)}, // Lagrange Needle
+            &.{shot(-26, 8, 60)}, // First Pull
+            &.{shot(15, 8, 60)}, // Power & Curve
+            &.{shot(12, -28, 60)}, // Event Horizon Hook
+            &.{shotFine(-28, -4, 0, 60)}, // Binary S-Curve
+            &.{shot(15, -35, 60)}, // Lagrange Needle
         },
     },
     .{
         .id = "02_white_hole",
         .holes = &.{
-            &.{shot(2, 0, 60)}, // First Push
-            &.{shot(1, 24, 60)}, // Wide Berth
+            &.{shot(12, 0, 60)}, // First Push
+            &.{shot(7, 24, 60)}, // Wide Berth
             &.{shot(0, 24, 60)}, // Punch Through
-            &.{shot(2, 0, 60)}, // Crosswind
-            &.{shot(-1, 8, 60)}, // Off Centre
+            &.{shot(12, 0, 60)}, // Crosswind
+            &.{shot(-7, 8, 60)}, // Off Centre
         },
     },
     .{
         .id = "03_reflector",
         .holes = &.{
-            &.{shot(-20, 0, 60)}, // Backboard
-            &.{shot(-19, 0, 60)}, // Bevel
-            &.{shot(-28, 0, 60)}, // Blind Corner
+            &.{shot(-35, 0, 60)}, // Backboard
+            &.{shot(-34, 0, 60)}, // Bevel
+            &.{shot(-41, 0, 60)}, // Blind Corner
         },
     },
     .{
         .id = "04_wormhole",
         .holes = &.{
             &.{shot(0, 0, 60)}, // Fold Space
-            &.{shot(-9, 0, 60)}, // Exit Vector
-            &.{shot(9, 0, 60)}, // Double Exposure
+            &.{shot(-25, 0, 60)}, // Exit Vector
+            &.{shot(25, 0, 60)}, // Double Exposure
         },
     },
     .{
@@ -63,150 +69,150 @@ const chapters = [_]Chapter{
         .holes = &.{
             &.{shot(0, 0, 60)}, // Soft Landing
             &.{shot(0, 0, 60)}, // Dead Calm
-            &.{shot(-13, 24, 60)}, // Last Second
+            &.{shot(-29, 24, 60)}, // Last Second
         },
     },
     .{
         .id = "07_breakable_block",
         .holes = &.{
             &.{ shot(0, 0, 60), shot(0, 0, 180) }, // First Crack
-            &.{ shot(-10, 0, 60), shot(-10, 0, 180), shot(-10, 0, 300), shot(-10, 0, 420) }, // Thin Ice
-            &.{ shot(1, 0, 60), shot(1, 0, 180) }, // Fault Line
+            &.{ shot(-26, 0, 60), shot(0, 0, 180), shot(0, 0, 300), shot(0, 0, 420) }, // Thin Ice
+            &.{ shot(7, 0, 60), shot(0, 0, 180) }, // Fault Line
         },
     },
     .{
         .id = "08_reinforced_target",
         .holes = &.{
             &.{ shot(0, 0, 60), shot(0, 0, 180) }, // Second Strike
-            &.{ shot(12, 0, 60), shot(12, 0, 180), shot(12, 0, 300) }, // Three of a Kind
+            &.{ shot(28, 0, 60), shot(0, 0, 180), shot(0, 0, 300) }, // Three of a Kind
         },
     },
     .{
         .id = "09_multiple_targets",
         .holes = &.{
-            &.{ shot(-8, 0, 60), shot(8, 0, 180) }, // Fork in the Road
-            &.{ shot(-10, 0, 60), shot(-10, 0, 180) }, // In Tandem
-            &.{ shot(-10, 0, 60), shot(0, 0, 180), shot(10, 0, 300) }, // Trident
+            &.{ shot(-24, 0, 60), shot(32, 0, 180) }, // Fork in the Road
+            &.{ shot(-26, 0, 60), shot(0, 0, 180) }, // In Tandem
+            &.{ shot(-26, 0, 60), shot(26, 0, 180), shot(26, 0, 300) }, // Trident
         },
     },
     .{
         .id = "10_patrol",
         .holes = &.{
-            &.{shot(6, 0, 60)}, // Pendulum
-            &.{shot(-6, 0, 144)}, // On the Turn
-            &.{shot(-8, 0, 156)}, // Sliding Doors
+            &.{shot(21, 0, 60)}, // Pendulum
+            &.{shot(-21, 0, 144)}, // On the Turn
+            &.{shot(-24, 0, 156)}, // Sliding Doors
         },
     },
     .{
         .id = "11_orbit",
         .holes = &.{
             &.{shot(0, 0, 120)}, // Daybreak
-            &.{shot(1, 0, 180)}, // Retrograde
-            &.{shot(11, -8, 108)}, // Crescent
+            &.{shot(7, 0, 180)}, // Retrograde
+            &.{shot(27, -8, 108)}, // Crescent
         },
     },
     .{
         .id = "12_push_and_pull",
         .holes = &.{
-            &.{shot(-2, 0, 60)}, // Relay
-            &.{shot(-3, 0, 60)}, // Countersteer
-            &.{shot(-1, 8, 60)}, // Return Lane
+            &.{shot(-12, 0, 60)}, // Relay
+            &.{shot(-15, 0, 60)}, // Countersteer
+            &.{shot(-7, 8, 60)}, // Return Lane
         },
     },
     .{
         .id = "13_mirror_gate",
         .holes = &.{
             &.{shot(0, 0, 60)}, // Right Angle
-            &.{shot(-11, 0, 60)}, // Far Side
-            &.{shot(-11, 0, 60)}, // Periscope
+            &.{shot(-27, 0, 60)}, // Far Side
+            &.{shot(-27, 0, 60)}, // Periscope
         },
     },
     .{
         .id = "14_bent_light",
         .holes = &.{
-            &.{shot(-11, 16, 60)}, // Glancing Blow
-            &.{shot(29, 24, 60)}, // Rebound
-            &.{shot(-17, 39, 72)}, // Twin Crowns
+            &.{shot(-27, 16, 60)}, // Glancing Blow
+            &.{shot(42, 24, 68)}, // Rebound
+            &.{shot(-33, 39, 72)}, // Twin Crowns
         },
     },
     .{
         .id = "15_escape_velocity",
         .holes = &.{
             &.{shot(0, 0, 60)}, // Side Pocket
-            &.{shot(9, 0, 60)}, // Kickback
-            &.{shot(-5, 0, 60)}, // Thread the Eye
+            &.{shot(25, 0, 60)}, // Kickback
+            &.{shot(-19, 0, 60)}, // Thread the Eye
         },
     },
     .{
         .id = "16_slingshot",
         .holes = &.{
             &.{shot(0, 0, 60)}, // Flyby
-            &.{shot(6, 16, 60)}, // Short Chord
-            &.{shot(-1, 24, 60)}, // Between Stars
+            &.{shot(21, 16, 60)}, // Short Chord
+            &.{shot(-7, 24, 60)}, // Between Stars
         },
     },
     .{
         .id = "17_capture",
         .holes = &.{
-            &.{shot(3, 8, 60)}, // Deep Dive
-            &.{shot(6, 32, 60)}, // Long Chord
+            &.{shot(15, 8, 60)}, // Deep Dive
+            &.{shot(21, 32, 60)}, // Long Chord
             &.{shot(0, 8, 60)}, // Falling Star
         },
     },
     .{
         .id = "18_breach",
         .holes = &.{
-            &.{ shot(-7, 0, 60), shot(-7, 0, 180), shot(7, 0, 300) }, // One Door
-            &.{ shot(-12, 0, 60), shot(-12, 0, 180), shot(1, 0, 300), shot(1, 0, 420), shot(1, 0, 540) }, // Split Decision
-            &.{ shot(0, 0, 60), shot(0, 0, 180), shot(-5, 0, 300), shot(5, 0, 420) }, // Economy of Fire
+            &.{ shot(-23, 0, 60), shot(0, 0, 180), shot(30, 0, 300) }, // One Door
+            &.{ shot(-28, 0, 60), shot(0, 0, 180), shot(29, 0, 300), shot(0, 0, 420), shot(0, 0, 540) }, // Split Decision
+            &.{ shot(0, 0, 60), shot(0, 0, 180), shot(-19, 0, 300), shot(26, 0, 420) }, // Economy of Fire
         },
     },
     .{
         .id = "19_encore",
         .holes = &.{
-            &.{ shot(5, 0, 60), shot(-7, 0, 240) }, // There and Back
-            &.{ shot(7, 0, 60), shot(8, 0, 240) }, // Second Window
-            &.{ shot(-8, 0, 120), shot(7, 0, 270), shot(-8, 0, 390) }, // Hat Trick
+            &.{ shot(19, 0, 60), shot(-28, 0, 240) }, // There and Back
+            &.{ shot(23, 0, 60), shot(7, 0, 240) }, // Second Window
+            &.{ shot(-24, 0, 120), shot(31, 0, 270), shot(-31, 0, 390) }, // Hat Trick
         },
     },
     .{
         .id = "20_fast_forward",
         .holes = &.{
-            &.{shot(-6, 0, 180)}, // Head Start
-            &.{shot(-14, 0, 156)}, // Late Surge
-            &.{shot(12, 0, 228)}, // Photo Finish
+            &.{shot(-21, 0, 180)}, // Head Start
+            &.{shot(-30, 0, 156)}, // Late Surge
+            &.{shot(28, 0, 228)}, // Photo Finish
         },
     },
     .{
         .id = "21_slow_motion",
         .holes = &.{
-            &.{shot(-7, 0, 84)}, // Long Lead
-            &.{shot(-8, 0, 228)}, // Late Brake
-            &.{shot(12, 0, 264)}, // By a Whisker
+            &.{shot(-23, 0, 84)}, // Long Lead
+            &.{shot(-24, 0, 228)}, // Late Brake
+            &.{shot(28, 0, 264)}, // By a Whisker
         },
     },
     .{
         .id = "22_wandering_stars",
         .holes = &.{
-            &.{shot(-4, 0, 216)}, // High Tide
-            &.{shot(5, 0, 324)}, // Undertow
-            &.{shot(2, -8, 288)}, // Conjunction
+            &.{shot(-17, 0, 216)}, // High Tide
+            &.{shot(19, 0, 324)}, // Undertow
+            &.{shot(12, -8, 288)}, // Conjunction
         },
     },
     .{
         .id = "23_lunar_banks",
         .holes = &.{
-            &.{shot(-27, 0, 108)}, // Moonshot
-            &.{shot(25, 0, 72)}, // Eclipse
-            &.{shot(-22, 0, 60)}, // Wax and Wane
+            &.{shot(-40, 0, 108)}, // Moonshot
+            &.{shot(39, 0, 72)}, // Eclipse
+            &.{shot(-37, 0, 60)}, // Wax and Wane
         },
     },
     .{
         .id = "24_gravity_sniper",
         .holes = &.{
-            &.{shot(4, 0, 276)}, // Rendezvous
-            &.{shot(1, 0, 204)}, // Moving Mass
-            &.{shot(-7, 0, 96)}, // Launch Window
+            &.{shot(17, 0, 276)}, // Rendezvous
+            &.{shot(7, 0, 204)}, // Moving Mass
+            &.{shot(-23, 0, 96)}, // Launch Window
         },
     },
 };
@@ -244,19 +250,33 @@ test "every shipped chapter clears under par using the default controls" {
 
 fn playHole(game: *sim.Game, shots: []const Shot) !void {
     const start_tick = game.stageClock().tick;
-    var aim: i32 = 0;
-    var power: i32 = 0;
     for (shots) |s| {
-        while (aim != s.aim or power != s.power) {
+        var aim_rem = s.aim;
+        var power_rem = s.power;
+        while (aim_rem != 0 or power_rem != 0) {
             game.setInput(.{
-                .aim_ccw = aim > s.aim,
-                .aim_cw = aim < s.aim,
-                .power_down = power > s.power,
-                .power_up = power < s.power,
+                .aim_ccw = aim_rem < 0,
+                .aim_cw = aim_rem > 0,
+                .power_down = power_rem < 0,
+                .power_up = power_rem > 0,
             });
             _ = try game.stepTick();
-            aim += std.math.sign(s.aim - aim);
-            power += std.math.sign(s.power - power);
+            aim_rem -= std.math.sign(aim_rem);
+            power_rem -= std.math.sign(power_rem);
+        }
+        if (s.fine != 0) {
+            // Brief release resets the aim ramp for fine micro-adjustment.
+            game.setInput(.{});
+            _ = try game.stepTick();
+            var fine_rem = s.fine;
+            while (fine_rem != 0) {
+                game.setInput(.{
+                    .aim_ccw = fine_rem < 0,
+                    .aim_cw = fine_rem > 0,
+                });
+                _ = try game.stepTick();
+                fine_rem -= std.math.sign(fine_rem);
+            }
         }
         const windup = sim.types.windupTicks(game.renderSnapshot().sniper.power, sim.types.FIXED_DT);
         const earliest_release = game.stageClock().tick - start_tick + windup;
