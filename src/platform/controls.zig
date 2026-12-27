@@ -225,42 +225,83 @@ pub fn isPlaytestTogglePressed() bool {
 
 /// Polls Raylib mouse, wheel, modifier, and shortcut state into platform-agnostic `EditorInput`.
 pub fn pollEditorInput(mouse: clay.Vector2) EditorInput {
-    const shift = rl.IsKeyDown(rl.KEY_LEFT_SHIFT) or rl.IsKeyDown(rl.KEY_RIGHT_SHIFT);
-    const ctrl = rl.IsKeyDown(rl.KEY_LEFT_CONTROL) or rl.IsKeyDown(rl.KEY_RIGHT_CONTROL);
-    const alt = rl.IsKeyDown(rl.KEY_LEFT_ALT) or rl.IsKeyDown(rl.KEY_RIGHT_ALT);
+    var out = mapEditorKeys(struct {
+        fn down(key: c_int) bool {
+            return rl.IsKeyDown(key);
+        }
+        fn pressed(key: c_int) bool {
+            return rl.IsKeyPressed(key);
+        }
+    });
+    out.mouse_pos = mouse;
+    out.left_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT);
+    out.left_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT);
+    out.left_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_LEFT);
+    out.right_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_RIGHT);
+    out.right_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_RIGHT);
+    out.right_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_RIGHT);
+    out.middle_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_MIDDLE);
+    out.middle_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_MIDDLE);
+    out.middle_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_MIDDLE);
+    out.wheel_y = rl.GetMouseWheelMove();
+    return out;
+}
 
-    const z_pressed = rl.IsKeyPressed(rl.KEY_Z);
-    const y_pressed = rl.IsKeyPressed(rl.KEY_Y);
+/// Maps editor modifiers and shortcut chords from any keyboard exposing `down(key)` and
+/// `pressed(key)`, so chord disambiguation is testable without a window.
+fn mapEditorKeys(keyboard: anytype) EditorInput {
+    const shift = keyboard.down(rl.KEY_LEFT_SHIFT) or keyboard.down(rl.KEY_RIGHT_SHIFT);
+    const ctrl = keyboard.down(rl.KEY_LEFT_CONTROL) or keyboard.down(rl.KEY_RIGHT_CONTROL);
+    const alt = keyboard.down(rl.KEY_LEFT_ALT) or keyboard.down(rl.KEY_RIGHT_ALT);
+
+    const x_pressed = keyboard.pressed(rl.KEY_X);
+    const v_pressed = keyboard.pressed(rl.KEY_V);
+    const z_pressed = keyboard.pressed(rl.KEY_Z);
+    const y_pressed = keyboard.pressed(rl.KEY_Y);
+
+    var palette_digit: ?u8 = null;
+    if (!ctrl and !alt) {
+        for (1..10) |digit| {
+            if (keyboard.pressed(rl.KEY_ZERO + @as(c_int, @intCast(digit)))) {
+                palette_digit = @intCast(digit);
+                break;
+            }
+        }
+    }
 
     return .{
-        .mouse_pos = mouse,
-        .left_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT),
-        .left_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT),
-        .left_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_LEFT),
-        .right_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_RIGHT),
-        .right_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_RIGHT),
-        .right_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_RIGHT),
-        .middle_down = rl.IsMouseButtonDown(rl.MOUSE_BUTTON_MIDDLE),
-        .middle_pressed = rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_MIDDLE),
-        .middle_released = rl.IsMouseButtonReleased(rl.MOUSE_BUTTON_MIDDLE),
-        .wheel_y = rl.GetMouseWheelMove(),
-
         .shift_down = shift,
         .ctrl_down = ctrl,
         .alt_down = alt,
-        .space_down = rl.IsKeyDown(rl.KEY_SPACE),
+        .space_down = keyboard.down(rl.KEY_SPACE),
 
-        .key_escape = rl.IsKeyPressed(rl.KEY_ESCAPE),
-        .key_delete = rl.IsKeyPressed(rl.KEY_DELETE) or rl.IsKeyPressed(rl.KEY_BACKSPACE),
+        .key_escape = keyboard.pressed(rl.KEY_ESCAPE),
+        .key_delete = keyboard.pressed(rl.KEY_DELETE) or keyboard.pressed(rl.KEY_BACKSPACE),
         .key_undo = ctrl and !shift and z_pressed,
         .key_redo = ctrl and ((shift and z_pressed) or y_pressed),
-        .key_duplicate = ctrl and rl.IsKeyPressed(rl.KEY_D),
-        .key_save = ctrl and rl.IsKeyPressed(rl.KEY_S),
-        .key_reset_view = !ctrl and (rl.IsKeyPressed(rl.KEY_ZERO) or rl.IsKeyPressed(rl.KEY_F)),
-        .key_toggle_grid = !ctrl and rl.IsKeyPressed(rl.KEY_G),
-        .key_toggle_snap = !ctrl and rl.IsKeyPressed(rl.KEY_X),
-        .key_toggle_playtest = rl.IsKeyPressed(rl.KEY_TAB),
+        .key_duplicate = ctrl and keyboard.pressed(rl.KEY_D),
+        .key_save = ctrl and keyboard.pressed(rl.KEY_S),
+        .key_select_all = ctrl and keyboard.pressed(rl.KEY_A),
+        .key_copy = ctrl and keyboard.pressed(rl.KEY_C),
+        .key_cut = ctrl and x_pressed,
+        .key_paste = ctrl and v_pressed,
+        .key_reset_view = !ctrl and (keyboard.pressed(rl.KEY_ZERO) or keyboard.pressed(rl.KEY_F)),
+        .key_toggle_grid = !ctrl and keyboard.pressed(rl.KEY_G),
+        .key_toggle_snap = !ctrl and x_pressed,
+        .key_select_tool = !ctrl and v_pressed,
+        .key_toggle_playtest = keyboard.pressed(rl.KEY_TAB),
+        .palette_digit = palette_digit,
+        .nudge = .{
+            .x = pressedAxis(keyboard, rl.KEY_LEFT, rl.KEY_RIGHT),
+            .y = pressedAxis(keyboard, rl.KEY_UP, rl.KEY_DOWN),
+        },
     };
+}
+
+fn pressedAxis(keyboard: anytype, negative: c_int, positive: c_int) f32 {
+    const neg: f32 = if (keyboard.pressed(negative)) 1.0 else 0.0;
+    const pos: f32 = if (keyboard.pressed(positive)) 1.0 else 0.0;
+    return pos - neg;
 }
 
 fn navKey(key: c_int) bool {
@@ -388,4 +429,48 @@ test "KeyBindings - rebind swaps conflicts cleanly and reset restores defaults" 
     try testing.expectEqual(@as(c_int, rl.KEY_A), kb.get(.aim_ccw));
     try testing.expectEqual(@as(c_int, rl.KEY_Q), kb.get(.power_down));
     try testing.expectEqual(@as(c_int, rl.KEY_E), kb.get(.power_up));
+}
+
+/// Keyboard with one held modifier and one key pressed this frame.
+const FakeKeyboard = struct {
+    held: c_int = 0,
+    key: c_int = 0,
+
+    fn down(self: FakeKeyboard, key: c_int) bool {
+        return key == self.held or key == self.key;
+    }
+    fn pressed(self: FakeKeyboard, key: c_int) bool {
+        return key == self.key;
+    }
+};
+
+test "editor key mapping separates chords from plain tools, digits and arrows" {
+    const ctrl = rl.KEY_LEFT_CONTROL;
+
+    const cut = mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_X });
+    try testing.expect(cut.key_cut and !cut.key_toggle_snap);
+    const snap = mapEditorKeys(FakeKeyboard{ .key = rl.KEY_X });
+    try testing.expect(snap.key_toggle_snap and !snap.key_cut);
+
+    const paste = mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_V });
+    try testing.expect(paste.key_paste and !paste.key_select_tool);
+    const select = mapEditorKeys(FakeKeyboard{ .key = rl.KEY_V });
+    try testing.expect(select.key_select_tool and !select.key_paste);
+
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_A }).key_select_all);
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_C }).key_copy);
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_D }).key_duplicate);
+    try testing.expect(mapEditorKeys(FakeKeyboard{ .key = rl.KEY_DELETE }).key_delete);
+    try testing.expect(!mapEditorKeys(FakeKeyboard{ .key = rl.KEY_A }).key_select_all);
+
+    try testing.expectEqual(@as(?u8, 1), mapEditorKeys(FakeKeyboard{ .key = rl.KEY_ONE }).palette_digit);
+    try testing.expectEqual(@as(?u8, 9), mapEditorKeys(FakeKeyboard{ .key = rl.KEY_NINE }).palette_digit);
+    try testing.expectEqual(@as(?u8, null), mapEditorKeys(FakeKeyboard{ .held = ctrl, .key = rl.KEY_ONE }).palette_digit);
+    const zero = mapEditorKeys(FakeKeyboard{ .key = rl.KEY_ZERO });
+    try testing.expect(zero.key_reset_view and zero.palette_digit == null);
+
+    const nudge = mapEditorKeys(FakeKeyboard{ .held = rl.KEY_LEFT_ALT, .key = rl.KEY_UP });
+    try testing.expect(nudge.alt_down);
+    try testing.expectEqual(@as(f32, -1.0), nudge.nudge.y);
+    try testing.expectEqual(@as(f32, 0.0), nudge.nudge.x);
 }

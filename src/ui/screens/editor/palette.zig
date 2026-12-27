@@ -56,7 +56,8 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     const total = view.level.entities.items.len;
     const show_count = @min(total, max_rows);
     for (view.level.entities.items[0..show_count], 0..) |*ent, idx| {
-        const selected = view.selected_id != null and view.selected_id.? == ent.id;
+        const selected = view.isSelected(ent.id);
+        const is_primary = view.selected_id == ent.id;
         const label = if (view.schema.findKind(ent.kind)) |kd| kd.label else ent.kind;
         const row_id = clay.ElementId.initIndex("ed_out", @intCast(idx));
         const it = ui.interact(row_id, .{ .focusable = false });
@@ -73,7 +74,7 @@ pub fn build(ui: *UiShell, view: EditorView) void {
             .corner_radius = clay.CornerRadius.all(radius.sm),
             .border = .{
                 .color = if (selected) colors.border_accent else colors.border_subtle,
-                .width = clay.BorderWidth.outside(1),
+                .width = clay.BorderWidth.outside(if (is_primary and view.selected_ids.len > 1) 2 else 1),
             },
         });
         defer clay.close();

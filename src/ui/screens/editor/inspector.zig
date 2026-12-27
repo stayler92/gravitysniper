@@ -47,14 +47,68 @@ pub fn build(ui: *UiShell, view: EditorView, tracker: *DragTracker) void {
     buildPinnedShotSection(ui, view);
     widgets.divider();
 
-    if (view.selected_id) |sel_id| {
-        if (view.level.findEntity(sel_id)) |ent| {
+    switch (view.selected_ids.len) {
+        0 => {},
+        1 => if (view.level.findEntity(view.selected_ids[0])) |ent| {
             buildEntityInspector(ui, view, ent, tracker);
             return;
-        }
+        },
+        else => {
+            buildSelectionSummary(ui, view);
+            return;
+        },
     }
 
     buildLevelInspector(ui, view);
+}
+
+/// Multi-selection panel: per-kind counts, structural commands and alignment.
+fn buildSelectionSummary(ui: *UiShell, view: EditorView) void {
+    clay.text(ui.fmt("{d} selected", .{view.selected_ids.len}), theme.strongText(theme.font.small, colors.accent_cyan));
+
+    for (view.schema.entity_kinds) |kdef| {
+        var count: usize = 0;
+        for (view.selected_ids) |id| {
+            const ent = view.level.findEntity(id) orelse continue;
+            if (std.mem.eql(u8, ent.kind, kdef.kind)) count += 1;
+        }
+        if (count > 0) clay.text(ui.fmt("{d} x {s}", .{ count, kdef.label }), theme.mutedText());
+    }
+
+    {
+        openButtonRow();
+        defer clay.close();
+        if (ew.toolBtn(ui, "ed_sel_copy", "COPY", false, .ghost)) ui.emitEditor(.copy_selected);
+        if (ew.toolBtn(ui, "ed_sel_dup", "DUPLICATE", false, .ghost)) ui.emitEditor(.duplicate_selected);
+        if (ew.toolBtn(ui, "ed_sel_del", "DELETE", false, .danger)) ui.emitEditor(.delete_selected);
+    }
+
+    widgets.divider();
+    clay.textStatic("ALIGN", theme.strongText(theme.font.small, colors.accent_cyan));
+    {
+        openButtonRow();
+        defer clay.close();
+        if (ew.toolBtn(ui, "ed_al_left", "LEFT", false, .ghost)) ui.emitEditor(.{ .align_selected = .left });
+        if (ew.toolBtn(ui, "ed_al_cx", "CENTER X", false, .ghost)) ui.emitEditor(.{ .align_selected = .center_x });
+        if (ew.toolBtn(ui, "ed_al_right", "RIGHT", false, .ghost)) ui.emitEditor(.{ .align_selected = .right });
+    }
+    {
+        openButtonRow();
+        defer clay.close();
+        if (ew.toolBtn(ui, "ed_al_top", "TOP", false, .ghost)) ui.emitEditor(.{ .align_selected = .top });
+        if (ew.toolBtn(ui, "ed_al_cy", "CENTER Y", false, .ghost)) ui.emitEditor(.{ .align_selected = .center_y });
+        if (ew.toolBtn(ui, "ed_al_bottom", "BOTTOM", false, .ghost)) ui.emitEditor(.{ .align_selected = .bottom });
+    }
+}
+
+fn openButtonRow() void {
+    clay.openAuto(.{
+        .layout = .{
+            .layout_direction = .left_to_right,
+            .sizing = .{ .width = clay.SizingAxis.grow(.{}), .height = clay.SizingAxis.fit(.{}) },
+            .child_gap = 4,
+        },
+    });
 }
 
 fn buildPinnedShotSection(ui: *UiShell, view: EditorView) void {
@@ -458,6 +512,8 @@ fn buildMotionSection(ui: *UiShell, ent: *const zlevel.format.Entity, tracker: *
             });
             tracker.noteSlider(ui, f_r.dragging);
             if (f_r.changed) ui.emitEditor(.{ .set_selected_patrol_freq = f_r.value });
+
+            buildStartPhaseSlider(ui, p.phase, tracker);
         },
         .orbit => |o| {
             const r_r = widgets.slider(ui, "ed_orb_r", o.radius, .{
@@ -481,6 +537,23 @@ fn buildMotionSection(ui: *UiShell, ent: *const zlevel.format.Entity, tracker: *
             });
             tracker.noteSlider(ui, w_r.dragging);
             if (w_r.changed) ui.emitEditor(.{ .set_selected_orbit_angular_vel = w_r.value });
+
+            buildStartPhaseSlider(ui, o.phase, tracker);
         },
     }
+}
+
+/// Starting angle shared by both motions, shown as normalized degrees.
+fn buildStartPhaseSlider(ui: *UiShell, phase: f32, tracker: *DragTracker) void {
+    const degrees = std.math.radiansToDegrees(zlevel.core.geometry.normalizeRadians(phase));
+    const res = widgets.slider(ui, "ed_mot_phase", degrees, .{
+        .label = "Start Phase",
+        .value_text = ui.fmt("{d:.0} deg", .{degrees}),
+        .min = 0.0,
+        .max = 360.0,
+        .default = 0.0,
+        .step = 1.0,
+    });
+    tracker.noteSlider(ui, res.dragging);
+    if (res.changed) ui.emitEditor(.{ .set_selected_start_phase_deg = res.value });
 }

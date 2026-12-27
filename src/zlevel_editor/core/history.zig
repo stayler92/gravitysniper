@@ -83,6 +83,12 @@ pub const History = struct {
         return self.pending != null;
     }
 
+    /// Pre-edit snapshot of the open transaction, if any. Gestures recompute from it so
+    /// repeated pointer updates never accumulate drift.
+    pub fn pendingLevel(self: *const History) ?*const format.Level {
+        return if (self.pending) |*p| &p.level else null;
+    }
+
     /// Captures a pre-edit snapshot at the start of a continuous gesture (drag or slider).
     /// Nested calls while a transaction is already open are no-ops so the entire gesture
     /// coalesces into a single undo entry.
@@ -97,15 +103,16 @@ pub const History = struct {
     /// Finalizes an open transaction. If `current` actually differs from the captured
     /// pre-edit snapshot, pushes the pre-edit snapshot onto the undo stack, clears redo,
     /// and advances `current_state_id`. Returns `true` if a history entry was committed.
+    /// On allocation failure the transaction stays open so the caller may still roll back.
     pub fn commitTransaction(self: *History, allocator: std.mem.Allocator, current: *const format.Level) std.mem.Allocator.Error!bool {
         var pre = self.pending orelse return false;
-        self.pending = null;
         if (pre.level.eql(current)) {
+            self.pending = null;
             pre.deinit(allocator);
             return false;
         }
-        errdefer pre.deinit(allocator);
         try self.pushUndoEntry(allocator, pre);
+        self.pending = null;
         self.clearRedo(allocator);
         self.current_state_id = self.next_state_id;
         self.next_state_id += 1;
@@ -124,13 +131,15 @@ pub const History = struct {
     }
 
     /// Convenience helper for discrete one-shot mutations (add/delete/duplicate):
-    /// records `before` immediately if no transaction is active.
+    /// records `before` immediately if no transaction is active. On allocation failure
+    /// history is unchanged, so callers that stage fallible work first are atomic.
     pub fn pushDiscreteBefore(self: *History, allocator: std.mem.Allocator, before: *const format.Level) std.mem.Allocator.Error!void {
         if (self.pending != null) return;
-        const entry: Entry = .{
+        var entry: Entry = .{
             .state_id = self.current_state_id,
             .level = try before.clone(allocator),
         };
+        errdefer entry.deinit(allocator);
         try self.pushUndoEntry(allocator, entry);
         self.clearRedo(allocator);
         self.current_state_id = self.next_state_id;
@@ -184,6 +193,7 @@ pub const History = struct {
         return true;
     }
 
+    /// Takes ownership of `entry` only on success.
     fn pushUndoEntry(self: *History, allocator: std.mem.Allocator, entry: Entry) std.mem.Allocator.Error!void {
         if (self.undo_stack.items.len >= MAX_HISTORY) {
             var oldest = self.undo_stack.orderedRemove(0);

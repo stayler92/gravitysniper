@@ -120,6 +120,18 @@ pub fn applyInspectorEvent(editor: *zlevel.core.Editor, ev: EditorEvent) !bool {
                 }
             }
         },
+        .set_selected_start_phase_deg => |degrees| {
+            if (editor.selectedEntity()) |ent| {
+                const phase = zlevel.core.geometry.normalizeRadians(std.math.degreesToRadians(degrees));
+                var motion = ent.motion;
+                switch (motion) {
+                    .static => {},
+                    .patrol => |*p| p.phase = phase,
+                    .orbit => |*o| o.phase = phase,
+                }
+                _ = try editor.setSelectedMotion(motion);
+            }
+        },
         else => return false,
     }
     return true;

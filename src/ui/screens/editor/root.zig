@@ -39,6 +39,8 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     else
         .none;
     const modal_open = externally_suppressed or local_overlay != .none;
+    // A canvas gesture released over chrome must not also click the widget beneath it.
+    const canvas_captured = view.submode == .edit and view.canvas_captured;
 
     clay.open(clay.ElementId.initStatic("editor_root"), .{
         .layout = .{
@@ -49,8 +51,8 @@ pub fn build(ui: *UiShell, view: EditorView) void {
     });
     defer clay.close();
 
-    // Suppress pointer interactions on underlying workspace chrome while a modal overlay is open.
-    ui.setPointerSuppressed(modal_open);
+    // Suppress pointer interactions on workspace chrome beneath a modal overlay or canvas gesture.
+    ui.setPointerSuppressed(modal_open or canvas_captured);
 
     // 1. Top Toolbar
     toolbar.build(ui, view);
@@ -212,7 +214,9 @@ test "editor screen builds Edit and Playtest Clay layouts from read-only EditorV
     try testing.expect(pf_edit.width > 600.0 and pf_edit.height > 500.0);
 
     // 2. Edit mode with a moving target selected (Entity Inspector + Motion section)
-    ed_view.selected_id = lvl.entities.items[lvl.entities.items.len - 1].id;
+    const last_id = lvl.entities.items[lvl.entities.items.len - 1].id;
+    ed_view.selected_id = last_id;
+    ed_view.selected_ids = &.{last_id};
     runEditorTestFrame(&ui, .{ .width = 1280, .height = 800 }, .{}, .{ .snapshot = &snap, .bindings = &kb }, ed_view, false);
     try testing.expectEqual(@as(usize, 0), ui.errorCount());
 
@@ -365,6 +369,7 @@ test "editor browser modal blocks click-through to underlying toolbar, palette, 
         .schema = &gravity_sniper.level_adapter.SCHEMA,
         .tool = .select,
         .selected_id = lvl.entities.items[0].id,
+        .selected_ids = &.{lvl.entities.items[0].id},
         .camera = zlevel.core.Camera.initForBounds(lvl.bounds),
         .preview_time = 0.0,
         .preview_playing = false,
@@ -579,4 +584,160 @@ test "editor menu modal blocks workspace click-through, supports keyboard focus,
     }, .{ .snapshot = &snap, .bindings = &kb }, ed_view, true);
     try testing.expectEqual(@as(usize, 1), ui.eventsSlice().len);
     try testing.expectEqual(shell.UiEvent.close_settings, ui.eventsSlice()[0]);
+}
+
+/// Checks the current frame's draw list for an element with a visible background or custom
+/// payload. Clay element data outlives removed elements, so it cannot prove absence.
+fn isRendered(ui: *const UiShell, comptime id_label: []const u8) bool {
+    const id = clay.ElementId.initStatic(id_label).id;
+    for (ui.renderCommands()) |cmd| {
+        if (cmd.id == id) return true;
+    }
+    return false;
+}
+
+test "selection summary, alignment, start phase capture and canvas capture emit only typed intents" {
+    if (comptime !app_build_options.enable_editor) return;
+
+    const ui_fonts = @import("../../fonts.zig");
+    const zrend = @import("zrend");
+    const zlevel = @import("zlevel_editor");
+    const gravity_sniper = @import("gravity_sniper");
+    const alloc = testing.allocator;
+
+    var nb = zrend.NullBackend.init(alloc);
+    defer nb.deinit();
+    const font_tex = try nb.createTexture(.{ .width = 64, .height = 64, .pixels = &.{} });
+    defer nb.destroyTexture(font_tex);
+    var font_set = try ui_fonts.FontSet.initMonospace(alloc, font_tex, 1.0);
+    defer font_set.deinit(alloc, null);
+    ui_fonts.setActiveFonts(&font_set);
+    defer ui_fonts.setActiveFonts(null);
+    var ui = try UiShell.init(alloc, .{ .width = 1280, .height = 800 }, ui_fonts.clayMeasureText);
+    defer ui.deinit();
+
+    const hole10 = gravity_sniper.test_fixtures.holeByIndex(10);
+    var lvl = try gravity_sniper.level_adapter.holeSpecToLevel(alloc, &hole10);
+    defer lvl.deinit(alloc);
+    const snap: gravity_sniper.RenderSnapshot = .{};
+    const kb = shell.ActionKeyNames.defaults();
+    const view: shell.UiView = .{ .snapshot = &snap, .bindings = &kb };
+    const surface: shell.LayoutSurface = .{ .width = 1280, .height = 800 };
+
+    var all_ids: [64]zlevel.format.EntityId = undefined;
+    for (lvl.entities.items, 0..) |*e, i| all_ids[i] = e.id;
+    const count = lvl.entities.items.len;
+
+    var ed_view: EditorView = .{
+        .submode = .edit,
+        .level = &lvl,
+        .schema = &gravity_sniper.level_adapter.SCHEMA,
+        .tool = .select,
+        .selected_id = all_ids[count - 1],
+        .selected_ids = all_ids[0..count],
+        .camera = zlevel.core.Camera.initForBounds(lvl.bounds),
+        .preview_time = 0.0,
+        .preview_playing = false,
+        .cursor_world = .{},
+        .is_dirty = false,
+        .can_undo = false,
+        .can_redo = false,
+        .playtest_strokes = 0,
+        .playtest_par = 4,
+        .playtest_cleared = false,
+        .pinned_shot = .{},
+        .pinned_outcome = .in_flight,
+        .pinned_bounces = 0,
+        .pinned_warps = 0,
+        .solver_summary = .unchecked,
+        .solver_progress_pct = 0,
+        .validation_errors = 0,
+        .status_text = "",
+        .status_is_error = false,
+        .inspector_dragging = false,
+    };
+
+    // Many selected: the summary replaces entity controls and each button emits one intent.
+    runEditorTestFrame(&ui, surface, .{}, view, ed_view, false);
+    try testing.expectEqual(@as(usize, 0), ui.errorCount());
+    try testing.expect(isRendered(&ui, "ed_sel_del") and !isRendered(&ui, "ed_pos_y"));
+    const panel = clay.getElementData(clay.ElementId.initStatic("ed_right_panel")).bounding_box;
+    const Alignment = zlevel.core.Alignment;
+    const buttons = .{
+        .{ "ed_sel_copy", contract.EditorEvent{ .copy_selected = {} } },
+        .{ "ed_sel_dup", contract.EditorEvent{ .duplicate_selected = {} } },
+        .{ "ed_sel_del", contract.EditorEvent{ .delete_selected = {} } },
+        .{ "ed_al_left", contract.EditorEvent{ .align_selected = Alignment.left } },
+        .{ "ed_al_cx", contract.EditorEvent{ .align_selected = Alignment.center_x } },
+        .{ "ed_al_right", contract.EditorEvent{ .align_selected = Alignment.right } },
+        .{ "ed_al_top", contract.EditorEvent{ .align_selected = Alignment.top } },
+        .{ "ed_al_cy", contract.EditorEvent{ .align_selected = Alignment.center_y } },
+        .{ "ed_al_bottom", contract.EditorEvent{ .align_selected = Alignment.bottom } },
+    };
+    inline for (buttons) |pair| {
+        const box = clay.getElementData(clay.ElementId.initStatic(pair[0])).bounding_box;
+        try testing.expect(box.x >= panel.x and box.x + box.width <= panel.x + panel.width);
+        const click: shell.UiInput = .{
+            .mouse_pos = .{ .x = box.x + box.width * 0.5, .y = box.y + box.height * 0.5 },
+            .mouse_released = true,
+        };
+        runEditorTestFrame(&ui, surface, click, view, ed_view, false);
+        try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
+        try testing.expect(std.meta.eql(pair[1], ui.editorEventsSlice()[0]));
+
+        // The same click ending a canvas gesture is ignored.
+        ed_view.canvas_captured = true;
+        runEditorTestFrame(&ui, surface, click, view, ed_view, false);
+        try testing.expectEqual(@as(usize, 0), ui.editorEventsSlice().len);
+        ed_view.canvas_captured = false;
+    }
+
+    // None selected: neither the summary nor the entity inspector is present.
+    ed_view.selected_id = null;
+    ed_view.selected_ids = &.{};
+    runEditorTestFrame(&ui, surface, .{}, view, ed_view, false);
+    try testing.expect(!isRendered(&ui, "ed_sel_del"));
+    try testing.expect(isRendered(&ui, "ed_grid_step"));
+
+    // One selected: the phase slider keeps one uninterrupted capture for either motion.
+    const target = &lvl.entities.items[count - 1];
+    ed_view.selected_id = target.id;
+    ed_view.selected_ids = all_ids[count - 1 .. count];
+    runEditorTestFrame(&ui, surface, .{}, view, ed_view, false);
+    try testing.expect(isRendered(&ui, "ed_pos_y") and !isRendered(&ui, "ed_sel_del"));
+    for ([_]zlevel.format.MotionSpec{
+        .{ .patrol = .{ .dx = 0.0, .dy = 80.0, .freq_hz = 0.2, .phase = 0.0 } },
+        .{ .orbit = .{ .radius = 60.0, .angular_vel = 1.0, .phase = 0.0 } },
+    }) |motion| {
+        target.motion = motion;
+        ed_view.inspector_dragging = false;
+        runEditorTestFrame(&ui, surface, .{}, view, ed_view, false);
+        const track = clay.getElementData(clay.ElementId.initStatic("ed_mot_phase"));
+        try testing.expect(track.found);
+        const box = track.bounding_box;
+        const mid_y = box.y + box.height * 0.5;
+
+        runEditorTestFrame(&ui, surface, .{
+            .mouse_pos = .{ .x = box.x + box.width * 0.5, .y = mid_y },
+            .mouse_pressed = true,
+            .mouse_down = true,
+        }, view, ed_view, false);
+        try testing.expectEqual(@as(usize, 2), ui.editorEventsSlice().len);
+        try testing.expect(ui.editorEventsSlice()[0].inspector_drag_state);
+        try testing.expectApproxEqAbs(@as(f32, 180.0), ui.editorEventsSlice()[1].set_selected_start_phase_deg, 1e-2);
+
+        // The far right reads 360 even though the stored phase normalizes back to zero.
+        ed_view.inspector_dragging = true;
+        for (0..2) |_| {
+            runEditorTestFrame(&ui, surface, .{
+                .mouse_pos = .{ .x = box.x + box.width + 40.0, .y = mid_y },
+                .mouse_down = true,
+            }, view, ed_view, false);
+            try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
+            try testing.expectApproxEqAbs(@as(f32, 360.0), ui.editorEventsSlice()[0].set_selected_start_phase_deg, 1e-2);
+        }
+        runEditorTestFrame(&ui, surface, .{ .mouse_pos = .{ .x = box.x, .y = mid_y }, .mouse_released = true }, view, ed_view, false);
+        try testing.expectEqual(@as(usize, 1), ui.editorEventsSlice().len);
+        try testing.expect(!ui.editorEventsSlice()[0].inspector_drag_state);
+    }
 }

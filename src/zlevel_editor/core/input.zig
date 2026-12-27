@@ -37,6 +37,15 @@ pub const CanvasInput = struct {
     key_reset_view: bool = false,
     key_toggle_grid: bool = false,
     key_toggle_snap: bool = false,
+    key_select_all: bool = false,
+    key_copy: bool = false,
+    key_cut: bool = false,
+    key_paste: bool = false,
+    key_select_tool: bool = false,
+    /// One-based palette position in schema order chosen this frame.
+    palette_digit: ?u8 = null,
+    /// Arrow-key press direction per axis: -1, 0 or +1 (`+y` is down).
+    nudge: Vec2 = .{},
 
     dt: f32 = 1.0 / 60.0,
 };
